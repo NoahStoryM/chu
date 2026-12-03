@@ -12,6 +12,7 @@
 
 (struct checked-module (definitions results) #:transparent)
 (struct unknown ())
+(struct rigid (name))
 
 (define primitive-types
   (hasheq 'alloc (normalize-scheme #'(∀ (t) (⊸ (Dest t))))
@@ -30,7 +31,7 @@
       (define name (definition-name def))
       (when (hash-has-key? primitive-types name)
         (raise-syntax-error 'chu "cannot redefine a primitive" (definition-source def)))
-      (hash-set schemes name `(∀ () ,(definition-signature def)))))
+      (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
   (for ([def (in-list definitions)])
     (check-types def schemes results)
@@ -38,6 +39,10 @@
   (checked-module definitions results))
 
 (define (check-types def schemes results)
+  (match-define (definition name params scheme body _) def)
+  (define-values (type-names arrow) (scheme-parts scheme))
+  (define rigid-types (for/hasheq ([name (in-list type-names)])
+                        (values name (rigid name))))
   (define links (make-hasheq))
   (define expressions '())
 
@@ -53,6 +58,7 @@
   (define (show-type type)
     (match type
       [(? unknown?) '?]
+      [(rigid name) name]
       [`(,constructor ,element) `(,constructor ,(show-type element))]
       [_ type]))
 
@@ -62,13 +68,18 @@
       [resolved (eq? variable resolved)]))
 
   (define (unify! expected actual source context)
+    (define (bind! variable type)
+      (when (occurs? variable type)
+        (raise-syntax-error 'chu
+                            (format "~a: infinite type (occurs check failed in ~s)"
+                                    context (show-type (resolve type)))
+                            source))
+      (hash-set! links variable type))
     (let unify ([left (walk expected)] [right (walk actual)])
       (match* (left right)
         [(_ _) #:when (eq? left right) (void)]
-        [((? unknown? variable) _) #:when (not (occurs? variable right))
-         (hash-set! links variable right)]
-        [(_ (? unknown? variable)) #:when (not (occurs? variable left))
-         (hash-set! links variable left)]
+        [((? unknown? variable) _) (bind! variable right)]
+        [(_ (? unknown? variable)) (bind! variable left)]
         [(`(,constructor ,left-element) `(,other ,right-element)) #:when (eq? constructor other)
          (unify (walk left-element) (walk right-element))]
         [(_ _)
@@ -120,8 +131,9 @@
         [`(tensor ,args)
          (for/list ([arg (in-list args)]) (infer-single arg "tensor component"))]
         [`(ann ,value ,type)
-         (unify! type (infer-single value "ann") source "ann")
-         (list type)]
+         (define annotated (substitute-type type rigid-types))
+         (unify! annotated (infer-single value "ann") source "ann")
+         (list annotated)]
         [`(if ,test ,yes ,no)
          (unify! 'i32 (infer-single test "if condition") (expression-source test) "if condition")
          (define expected (infer yes env))
@@ -141,8 +153,7 @@
     (set! expressions (cons expr expressions))
     types)
 
-  (match-define (definition name params sig body _) def)
-  (define-values (inputs outputs) (signature-parts sig))
+  (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
                 (values param type)))
   (unify-results! outputs (infer body env) (expression-source body)
@@ -165,6 +176,7 @@
     (hash-set! results expr types)))
 
 (define (check-linearity def results)
+  ;; Only a concrete i32 permits implicit copying or dropping.
   (define (available-add available binders types)
     (for/fold ([available available])
               ([binder (in-list binders)] [type (in-list types)] #:unless (eq? type 'i32))
@@ -215,6 +227,7 @@
        (check-exit after-body binders)
        after-body]))
 
-  (match-define (definition _ params sig body _) def)
-  (define-values (inputs _) (signature-parts sig))
+  (match-define (definition _ params scheme body _) def)
+  (define-values (_names arrow) (scheme-parts scheme))
+  (define-values (inputs _) (signature-parts arrow))
   (check-exit (use body (available-add (seteq) params inputs)) params))

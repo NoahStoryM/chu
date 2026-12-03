@@ -32,7 +32,7 @@ wasm-interp /tmp/chu-demo.wasm --run-all-exports
 ```
 
 Requiring a `#lang chu` module from Racket provides `wat` as a string. The
-generated Wasm exports functions whose inputs and outputs are all scalars,
+generated Wasm exports monomorphic functions whose inputs and outputs are all scalars,
 including functions with zero inputs or multiple scalar outputs. The example
 exports `lifecycle`, `abs-demo`, and `nested-demo`.
 
@@ -40,15 +40,18 @@ exports `lifecycle`, `abs-demo`, and `nested-demo`.
 
 At run time, every v0 value (`i32`, `Box T`, and `Dest T`) lowers to a plain Wasm `i32` with no extra metadata. At compile time, the type checker enforces strict single-use discipline for linear types (`Box T` and `Dest T`), while copyable scalars (`i32`) act as comonoid objects that may be implicitly duplicated or dropped.
 
-All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗`, multiple outputs use `(⊗ ...)`, and empty output is `1` (i.e., `(⊗)`).
+All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)`. For zero inputs, use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`. For zero outputs, use `1` or `(⊗)` in the result position.
 
 Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
 stores callable signatures as `∀` schemes with explicit kinds, for example
 `(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. `Type` admits any
 complete v0 value type. A monomorphic entry uses an empty binder list,
-as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call instantiates the
-entry with fresh variables for its quantified parameters. User function
-signatures in v0 are monomorphic, and `peek` specializes to `i32`.
+as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call infers its own
+instance of the scheme. A function body treats each quantified type parameter
+as a distinct abstract type and uses values of that type exactly once. The
+parameters are in scope in `ann`, as in `(ann (alloc) (Dest t))`. `peek`
+requires a `Box i32`. All instances of a polymorphic function share one Wasm
+function because v0 values have the same `i32` representation.
 
 Primitive declarations use the same compact arrow syntax as user signatures.
 When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
@@ -80,10 +83,19 @@ The allocator uses four-byte slots in memory index 0, with one fixed Wasm
 page. It reuses freed slots before bumping and traps on exhaustion. A freed
 slot holds the free-list link in its payload word.
 
-## Surface Syntax Sketch
+## Example Functions
 
 ```racket
 #lang chu
+
+(: box (∀ (t) (⊸ t (Box t))))
+(define (box v) (put (alloc) v))
+
+(: unbox (∀ ([t : Type]) (⊸ (Box t) t)))
+(define (unbox b)
+  (let ([(⊗ d v) (take b)]
+        [(⊗) (free d)])
+    v))
 
 (: inc-box (⊸ (Box i32) (Box i32)))
 (define (inc-box b)
@@ -102,6 +114,10 @@ slot holds the free-list link in its payload word.
         [(⊗ d _v) (take old-inner)]
         [(⊗) (free d)])
     outer2))
+
+(: nested-demo (⊸ i32))
+(define (nested-demo)
+  (unbox (unbox (replace-inner (box (box 11)) (box 23)))))
 ```
 
 ## First Milestones

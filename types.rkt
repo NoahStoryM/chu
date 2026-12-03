@@ -3,7 +3,7 @@
 (require racket/list racket/match)
 
 (provide normalize-type normalize-signature normalize-scheme
-         signature-parts instantiate-signature)
+         scheme-parts signature-parts substitute-type instantiate-signature)
 
 (define (make-signature inputs outputs)
   `(⊸ (⊗ ,@inputs) (⊗ ,@outputs)))
@@ -17,8 +17,8 @@
     [_ (raise-syntax-error 'chu "expected i32, (Box T), (Dest T), or a bound type variable"
                            source)]))
 
-(define (normalize-type source)
-  (normalize-value-type (syntax->datum source) '() source))
+(define (normalize-type source [names '()])
+  (normalize-value-type (syntax->datum source) names source))
 
 (define (normalize-signature source [names '()])
   (define (normalize-value datum) (normalize-value-type datum names source))
@@ -26,6 +26,7 @@
     [`(⊸ ,args ... ,result)
      (define inputs
        (match args
+         ['(1) '()]
          [`((⊗ ,parts ...)) parts]
          [_ args]))
      (define outputs
@@ -60,23 +61,20 @@
   (match type
     [`(⊸ (⊗ ,inputs ...) (⊗ ,outputs ...)) (values inputs outputs)]))
 
-(define (instantiate-signature scheme fresh-type)
+(define (scheme-parts scheme)
   (match scheme
-    [`(∀ ([,(? symbol? names) : Type] ...) ,arrow)
-     (define substitutions
-       (for/hasheq ([name (in-list names)])
-         (values name (fresh-type))))
-     (define (substitute type)
-       (match type
-         ['i32 'i32]
-         [(? symbol? name)
-          (hash-ref substitutions name
-                    (lambda ()
-                      (raise-arguments-error 'instantiate-signature "unbound type variable"
-                                             "variable" name)))]
-         [`(,constructor ,types ...)
-          `(,constructor ,@(map substitute types))]))
-     (define-values (inputs outputs) (signature-parts arrow))
-     (make-signature (map substitute inputs) (map substitute outputs))]
-    [_ (raise-argument-error 'instantiate-signature
+    [`(∀ ([,(? symbol? names) : Type] ...) ,arrow) (values names arrow)]
+    [_ (raise-argument-error 'scheme-parts
                              "(∀ ([variable : Type] ...) (⊸ (⊗ ...) (⊗ ...)))" scheme)]))
+
+(define (substitute-type type substitutions)
+  (let substitute ([type type])
+    (match type
+      ['i32 'i32]
+      [(? symbol? name) (hash-ref substitutions name)]
+      [`(,constructor ,types ...) `(,constructor ,@(map substitute types))])))
+
+(define (instantiate-signature scheme fresh-type)
+  (define-values (names arrow) (scheme-parts scheme))
+  (substitute-type arrow (for/hasheq ([name (in-list names)])
+                           (values name (fresh-type)))))

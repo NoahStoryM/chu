@@ -14,15 +14,19 @@
 (struct unknown ())
 
 (define primitive-types
-  '#hasheq((alloc . (∀ ([t : Type]) (⊸ (⊗)            (⊗ (Dest t)))))
-           (put   . (∀ ([t : Type]) (⊸ (⊗ (Dest t) t)  (⊗ (Box t)))))
-           (swap  . (∀ ([t : Type]) (⊸ (⊗ (Box t) t)   (⊗ (Box t) t))))
-           (take  . (∀ ([t : Type]) (⊸ (⊗ (Box t))     (⊗ (Dest t) t))))
-           (free  . (∀ ([t : Type]) (⊸ (⊗ (Dest t))    (⊗))))
-           (peek  . (∀ ()           (⊸ (⊗ (Box i32))   (⊗ (Box i32) i32))))
-           (+     . (∀ ()           (⊸ (⊗ i32 i32)     (⊗ i32))))
-           (-     . (∀ ()           (⊸ (⊗ i32 i32)     (⊗ i32))))
-           (<     . (∀ ()           (⊸ (⊗ i32 i32)     (⊗ i32))))))
+  (let ([declarations
+         #'((alloc (∀ (t) (⊸ (Dest t))))
+            (put   (∀ (t) (⊸ (Dest t) t (Box t))))
+            (swap  (∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
+            (take  (∀ (t) (⊸ (Box t) (⊗ (Dest t) t))))
+            (free  (∀ (t) (⊸ (Dest t) 1)))
+            (peek  (⊸ (Box i32) (⊗ (Box i32) i32)))
+            (+     (⊸ i32 i32 i32))
+            (-     (⊸ i32 i32 i32))
+            (<     (⊸ i32 i32 i32)))])
+    (for/hasheq ([entry (in-list (syntax->list declarations))])
+      (match-define (list name type) (syntax->list entry))
+      (values (syntax-e name) (normalize-scheme type)))))
 
 (define (check-module definitions)
   (define schemes

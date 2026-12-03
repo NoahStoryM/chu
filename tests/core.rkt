@@ -21,6 +21,21 @@
                     (⊸ (⊗ i32 i32) (⊗ i32 i32))
                     (⊸ (⊗) (⊗)))))
 
+  (test-case "Scheme normalization expands shorthand and preserves canonical schemes"
+    (define expected '(∀ ([t : Type] [u : Type]) (⊸ (⊗ (Dest t) u) (⊗ (Box t) u))))
+    (check-equal? (normalize-scheme #'(∀ (t [u : Type]) (⊸ (Dest t) u (⊗ (Box t) u))))
+                  expected)
+    (check-equal? (normalize-scheme (datum->syntax #f expected)) expected)
+    (check-equal? (normalize-scheme #'(⊸ i32 i32 i32))
+                  '(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))))
+
+  (test-case "Scheme normalization rejects invalid declarations before instantiation"
+    (for ([malformed (in-list (list #'(∀ (t [t : Type]) (⊸ (Dest t)))
+                                    #'(∀ ([t : Unrestricted]) (⊸ (Dest t)))
+                                    #'(∀ (t) (⊸ (Dest u)))
+                                    #'(∀ (t) (⊸ (Dest t t)))))])
+      (check-exn exn:fail:syntax? (lambda () (normalize-scheme malformed)))))
+
   (test-case "Quantified signatures share each parameter within one fresh instance"
     (define scheme '(∀ ([a : Type] [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
     (match-define `(⊸ (⊗ (Box (Dest ,a)) ,b) (⊗ ,result-b (Box ,result-a)))

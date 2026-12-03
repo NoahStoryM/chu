@@ -50,6 +50,10 @@ as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call instantiates t
 entry with fresh variables for its quantified parameters. User function
 signatures in v0 are monomorphic, and `peek` specializes to `i32`.
 
+Primitive declarations use the same compact arrow syntax as user signatures.
+When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
+`alloc` scheme above, and plain arrows are wrapped in an empty `∀`.
+
 | Primitive | Linear Type | Wasm Lowering |
 | :--- | :--- | :--- |
 | `alloc` | `(⊸ (Dest T))` | Request 4 bytes from linear memory |

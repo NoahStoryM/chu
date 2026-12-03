@@ -13,24 +13,6 @@
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
-(define (parse-type datum source)
-  (match datum
-    ['i32 'i32]
-    [`(,constructor ,element) #:when (memq constructor '(Box Dest))
-     `(,constructor ,(parse-type element source))]
-    [_ (raise-syntax-error 'chu "expected i32, (Box T), or (Dest T)" source)]))
-
-(define (parse-signature source)
-  (match (syntax->datum source)
-    [`(⊸ ,parts ... ,output)
-     (make-signature
-      (map (lambda (part) (parse-type part source)) parts)
-      (match output
-        ['1 '()]
-        [`(⊗ ,parts ...) (map (lambda (part) (parse-type part source)) parts)]
-        [_ (list (parse-type output source))]))]
-    [_ (raise-syntax-error 'chu "expected (⊸ Arg ... Ret)" source)]))
-
 (define (parse-binders names source)
   (unless (andmap identifier? names)
     (raise-syntax-error 'chu "expected binding identifiers" source))
@@ -87,7 +69,7 @@
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
-     (expression `(ann ,(subexpression value) ,(parse-type (syntax->datum type) type))
+     (expression `(ann ,(subexpression value) ,(normalize-type type))
                  source)]
     [`(,head ,args ...) #:when (eq? (syntax-e head) '⊗)
      (expression `(tensor ,(map subexpression args)) source)]
@@ -107,7 +89,7 @@
          (define symbol (syntax-e name))
          (when (hash-has-key? signatures symbol)
            (raise-syntax-error 'chu "duplicate function signature" name))
-         (hash-set! signatures symbol (parse-signature type))
+         (hash-set! signatures symbol (normalize-signature type))
          (set! declarations (cons name declarations))
          pending]
         [`(,head ,header ,body) #:when (eq? (syntax-e head) 'define)

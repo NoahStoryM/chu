@@ -14,19 +14,15 @@
 (struct unknown ())
 
 (define primitive-types
-  (let ([declarations
-         #'((alloc (∀ (t) (⊸ (Dest t))))
-            (put   (∀ (t) (⊸ (Dest t) t (Box t))))
-            (swap  (∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
-            (take  (∀ (t) (⊸ (Box t) (⊗ (Dest t) t))))
-            (free  (∀ (t) (⊸ (Dest t) 1)))
-            (peek  (⊸ (Box i32) (⊗ (Box i32) i32)))
-            (+     (⊸ i32 i32 i32))
-            (-     (⊸ i32 i32 i32))
-            (<     (⊸ i32 i32 i32)))])
-    (for/hasheq ([entry (in-list (syntax->list declarations))])
-      (match-define (list name type) (syntax->list entry))
-      (values (syntax-e name) (normalize-scheme type)))))
+  (hasheq 'alloc (normalize-scheme #'(∀ (t) (⊸ (Dest t))))
+          'put   (normalize-scheme #'(∀ (t) (⊸ (Dest t) t (Box t))))
+          'swap  (normalize-scheme #'(∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
+          'take  (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (Dest t) t))))
+          'free  (normalize-scheme #'(∀ (t) (⊸ (Dest t) 1)))
+          'peek  (normalize-scheme #'(⊸ (Box i32) (⊗ (Box i32) i32)))
+          '+     (normalize-scheme #'(⊸ i32 i32 i32))
+          '-     (normalize-scheme #'(⊸ i32 i32 i32))
+          '<     (normalize-scheme #'(⊸ i32 i32 i32))))
 
 (define (check-module definitions)
   (define schemes

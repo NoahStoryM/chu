@@ -42,12 +42,13 @@ At run time, every v0 value (`i32`, `Box T`, and `Dest T`) lowers to a plain Was
 
 All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗`, multiple outputs use `(⊗ ...)`, and empty output is `1` (i.e., `(⊗)`).
 
-Internally, signatures use the binary form `(⊸ (⊗ Arg ...) (⊗ Result ...))`.
-Primitive schemes can bind type parameters with `∀`, for example
-`(∀ (t) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. A bare `t` in the binder list
-means `[t : Type]`, where `Type` admits any complete v0 value type. Each
-primitive call instantiates its scheme with fresh type variables. User
-function signatures in v0 are monomorphic, and `peek` specializes to `i32`.
+Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
+stores callable signatures as `∀` schemes with explicit kinds, for example
+`(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. `Type` admits any
+complete v0 value type. A monomorphic entry uses an empty binder list,
+as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call instantiates the
+entry with fresh variables for its quantified parameters. User function
+signatures in v0 are monomorphic, and `peek` specializes to `i32`.
 
 | Primitive | Linear Type | Wasm Lowering |
 | :--- | :--- | :--- |

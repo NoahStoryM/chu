@@ -22,7 +22,7 @@
                     (⊸ (⊗) (⊗)))))
 
   (test-case "Quantified signatures share each parameter within one fresh instance"
-    (define scheme '(∀ (a [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
+    (define scheme '(∀ ([a : Type] [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
     (match-define `(⊸ (⊗ (Box (Dest ,a)) ,b) (⊗ ,result-b (Box ,result-a)))
       (instantiate-signature scheme gensym))
     (check-eq? a result-a)
@@ -32,6 +32,17 @@
       (instantiate-signature scheme gensym))
     (check-not-eq? a next-a)
     (check-not-eq? b next-b))
+
+  (test-case "The empty scheme instantiates its monomorphic arrow without fresh variables"
+    (define arrow '(⊸ (⊗ (Box i32)) (⊗ (Dest i32) i32)))
+    (check-equal? (instantiate-signature `(∀ () ,arrow)
+                                         (lambda () (fail-check "expected no fresh variables")))
+                  arrow))
+
+  (test-case "Instantiation requires explicit binders in a signature scheme"
+    (for ([noncanonical (in-list '((∀ (t) (⊸ (⊗) (⊗ (Dest t))))
+                                    (⊸ (⊗ i32) (⊗ i32))))])
+      (check-exn exn:fail:contract? (lambda () (instantiate-signature noncanonical gensym)))))
 
   (test-case "Demo checks and emits scalar-only exports"
     (define wat (demo-wat))

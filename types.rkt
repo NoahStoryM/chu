@@ -11,17 +11,9 @@
   (match type
     [`(⊸ (⊗ ,inputs ...) (⊗ ,outputs ...)) (values inputs outputs)]))
 
-(define (type-parameter-name binder)
-  (match binder
-    [(? symbol? name) name]
-    [`(,(? symbol? name) : Type) name]
-    [_ (raise-argument-error 'instantiate-signature
-                             "a type variable or [variable : Type]" binder)]))
-
 (define (instantiate-signature scheme fresh-type)
   (match scheme
-    [`(∀ (,binders ...) ,arrow)
-     (define names (map type-parameter-name binders))
+    [`(∀ ([,(? symbol? names) : Type] ...) ,arrow)
      (define duplicate (check-duplicates names))
      (when duplicate
        (raise-arguments-error 'instantiate-signature "duplicate type variable"
@@ -44,4 +36,5 @@
           `(,constructor ,@(map substitute types))]))
      (define-values (inputs outputs) (signature-parts arrow))
      (make-signature (map substitute inputs) (map substitute outputs))]
-    [_ scheme]))
+    [_ (raise-argument-error 'instantiate-signature
+                             "(∀ ([variable : Type] ...) (⊸ (⊗ ...) (⊗ ...)))" scheme)]))

@@ -14,29 +14,30 @@
 (struct unknown ())
 
 (define primitive-types
-  '((alloc (∀ (t) (⊸ (⊗)           (⊗ (Dest t)))))
-    (put   (∀ (t) (⊸ (⊗ (Dest t) t) (⊗ (Box t)))))
-    (swap  (∀ (t) (⊸ (⊗ (Box t) t)  (⊗ (Box t) t))))
-    (take  (∀ (t) (⊸ (⊗ (Box t))    (⊗ (Dest t) t))))
-    (free  (∀ (t) (⊸ (⊗ (Dest t))   (⊗))))
-    (peek         (⊸ (⊗ (Box i32))  (⊗ (Box i32) i32)))
-    (+            (⊸ (⊗ i32 i32)    (⊗ i32)))
-    (-            (⊸ (⊗ i32 i32)    (⊗ i32)))
-    (<            (⊸ (⊗ i32 i32)    (⊗ i32)))))
+  '#hasheq((alloc . (∀ ([t : Type]) (⊸ (⊗)            (⊗ (Dest t)))))
+           (put   . (∀ ([t : Type]) (⊸ (⊗ (Dest t) t)  (⊗ (Box t)))))
+           (swap  . (∀ ([t : Type]) (⊸ (⊗ (Box t) t)   (⊗ (Box t) t))))
+           (take  . (∀ ([t : Type]) (⊸ (⊗ (Box t))     (⊗ (Dest t) t))))
+           (free  . (∀ ([t : Type]) (⊸ (⊗ (Dest t))    (⊗))))
+           (peek  . (∀ ()           (⊸ (⊗ (Box i32))   (⊗ (Box i32) i32))))
+           (+     . (∀ ()           (⊸ (⊗ i32 i32)     (⊗ i32))))
+           (-     . (∀ ()           (⊸ (⊗ i32 i32)     (⊗ i32))))
+           (<     . (∀ ()           (⊸ (⊗ i32 i32)     (⊗ i32))))))
 
 (define (check-module definitions)
-  (define signatures
-    (for/hasheq ([def (in-list definitions)])
-      (when (assq (definition-name def) primitive-types)
+  (define schemes
+    (for/fold ([schemes primitive-types]) ([def (in-list definitions)])
+      (define name (definition-name def))
+      (when (hash-has-key? primitive-types name)
         (raise-syntax-error 'chu "cannot redefine a primitive" (definition-source def)))
-      (values (definition-name def) (definition-signature def))))
+      (hash-set schemes name `(∀ () ,(definition-signature def)))))
   (define results (make-hasheq))
   (for ([def (in-list definitions)])
-    (check-types def signatures results)
+    (check-types def schemes results)
     (check-linearity def results))
   (checked-module definitions results))
 
-(define (check-types def signatures results)
+(define (check-types def schemes results)
   (define links (make-hasheq))
   (define expressions '())
 
@@ -87,11 +88,11 @@
       (unify! want got source context)))
 
   (define (call-signature name source)
-    (match (assq name primitive-types)
-      [`(,_ ,scheme) (instantiate-signature scheme unknown)]
-      [#f (hash-ref signatures name
-                    (lambda ()
-                      (raise-syntax-error 'chu (format "unknown function: ~a" name) source)))]))
+    (define scheme
+      (hash-ref schemes name
+                (lambda ()
+                  (raise-syntax-error 'chu (format "unknown function: ~a" name) source))))
+    (instantiate-signature scheme unknown))
 
   (define (infer expr env)
     (match-define (expression form source) expr)

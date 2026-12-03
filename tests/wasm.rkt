@@ -1,0 +1,106 @@
+#lang racket/base
+
+(require racket/file
+         racket/string
+         racket/system
+         rackunit
+         "support.rkt")
+
+(define (run tool . args)
+  (define out (open-output-string))
+  (define success?
+    (parameterize ([current-output-port out] [current-error-port out])
+      (apply system* tool args)))
+  (define output (get-output-string out))
+  (unless success?
+    (fail-check (format "~a failed: ~a" tool output)))
+  output)
+
+;; Hold several slots per frame to fit ordinary Wasm runtime stack limits.
+;; The 16,383 usable slots include the target and the two spares passed to fill.
+(define slots-per-frame 60)
+(define frames 273)
+(define scratch-slots
+  (for/list ([i (in-range slots-per-frame)])
+    (string->symbol (format "scratch-~a" i))))
+
+;; At capacity, the allocator can service the RHS of put or swap only after
+;; the LHS makes a slot available.
+(define order-program
+  `((: release-target (⊸ (Dest (Box i32)) (Dest i32) (Dest (Box i32))))
+    (define (release-target target spare) (let ([(⊗) (free spare)]) target))
+
+    (: release-box (⊸ (Box (Box i32)) (Dest i32) (Box (Box i32))))
+    (define (release-box outer spare) (let ([(⊗) (free spare)]) outer))
+
+    (: at-capacity (⊸ (Dest (Box i32)) (Dest i32) (Dest i32) (⊗ i32 i32)))
+    (define (at-capacity target spare-put spare-swap)
+      (let ([outer (put (release-target target spare-put) (put (alloc) 11))]
+            [(⊗ outer old) (swap (release-box outer spare-swap) (put (alloc) 22))]
+            [(⊗ d a) (take old)]
+            [(⊗) (free d)]
+            [(⊗ d new) (take outer)]
+            [(⊗) (free d)]
+            [(⊗ d b) (take new)]
+            [(⊗) (free d)])
+        (⊗ a b)))
+
+    (: fill (⊸ i32 (Dest (Box i32)) (Dest i32) (Dest i32) (⊗ i32 i32)))
+    (define (fill n target spare-put spare-swap)
+      (if n
+          (let (,@(for/list ([slot (in-list scratch-slots)])
+                    `(,slot (ann (alloc) (Dest i32))))
+                [(⊗ a b) (fill (- n 1) target spare-put spare-swap)]
+                ,@(for/list ([slot (in-list scratch-slots)])
+                    `((⊗) (free ,slot))))
+            (⊗ a b))
+          (at-capacity target spare-put spare-swap)))
+
+    (: order-demo (⊸ (⊗ i32 i32)))
+    (define (order-demo) (fill ,frames (alloc) (alloc) (alloc)))
+
+    (: repeat-demo (⊸ (⊗ i32 i32)))
+    (define (repeat-demo) (order-demo))
+
+    (: nonzero-demo (⊸ (⊗ i32 i32)))
+    (define (nonzero-demo) (if -1 (⊗ 1 2) (⊗ 3 4)))
+
+    (: zero-demo (⊸ (⊗ i32 i32)))
+    (define (zero-demo) (if 0 (⊗ 1 2) (⊗ 3 4)))))
+
+(module+ test
+  (define wat2wasm (find-executable-path "wat2wasm"))
+  (define wasm-validate (find-executable-path "wasm-validate"))
+  (define wasm-interp (find-executable-path "wasm-interp"))
+
+  (cond
+    [(and wat2wasm wasm-interp)
+     (define (compile-and-run wat)
+       (define dir (make-temporary-file "chu-wasm-~a" 'directory))
+       (define text-path (build-path dir "program.wat"))
+       (define binary-path (build-path dir "program.wasm"))
+       (dynamic-wind
+         void
+         (lambda ()
+           (display-to-file wat text-path)
+           (run wat2wasm text-path "-o" binary-path)
+           (when wasm-validate (run wasm-validate binary-path))
+           (run wasm-interp "-V" "200000" "--run-all-exports" binary-path))
+         (lambda () (delete-directory/files dir))))
+
+     (define (check-exports output expected)
+       (check-equal? (string-split output "\n") expected))
+
+     (test-case "Demo runs and returns the expected scalar and multi-value results"
+       (check-exports (compile-and-run (demo-wat))
+                      '("lifecycle() => i32:42, i32:42, i32:7"
+                        "abs-demo() => i32:7, i32:5"
+                        "nested-demo() => i32:23")))
+
+     (test-case "Compound operands run left to right at capacity, and freed slots are reused"
+       (check-exports (compile-and-run (compile-datums order-program))
+                      '("order-demo() => i32:11, i32:22"
+                        "repeat-demo() => i32:11, i32:22"
+                        "nonzero-demo() => i32:1, i32:2"
+                        "zero-demo() => i32:3, i32:4")))]
+    [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

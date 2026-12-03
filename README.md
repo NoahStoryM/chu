@@ -11,11 +11,48 @@ This repository is the concrete implementation sandbox for the design discussion
 - **`lang-c`** focuses on a minimal byte-addressed machine and C/Wasm backend.
 - **`chu`** focuses on linear ownership, destination-passing style (DPS), and static resource conservation above linear memory.
 
+## Run the prototype
+
+Run these commands from the repository root. The core suite needs only Racket
+and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
+`wasm-interp` are on `PATH`.
+
+```sh
+raco test tests/core.rkt
+raco test tests/wasm.rkt
+```
+
+Link the package to use `#lang chu`, then run the example to emit its WAT.
+
+```sh
+raco pkg install --auto --link "$(pwd)"
+racket examples/demo.rkt > /tmp/chu-demo.wat
+wat2wasm /tmp/chu-demo.wat -o /tmp/chu-demo.wasm
+wasm-interp /tmp/chu-demo.wasm --run-all-exports
+```
+
+Requiring a `#lang chu` module from Racket provides `wat` as a string. The
+generated Wasm exports functions whose inputs and outputs are all scalars,
+including functions with zero inputs or multiple scalar outputs. The example
+exports `lifecycle`, `abs-demo`, and `nested-demo`.
+
 ## Core Model (v0)
 
 At run time, every v0 value (`i32`, `Box T`, and `Dest T`) lowers to a plain Wasm `i32` with no extra metadata. At compile time, the type checker enforces strict single-use discipline for linear types (`Box T` and `Dest T`), while copyable scalars (`i32`) act as comonoid objects that may be implicitly duplicated or dropped.
 
 All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗`, multiple outputs use `(⊗ ...)`, and empty output is `1` (i.e., `(⊗)`).
+
+Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
+stores callable signatures as `∀` schemes with explicit kinds, for example
+`(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. `Type` admits any
+complete v0 value type. A monomorphic entry uses an empty binder list,
+as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call instantiates the
+entry with fresh variables for its quantified parameters. User function
+signatures in v0 are monomorphic, and `peek` specializes to `i32`.
+
+Primitive declarations use the same compact arrow syntax as user signatures.
+When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
+`alloc` scheme above, and plain arrows are wrapped in an empty `∀`.
 
 | Primitive | Linear Type | Wasm Lowering |
 | :--- | :--- | :--- |
@@ -27,6 +64,21 @@ All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)
 | `peek` | `(⊸ (Box i32) (⊗ (Box i32) i32))` | Copy scalar value without emptying the box |
 
 Scalar arithmetic primitives (e.g., `+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`. `let` evaluates bindings sequentially (like `let*-values`) and destructures tensor values explicitly via `(⊗ ...)`, e.g., `(let ([(⊗ d v) (take b)]) ...)` and `(let ([(⊗) (free d)]) ...)`.
+
+Function arguments and tensor components evaluate left to right. Expressions
+can return multiple values with `(⊗ e ...)` and zero values with `(⊗)`. In a
+result type, `1` also denotes zero values. Arithmetic wraps at 32 bits, `<` is
+signed, and `if` takes the then branch for any nonzero `i32`. Both branches
+must return the same Chu types and consume the same incoming linear bindings.
+
+The element type of `(alloc)` is inferred from constraints within its
+function, including uses of a `let`-bound destination. When those constraints
+leave the type undetermined, use a single-value annotation such as
+`(ann (alloc) (Dest i32))`.
+
+The allocator uses four-byte slots in memory index 0, with one fixed Wasm
+page. It reuses freed slots before bumping and traps on exhaustion. A freed
+slot holds the free-list link in its payload word.
 
 ## Surface Syntax Sketch
 

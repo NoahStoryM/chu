@@ -1,16 +1,15 @@
 #lang racket/base
 
 (require racket/list
-         racket/match)
+         racket/match
+         "types.rkt")
 
 (provide parse-module
          (struct-out definition)
-         (struct-out signature)
          (struct-out binding)
          (struct-out expression))
 
 (struct definition (name params signature body source) #:transparent)
-(struct signature (inputs outputs) #:transparent)
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
@@ -24,7 +23,7 @@
 (define (parse-signature source)
   (match (syntax->datum source)
     [`(⊸ ,parts ... ,output)
-     (signature
+     (make-signature
       (map (lambda (part) (parse-type part source)) parts)
       (match output
         ['1 '()]
@@ -133,7 +132,8 @@
       (hash-ref signatures symbol
                 (lambda () (raise-syntax-error 'chu "function requires a signature" name))))
     (define bindings (parse-binders params source))
-    (unless (= (length bindings) (length (signature-inputs sig)))
+    (define-values (inputs _) (signature-parts sig))
+    (unless (= (length bindings) (length inputs))
       (raise-syntax-error 'chu "parameter count does not match signature" source))
     (definition symbol bindings sig
       (parse-expression body (extend-scope (hasheq) bindings))

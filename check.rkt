@@ -4,7 +4,8 @@
          racket/match
          racket/set
          racket/string
-         "ast.rkt")
+         "ast.rkt"
+         "types.rkt")
 
 (provide check-module
          (struct-out checked-module))
@@ -13,15 +14,15 @@
 (struct unknown ())
 
 (define primitive-types
-  '((alloc () ((Dest T)))
-    (put ((Dest T) T) ((Box T)))
-    (swap ((Box T) T) ((Box T) T))
-    (take ((Box T)) ((Dest T) T))
-    (free ((Dest T)) ())
-    (peek ((Box i32)) ((Box i32) i32))
-    (+ (i32 i32) (i32))
-    (- (i32 i32) (i32))
-    (< (i32 i32) (i32))))
+  '((alloc (∀ (t) (⊸ (⊗)           (⊗ (Dest t)))))
+    (put   (∀ (t) (⊸ (⊗ (Dest t) t) (⊗ (Box t)))))
+    (swap  (∀ (t) (⊸ (⊗ (Box t) t)  (⊗ (Box t) t))))
+    (take  (∀ (t) (⊸ (⊗ (Box t))    (⊗ (Dest t) t))))
+    (free  (∀ (t) (⊸ (⊗ (Dest t))   (⊗))))
+    (peek         (⊸ (⊗ (Box i32))  (⊗ (Box i32) i32)))
+    (+            (⊸ (⊗ i32 i32)    (⊗ i32)))
+    (-            (⊸ (⊗ i32 i32)    (⊗ i32)))
+    (<            (⊸ (⊗ i32 i32)    (⊗ i32)))))
 
 (define (check-module definitions)
   (define signatures
@@ -37,7 +38,6 @@
 
 (define (check-types def signatures results)
   (define links (make-hasheq))
-  (define allocations '())
   (define expressions '())
 
   (define (walk type)
@@ -88,16 +88,7 @@
 
   (define (call-signature name source)
     (match (assq name primitive-types)
-      [`(,_ ,inputs ,outputs)
-       (define variable (unknown))
-       (when (eq? name 'alloc)
-         (set! allocations (cons (cons variable source) allocations)))
-       (define (instantiate type)
-         (match type
-           ['T variable]
-           [`(,constructor T) `(,constructor ,variable)]
-           [_ type]))
-       (signature (map instantiate inputs) (map instantiate outputs))]
+      [`(,_ ,scheme) (instantiate-signature scheme unknown)]
       [#f (hash-ref signatures name
                     (lambda ()
                       (raise-syntax-error 'chu (format "unknown function: ~a" name) source)))]))
@@ -115,7 +106,7 @@
         [`(const ,_) '(i32)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(call ,name ,args)
-         (match-define (signature inputs outputs) (call-signature name source))
+         (define-values (inputs outputs) (signature-parts (call-signature name source)))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'chu
                                (format "~a: expected ~a argument(s), got ~a"
@@ -149,7 +140,8 @@
     (set! expressions (cons expr expressions))
     types)
 
-  (match-define (definition name params (signature inputs outputs) body source) def)
+  (match-define (definition name params sig body _) def)
+  (define-values (inputs outputs) (signature-parts sig))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
                 (values param type)))
   (unify-results! outputs (infer body env) (expression-source body)
@@ -159,13 +151,17 @@
       [(? unknown?) #t]
       [`(,_ ,element) (unresolved? element)]
       [_ #f]))
-  (for ([allocation (in-list (reverse allocations))])
-    (when (unresolved? (resolve (car allocation)))
-      (raise-syntax-error 'chu
-                          "alloc: cannot infer the element type; use (ann (alloc) (Dest T))"
-                          (cdr allocation))))
-  (for ([expr (in-list expressions)])
-    (hash-set! results expr (map resolve (hash-ref results expr)))))
+  ;; Check producers before expressions that consume or forward their results.
+  (for ([expr (in-list (reverse expressions))])
+    (define types (map resolve (hash-ref results expr)))
+    (when (ormap unresolved? types)
+      (define message
+        (match (expression-form expr)
+          [`(call alloc ()) "alloc: cannot infer the element type; use (ann (alloc) (Dest T))"]
+          [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
+          [_ "cannot infer the expression type"]))
+      (raise-syntax-error 'chu message (expression-source expr)))
+    (hash-set! results expr types)))
 
 (define (check-linearity def results)
   (define (available-add available binders types)
@@ -218,5 +214,6 @@
        (check-exit after-body binders)
        after-body]))
 
-  (match-define (definition _ params (signature inputs _) body _) def)
+  (match-define (definition _ params sig body _) def)
+  (define-values (inputs _) (signature-parts sig))
   (check-exit (use body (available-add (seteq) params inputs)) params))

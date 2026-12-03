@@ -1,9 +1,38 @@
 #lang racket/base
 
-(require rackunit
+(require racket/match
+         rackunit
+         "../ast.rkt"
+         "../types.rkt"
          "support.rkt")
 
 (module+ test
+  (test-case "Surface signatures normalize to binary arrows over tensor bundles"
+    (define forms
+      '((: start (⊸ i32))
+        (define (start) 1)
+        (: pair (⊸ i32 i32 (⊗ i32 i32)))
+        (define (pair x y) (⊗ x y))
+        (: done (⊸ 1))
+        (define (done) (⊗))))
+    (check-equal? (map definition-signature
+                       (parse-module (map (lambda (form) (datum->syntax #f form)) forms)))
+                  '((⊸ (⊗) (⊗ i32))
+                    (⊸ (⊗ i32 i32) (⊗ i32 i32))
+                    (⊸ (⊗) (⊗)))))
+
+  (test-case "Quantified signatures share each parameter within one fresh instance"
+    (define scheme '(∀ (a [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
+    (match-define `(⊸ (⊗ (Box (Dest ,a)) ,b) (⊗ ,result-b (Box ,result-a)))
+      (instantiate-signature scheme gensym))
+    (check-eq? a result-a)
+    (check-eq? b result-b)
+    (check-not-eq? a b)
+    (match-define `(⊸ (⊗ (Box (Dest ,next-a)) ,next-b) ,_)
+      (instantiate-signature scheme gensym))
+    (check-not-eq? a next-a)
+    (check-not-eq? b next-b))
+
   (test-case "Demo checks and emits scalar-only exports"
     (define wat (demo-wat))
     (check-regexp-match #rx"lifecycle" wat)

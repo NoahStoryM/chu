@@ -5,7 +5,8 @@
          racket/match
          racket/pretty
          "ast.rkt"
-         "check.rkt")
+         "check.rkt"
+         "types.rkt")
 
 (provide emit-wat)
 
@@ -72,9 +73,8 @@
       (lower-function def names results)))
   (define exports
     (for/list ([def (in-list definitions)]
-               #:when (match (definition-signature def)
-                        [(signature inputs outputs) (andmap (lambda (type) (eq? type 'i32))
-                                                            (append inputs outputs))]))
+               #:when (let-values ([(inputs outputs) (signature-parts (definition-signature def))])
+                        (andmap (lambda (type) (eq? type 'i32)) (append inputs outputs))))
       (define name (definition-name def))
       `(export ,(wat-name name) (func ,(hash-ref names name)))))
   (define out (open-output-string))
@@ -82,7 +82,8 @@
   (get-output-string out))
 
 (define (lower-function def names results)
-  (match-define (definition name params (signature _ outputs) body _) def)
+  (match-define (definition name params sig body _) def)
+  (define-values (_inputs outputs) (signature-parts sig))
   (define next-local 0)
   (define (fresh-local!)
     (begin0 (string->symbol (format "$v~a" next-local))

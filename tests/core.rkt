@@ -1540,10 +1540,7 @@
                          [(eb2 t2) (take b)])
              (debox eb2)
              (+ (index t1) (index t2)))))))
-    (check-regexp-match #rx"[(]func[ 
-]+[$]f0[ 
-]+[(]param [$]v0 i32[)][ 
-]+[(]result i32[)]" wat)
+    (check-regexp-match #px"[(]func\\s+[$]f0\\s+[(]param [$]v0 i32[)]\\s+[(]result i32[)]" wat)
     (check-regexp-match #rx"call [$]alloc-4" wat))
 
   (reject "Finite type literal rejects out-of-range values-at tag"

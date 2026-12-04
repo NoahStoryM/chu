@@ -1025,4 +1025,32 @@
           (enum Flag (yes) (no))
           (: poly-call (⊸ i32))
           (define (poly-call) (id (variant #:tag 0 42))))))))
+
+  (test-case "Explicit type evidence from dead arguments and unreachable let-values bindings work"
+    (define wat
+      (compile-datums
+       '((: copy-id (∀ ([t : Copy]) (⊸ t t)))
+         (define (copy-id x) x)
+         (: unwrap-sum (⊸ (⊕ 0 i32) i32))
+         (define (unwrap-sum s)
+           (match/variant s
+             [(0 z) (copy-id (ann (absurd z) i32))]
+             [(1 n) n]))
+         (: dead-let (⊸ 0 i32))
+         (define (dead-let z)
+           (let ([x (absurd z)]) x))
+         (: probe (⊸ i32))
+         (define (probe) (unwrap-sum (variant #:tag 1 42))))))
+    (check-regexp-match #rx"unreachable" wat)
+    (check-false (regexp-match? #rx"call [$]f0" wat)))
+
+  (reject "Explicit non-Copy annotation on dead argument still fails Copy kind check"
+          #rx"copy-id: type parameter requires a Copy type, got [(]Box i32[)]"
+          '((: copy-id (∀ ([t : Copy]) (⊸ t t)))
+            (define (copy-id x) x)
+            (: bad (⊸ (⊕ 0 i32) i32))
+            (define (bad s)
+              (match/variant s
+                [(0 z) (copy-id (ann (absurd z) (Box i32)))]
+                [(1 n) n]))))
 )

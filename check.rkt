@@ -157,7 +157,10 @@
        (unify-results! current actual source context)
        current]))
 
-  (define (call-signature name source)
+  (define (dead-expr? expr)
+    (hash-has-key? dead expr))
+
+  (define (call-signature name source reachable?)
     (define scheme
       (hash-ref schemes name
                 (λ ()
@@ -166,7 +169,7 @@
      scheme
      (λ (kind)
        (define variable (unknown))
-       (set! instances (cons (list name source variable kind) instances))
+       (set! instances (cons (list name source variable kind reachable?) instances))
        variable)))
 
   (define (check-fixed-slot! callee payload source)
@@ -186,9 +189,9 @@
                                       ""))
                           source)))
 
-  (define (infer-match ebox-binder type arms env source expected)
-    (if (eq? type 'dead)
-        'dead
+  (define (infer-match expr ebox-binder scrutinee type arms env source expected reachable?)
+    (if (or (eq? type 'dead) (dead-expr? scrutinee))
+        (begin (hash-set! dead expr #t) 'dead)
         (let ()
     (define checked-type (resolve type))
     (define-values (object alternatives)
@@ -225,19 +228,26 @@
         (define branch-env
           (for/fold ([env match-env]) ([binder (in-list (match-arm-binders arm))] [type (in-list types)])
             (hash-set env binder type)))
+        (define arm-body (match-arm-body arm))
         (define target (combine-expected branch-expected expected))
-        (define actual (infer (match-arm-body arm) branch-env target))
-        (merge-branch-types branch-expected actual (match-arm-source arm) "match branch result")))
+        (define actual (infer arm-body branch-env target reachable?))
+        (define actual-live (if (dead-expr? arm-body) 'dead actual))
+        (merge-branch-types branch-expected actual-live (match-arm-source arm) "match branch result")))
+    (when (or (not merged) (eq? merged 'dead))
+      (hash-set! dead expr #t))
     (or merged 'dead))))
 
-  (define (infer-match-variant scrutinee-types arms env source expected)
+  (define (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)
     (cond
-      [(eq? scrutinee-types 'dead) 'dead]
+      [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
+       (hash-set! dead expr #t)
+       'dead]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
        (raise-syntax-error 'chu "match/variant: cannot infer scrutinee type; add a type annotation" source)]
       [(and (= (length scrutinee-types) 1) (eq? (resolve (car scrutinee-types)) '0))
        (unless (null? arms)
          (raise-syntax-error 'chu "match/variant on 0 requires 0 branches" source))
+       (hash-set! dead expr #t)
        'dead]
       [(and (= (length scrutinee-types) 1)
             (match (resolve (car scrutinee-types)) [`(⊕ ,sum-arms ...) sum-arms] [_ #f]))
@@ -275,9 +285,13 @@
                 (define branch-env
                   (for/fold ([env env]) ([binder (in-list (variant-arm-binders arm))] [type (in-list types)])
                     (hash-set env binder type)))
+                (define arm-body (variant-arm-body arm))
                 (define target (combine-expected branch-expected expected))
-                (define actual (infer (variant-arm-body arm) branch-env target))
-                (merge-branch-types branch-expected actual (variant-arm-source arm) "match/variant branch result")))
+                (define actual (infer arm-body branch-env target reachable?))
+                (define actual-live (if (dead-expr? arm-body) 'dead actual))
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/variant branch result")))
+            (when (or (not merged) (eq? merged 'dead))
+              (hash-set! dead expr #t))
             (or merged 'dead))]
       [else
        (define resolved-types (map resolve scrutinee-types))
@@ -307,12 +321,15 @@
        (define branch-env
          (for/fold ([env env]) ([binder (in-list binders)] [type (in-list resolved-types)])
            (hash-set env binder type)))
-       (infer arm-body branch-env expected)]))
+       (define res (infer arm-body branch-env expected reachable?))
+       (when (dead-expr? arm-body)
+         (hash-set! dead expr #t))
+       res]))
 
-  (define (infer expr env [expected #f])
+  (define (infer expr env [expected #f] [reachable? #t])
     (match-define (expression form source) expr)
-    (define (infer-single arg context [want #f])
-      (match (infer arg env (and want (list want)))
+    (define (infer-single arg context [want #f] [arg-reachable? reachable?])
+      (match (infer arg env (and want (list want)) arg-reachable?)
         ['dead 'dead]
         [(list type) type]
         [types (raise-syntax-error 'chu
@@ -323,7 +340,7 @@
         [`(const ,_) '(i32)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(call ,name ,args)
-         (define-values (inputs outputs) (signature-parts (call-signature name source)))
+         (define-values (inputs outputs) (signature-parts (call-signature name source reachable?)))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'chu
                                (format "~a: expected ~a argument(s), got ~a"
@@ -333,7 +350,7 @@
          (define any-dead?
            (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
              (define context (format "~a argument ~a" name index))
-             (define got (infer-single arg context (apply-hints want call-hints)))
+             (define got (infer-single arg context (apply-hints want call-hints) (and reachable? (not dead?))))
              (unless (eq? got 'dead)
                (unify! want got (expression-source arg) context))
              (when (= index 1)
@@ -345,15 +362,21 @@
                   (match-define `(Box ,payload) (resolve want))
                   (unless (unknown? payload)
                     (check-copy! name payload (expression-source arg)))]))
-             (or dead? (eq? got 'dead))))
-         (if any-dead? 'dead outputs)]
+             (or dead? (dead-expr? arg))))
+         (when any-dead?
+           (hash-set! dead expr #t))
+         outputs]
         [`(values ,args)
          (define wants (if (and (list? expected) (= (length expected) (length args)))
                            expected
                            (make-list (length args) #f)))
-         (define got-list
-           (for/list ([arg (in-list args)] [want (in-list wants)])
-             (infer-single arg "values component" want)))
+         (define-values (got-rev any-dead?)
+           (for/fold ([acc '()] [dead? #f]) ([arg (in-list args)] [want (in-list wants)])
+             (define got (infer-single arg "values component" want (and reachable? (not dead?))))
+             (values (cons got acc) (or dead? (dead-expr? arg)))))
+         (define got-list (reverse got-rev))
+         (when any-dead?
+           (hash-set! dead expr #t))
          (if (memq 'dead got-list) 'dead got-list)]
         [`(variant ,tag ,args)
          (cond
@@ -387,11 +410,13 @@
                  (define any-dead?
                    (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list arm-types)] [index (in-naturals 1)])
                      (define context (format "variant #:tag ~a payload ~a" tag index))
-                     (define got (infer-single arg context want))
+                     (define got (infer-single arg context want (and reachable? (not dead?))))
                      (unless (eq? got 'dead)
                        (unify! want got (expression-source arg) context))
-                     (or dead? (eq? got 'dead))))
-                 (if any-dead? 'dead (list target)))]
+                     (or dead? (dead-expr? arg))))
+                 (when any-dead?
+                   (hash-set! dead expr #t))
+                 (list target))]
            [else
             (define target-types (map resolve expected))
             (unless (zero? tag)
@@ -412,42 +437,58 @@
             (define any-dead?
               (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list target-types)] [index (in-naturals 1)])
                 (define context (format "variant #:tag 0 payload ~a" index))
-                (define got (infer-single arg context want))
+                (define got (infer-single arg context want (and reachable? (not dead?))))
                 (unless (eq? got 'dead)
                   (unify! want got (expression-source arg) context))
-                (or dead? (eq? got 'dead))))
-            (if any-dead? 'dead target-types)])]
+                (or dead? (dead-expr? arg))))
+            (when any-dead?
+              (hash-set! dead expr #t))
+            target-types])]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
          (define want-types (unpack-channel-type annotated))
-         (define got-types (infer value env want-types))
-         (cond
-           [(eq? got-types 'dead) 'dead]
-           [else
-            (unify-results! want-types got-types source "ann")
-            want-types])]
+         (define got-types (infer value env want-types reachable?))
+         (unless (or (eq? got-types 'dead) (dead-expr? value))
+           (unify-results! want-types got-types source "ann"))
+         (when (dead-expr? value)
+           (hash-set! dead expr #t))
+         want-types]
         [`(if ,test ,yes ,no)
-         (define cond-type (infer-single test "if condition" 'i32))
+         (define cond-type (infer-single test "if condition" 'i32 reachable?))
          (unless (eq? cond-type 'dead)
            (unify! 'i32 cond-type (expression-source test) "if condition"))
-         (define yes-types (infer yes env expected))
-         (define no-expected (combine-expected yes-types expected))
-         (define no-types (infer no env no-expected))
-         (if (eq? cond-type 'dead)
-             'dead
-             (merge-branch-types yes-types no-types source "if branch result"))]
-        [`(match ,ebox-binder ,scrutinee ,arms)
-         (infer-match ebox-binder (infer-single scrutinee "match scrutinee") arms env source expected)]
-        [`(match/variant ,scrutinee ,arms)
-         (infer-match-variant (infer scrutinee env) arms env source expected)]
-        [`(let-values ,bindings ,rhs ,body)
-         (define rhs-values (infer rhs env))
+         (define branch-reachable? (and reachable? (not (dead-expr? test))))
+         (define yes-types (infer yes env expected branch-reachable?))
+         (define yes-live (if (dead-expr? yes) 'dead yes-types))
+         (define no-expected (combine-expected yes-live expected))
+         (define no-types (infer no env no-expected branch-reachable?))
+         (define no-live (if (dead-expr? no) 'dead no-types))
          (cond
-           [(eq? rhs-values 'dead)
+           [(dead-expr? test)
+            (hash-set! dead expr #t)
+            'dead]
+           [else
+            (when (and (dead-expr? yes) (dead-expr? no))
+              (hash-set! dead expr #t))
+            (merge-branch-types yes-live no-live source "if branch result")])]
+        [`(match ,ebox-binder ,scrutinee ,arms)
+         (define scrutinee-type (infer-single scrutinee "match scrutinee" #f reachable?))
+         (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
+        [`(match/variant ,scrutinee ,arms)
+         (define scrutinee-types (infer scrutinee env #f reachable?))
+         (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)]
+        [`(let-values ,bindings ,rhs ,body)
+         (define rhs-values (infer rhs env #f reachable?))
+         (cond
+           [(or (eq? rhs-values 'dead) (dead-expr? rhs))
+            (hash-set! dead expr #t)
             (define dead-env
-              (for/fold ([env env]) ([binder (in-list bindings)])
-                (hash-set env binder (unknown))))
-            (infer body dead-env expected)
+              (if (and (list? rhs-values) (= (length bindings) (length rhs-values)))
+                  (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list rhs-values)])
+                    (hash-set env binder type))
+                  (for/fold ([env env]) ([binder (in-list bindings)])
+                    (hash-set env binder (unknown)))))
+            (infer body dead-env expected #f)
             'dead]
            [else
             (unless (= (length bindings) (length rhs-values))
@@ -455,27 +496,33 @@
                                   (format "let-values pattern: expected ~a value(s), got ~a"
                                           (length bindings) (length rhs-values))
                                   source))
-            (infer body
-                   (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list rhs-values)])
-                     (hash-set env binder type))
-                   expected)])]))
+            (define body-types
+              (infer body
+                     (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list rhs-values)])
+                       (hash-set env binder type))
+                     expected reachable?))
+            (when (dead-expr? body)
+              (hash-set! dead expr #t))
+            body-types])]))
     (when (eq? types 'dead)
       (hash-set! dead expr #t))
     (hash-set! results expr (if (and (eq? types 'dead) expected) expected types))
-    (set! expressions (cons expr expressions))
+    (when reachable?
+      (set! expressions (cons expr expressions)))
     types)
 
   (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
                 (values param type)))
-  (unify-results! outputs (infer body env outputs) (expression-source body)
-                  (format "~a return" name))
+  (define body-types (infer body env outputs #t))
+  (unless (dead-expr? body)
+    (unify-results! outputs body-types (expression-source body) (format "~a return" name)))
   ;; Check producers before expressions that consume or forward their results.
   (for ([expr (in-list (reverse expressions))])
     (define raw (hash-ref results expr))
     (unless (eq? raw 'dead)
       (define types (map resolve raw))
-      (when (ormap unresolved? types)
+      (when (and (not (dead-expr? expr)) (ormap unresolved? types))
         (define message
           (match (expression-form expr)
             [`(call ebox ())
@@ -492,21 +539,22 @@
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
-    (match-define (list callee source variable kind) instance)
+    (match-define (list callee source variable kind inst-reachable?) instance)
     (define type (resolve variable))
-    (cond
-      [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
-      ;; Allocation and release quantify over objects with a static layout.
-      [(memq callee '(ebox debox))
-       (unless (type-layout type)
-         (raise-syntax-error 'chu (format "~a: expected an object with a static layout, got ~s"
-                                          callee (type-datum type)) source))]
-      [(eq? kind 'Copy) (check-copy! callee type source)]
-      [else
-       (unless (word-type? type)
-         (raise-syntax-error 'chu
-                             (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
-                             source))]))
+    (unless (and (not inst-reachable?) (unknown? type))
+      (cond
+        [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
+        ;; Allocation and release quantify over objects with a static layout.
+        [(memq callee '(ebox debox))
+         (unless (type-layout type)
+           (raise-syntax-error 'chu (format "~a: expected an object with a static layout, got ~s"
+                                            callee (type-datum type)) source))]
+        [(eq? kind 'Copy) (check-copy! callee type source)]
+        [else
+         (unless (word-type? type)
+           (raise-syntax-error 'chu
+                               (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
+                               source))])))
   inputs)
 
 (define (check-linearity def inputs match-variants results)

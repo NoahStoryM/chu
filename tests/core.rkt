@@ -40,27 +40,27 @@
       (match-define (list surface core) example)
       (check-equal? (compile-body surface) (compile-body core))))
 
-  (test-case "Invalid binding, sequencing, and value forms are rejected by the parser"
+  (test-case "Invalid binding, sequencing, and value forms are rejected"
     (for ([example (in-list
-                    (list (list '(let ([x 1] [y 2]) (+ x y)) #rx"let requires exactly one")
-                          (list '(let () 1) #rx"let requires exactly one")
-                          (list '(let ([x 1]) (values) x) #rx"let requires exactly one")
-                          (list '(let ([x 1])) #rx"let requires exactly one")
-                          (list '(let ([(⊗ a b) (values 1 2)]) a) #rx"expected a binding identifier")
-                          (list '(let* ([(⊗ a b) (values 1 2)]) a) #rx"expected a binding identifier")
+                    (list (list '(let ([x 1] [y 2]) (+ x y)) #rx"bad syntax")
+                          (list '(let () 1) #rx"bad syntax")
+                          (list '(let ([x 1]) (values) x) #rx"bad syntax")
+                          (list '(let ([x 1])) #rx"bad syntax")
+                          (list '(let ([(⊗ a b) (values 1 2)]) a) #rx"expected binding identifiers")
+                          (list '(let* ([(⊗ a b) (values 1 2)]) a) #rx"expected binding identifiers")
                           (list '(let-values ([(x) 1] [(y) 2]) (+ x y)) #rx"let-values requires exactly one")
                           (list '(let-values () 1) #rx"let-values requires exactly one")
                           (list '(let-values ([(x) 1]) (values) x) #rx"let-values requires exactly one")
                           (list '(let-values ([(x) 1])) #rx"let-values requires exactly one")
                           (list '(let-values ([x 1]) x) #rx"expected [(]id ...[)]")
-                          (list '(let*-values ([(x) 1])) #rx"let[*]-values requires.*at least one body")
-                          (list '(begin) #rx"begin requires at least one")
-                          (list '(let* ([x 1])) #rx"let[*] requires.*at least one body")
+                          (list '(let*-values ([(x) 1])) #rx"bad syntax")
+                          (list '(begin) #rx"bad syntax")
+                          (list '(let* ([x 1])) #rx"bad syntax")
                           (list '(⊗) #rx"invalid expression")
                           (list '(⊗ 1 2) #rx"invalid expression")))])
       (match-define (list body message) example)
       (check-exn (λ (exn) (and (exn:fail:syntax? exn) (regexp-match? message (exn-message exn))))
-                 (λ () (parse-module (list #'(: bad (⊸ i32)) #`(define (bad) #,body)))))))
+                 (λ () (compile-datums `((: bad (⊸ i32)) (define (bad) ,body)))))))
 
   (test-case "Binding, sequencing, and value keywords are reserved function names"
     (for ([name (in-list '(let* let-values let*-values values begin))])

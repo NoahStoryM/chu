@@ -32,19 +32,6 @@
   (for/fold ([scope scope]) ([binder (in-list bindings)])
     (hash-set scope (binding-name binder) binder)))
 
-(define (parse-single-binding clause scope type-bindings nominals parse-body)
-  (match (syntax->list clause)
-    [`(,pattern ,rhs)
-     (unless (identifier? pattern)
-       (raise-syntax-error 'chu
-                           "expected a binding identifier; use let-values or let*-values for multiple values"
-                           pattern))
-     (define bindings (parse-binders (list pattern) pattern))
-     (expression `(let-values ,bindings ,(parse-expression rhs scope type-bindings nominals)
-                              ,(parse-body (extend-scope scope bindings)))
-                 clause)]
-    [_ (raise-syntax-error 'chu "expected [id expression]" clause)]))
-
 (define (parse-values-binding clause scope type-bindings nominals parse-body)
   (match (syntax->list clause)
     [`(,pattern ,rhs)
@@ -57,42 +44,18 @@
                  clause)]
     [_ (raise-syntax-error 'chu "expected [(id ...) expression]" clause)]))
 
-(define (parse-begin bodies scope type-bindings nominals)
-  (match bodies
-    [(list last) (parse-expression last scope type-bindings nominals)]
-    [(cons first rest)
-     (expression `(let-values () ,(parse-expression first scope type-bindings nominals)
-                              ,(parse-begin rest scope type-bindings nominals))
-                 first)]))
-
-(define (parse-let* clauses bodies scope type-bindings nominals)
-  (match clauses
-    ['() (parse-begin bodies scope type-bindings nominals)]
-    [(cons clause rest)
-     (parse-single-binding clause scope type-bindings nominals
-                           (λ (body-scope) (parse-let* rest bodies body-scope type-bindings nominals)))]))
-
-(define (parse-let*-values clauses bodies scope type-bindings nominals)
-  (match clauses
-    ['() (parse-begin bodies scope type-bindings nominals)]
-    [(cons clause rest)
-     (parse-values-binding clause scope type-bindings nominals
-                           (λ (body-scope) (parse-let*-values rest bodies body-scope type-bindings nominals)))]))
-
 (define (parse-match-arm source ebox-binder scope type-bindings nominals)
   (match (syntax->list source)
-    [(cons pattern bodies)
-     (when (null? bodies)
-       (raise-syntax-error 'chu "match branch requires at least one body expression" source))
+    [(list pattern body)
      (match (syntax->list pattern)
        [(cons (? identifier? variant-name) fields)
         (define binders (parse-binders fields pattern))
         (when (memq (binding-name ebox-binder) (map binding-name binders))
           (raise-syntax-error 'chu (format "duplicate binding: ~a" (binding-name ebox-binder)) pattern))
         (match-arm (syntax-e variant-name) binders
-                   (parse-begin bodies (extend-scope scope binders) type-bindings nominals) source)]
+                   (parse-expression body (extend-scope scope binders) type-bindings nominals) source)]
        [_ (raise-syntax-error 'chu "expected (variant field ...)" pattern)])]
-    [_ (raise-syntax-error 'chu "expected [(variant field ...) body ...+]" source)]))
+    [_ (raise-syntax-error 'chu "expected [(variant field ...) body]" source)]))
 
 (define (parse-expression source scope type-bindings nominals)
   (define datum (syntax-e source))
@@ -115,30 +78,6 @@
        [_ (raise-syntax-error 'chu
                               "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
                               source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let*-values)
-     (match parts
-       [(cons (app syntax->list (? list? clauses)) (? pair? bodies))
-        (parse-let*-values clauses bodies scope type-bindings nominals)]
-       [_ (raise-syntax-error 'chu "let*-values requires a binding list and at least one body expression"
-                              source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let)
-     (match parts
-       [(list (app syntax->list (list clause)) body)
-        (parse-single-binding clause scope type-bindings nominals
-                              (λ (body-scope) (parse-expression body body-scope type-bindings nominals)))]
-       [_ (raise-syntax-error 'chu
-                              "let requires exactly one binding and one body expression; use let* or begin for sequences"
-                              source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let*)
-     (match parts
-       [(cons (app syntax->list (? list? clauses)) (? pair? bodies))
-        (parse-let* clauses bodies scope type-bindings nominals)]
-       [_ (raise-syntax-error 'chu "let* requires a binding list and at least one body expression"
-                              source)])]
-    [`(,head ,bodies ...) #:when (eq? (syntax-e head) 'begin)
-     (when (null? bodies)
-       (raise-syntax-error 'chu "begin requires at least one expression" source))
-     (parse-begin bodies scope type-bindings nominals)]
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]

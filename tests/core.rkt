@@ -16,7 +16,7 @@
         (: done (⊸ 1))
         (define (done) (⊗))))
     (check-equal? (map definition-scheme
-                       (parse-module (map (lambda (form) (datum->syntax #f form)) forms)))
+                       (parse-module (map (λ (form) (datum->syntax #f form)) forms)))
                   '((∀ () (⊸ (⊗) (⊗ i32)))
                     (∀ () (⊸ (⊗ i32 i32) (⊗ i32 i32)))
                     (∀ () (⊸ (⊗) (⊗))))))
@@ -34,13 +34,65 @@
                                     #'(∀ ([t : Unrestricted]) (⊸ (Dest t)))
                                     #'(∀ (t) (⊸ (Dest u)))
                                     #'(∀ (t) (⊸ (Dest t t)))))])
-      (check-exn exn:fail:syntax? (lambda () (normalize-scheme malformed)))))
+      (check-exn exn:fail:syntax? (λ () (normalize-scheme malformed)))))
 
   (test-case "Zero-input signatures accept 1, the empty tensor, or no inputs"
     (for ([source (in-list (list #'(⊸ 1 (Dest i32))
                                  #'(⊸ (⊗) (Dest i32))
                                  #'(⊸ (Dest i32))))])
       (check-equal? (normalize-signature source) '(⊸ (⊗) (⊗ (Dest i32))))))
+
+  (test-case "Word representation and copyability are independent of pointee layout"
+    (check-true (copyable-type? 'i32))
+    (for ([type (in-list (list '(Box (Struct i32 (Box i32)))
+                               '(Dest (Struct i32 (Box i32)))
+                               (rigid 't) (unknown)))])
+      (check-true (word-type? type))
+      (check-false (copyable-type? type))
+      (check-equal? (type-layout type) (layout 4 4 '())))
+    (check-true (word-type? 't '(t)))
+    (check-false (word-type? '(Struct i32 (Box i32))))
+    (check-false (copyable-type? '(Struct i32 (Box i32)))))
+
+  (test-case "Aggregate layout computes field offsets and rejects unknown sizes for fixed slots"
+    (check-equal? (type-layout '(Struct i32 (Box i32))) (layout 8 4 '(0 4)))
+    (check-equal? (type-layout '(Struct (Struct i32 (Box i32)) i32)) (layout 12 4 '(0 8)))
+    (check-false (type-layout '(Struct i32 opaque-object)))
+    (check-false (fixed-slot-layout? 'opaque-object))
+    (check-false (fixed-slot-layout? '(Struct i32 opaque-object)))
+    (check-false (fixed-slot-layout? '(Struct i32 (Box i32))))
+    (check-true (fixed-slot-layout? '(Box (Struct i32 (Box i32))))))
+
+  (test-case "All type keywords are reserved as quantifier names"
+    (for ([name (in-list '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word))])
+      (check-exn #rx"reserved type name"
+                 (λ () (normalize-scheme #`(∀ (#,name) (⊸ i32)))))))
+
+  (test-case "Direct signature instantiation checks the arrow and variable scope"
+    (check-exn exn:fail:contract?
+               (λ () (instantiate-signature '(∀ () (oops i32)) gensym)))
+    (check-exn #rx"substitute-type: unbound type variable"
+               (λ () (instantiate-signature '(∀ () (⊸ (⊗) (⊗ (Box t)))) gensym))))
+
+  (test-case "Climb lowers to a single self-recursive Wasm function"
+    (match-define `(module ,fields ...) (read (open-input-string (compile-datums climb-program))))
+    (define functions (filter (λ (field) (eq? (car field) 'func)) fields))
+    (check-equal? (map cadr functions) '($alloc $free $f0 $f1 $f2 $f3))
+    (check-regexp-match #rx"[(]call [$]f2[)]" (format "~s" (list-ref functions 4))))
+
+  (test-case "Aggregate handles pass through Word polymorphism and fit in a fixed slot"
+    (define wat
+      (compile-datums
+       '((: identity (∀ (t) (⊸ t t)))
+         (define (identity x) x)
+         (: relay (⊸ (Box (Struct i32 (Box i32))) (Dest (Struct i32 (Box i32)))
+                     (⊗ (Box (Struct i32 (Box i32))) (Dest (Struct i32 (Box i32))))))
+         (define (relay b d)
+           (let ([(⊗ slot handle) (take (put (alloc) (identity d)))]
+                 [(⊗) (free slot)])
+             (⊗ (identity b) handle))))))
+    (check-regexp-match #rx"[(]result i32 i32[)]" wat)
+    (check-false (regexp-match? #rx"export" wat)))
 
   (test-case "Different instantiations share one Wasm function per definition"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums polymorphic-program))))
@@ -51,7 +103,7 @@
                           [_ #f]))
         (cadr field)))
     (check-equal? user-functions '($f0 $f1 $f2 $f3 $f4))
-    (check-equal? (filter (lambda (field) (eq? (car field) 'export)) fields)
+    (check-equal? (filter (λ (field) (eq? (car field) 'export)) fields)
                   '((export "polymorphic-demo" (func $f4)))))
 
   (test-case "Quantified signatures share each parameter within one fresh instance"
@@ -69,13 +121,13 @@
   (test-case "The empty scheme instantiates its monomorphic arrow without fresh variables"
     (define arrow '(⊸ (⊗ (Box i32)) (⊗ (Dest i32) i32)))
     (check-equal? (instantiate-signature `(∀ () ,arrow)
-                                         (lambda () (fail-check "expected no fresh variables")))
+                                         (λ () (fail-check "expected no fresh variables")))
                   arrow))
 
   (test-case "Instantiation requires explicit binders in a signature scheme"
     (for ([noncanonical (in-list '((∀ (t) (⊸ (⊗) (⊗ (Dest t))))
                                     (⊸ (⊗ i32) (⊗ i32))))])
-      (check-exn exn:fail:contract? (lambda () (instantiate-signature noncanonical gensym)))))
+      (check-exn exn:fail:contract? (λ () (instantiate-signature noncanonical gensym)))))
 
   (test-case "Demo checks and emits scalar-only exports"
     (define wat (demo-wat))
@@ -105,7 +157,7 @@
 
   (test-case "Infer element types through sequential bindings and a later user call"
     (check-not-exn
-     (lambda ()
+     (λ ()
        (compile-datums
         '((: create (⊸ (Box i32)))
           (define (create) (let ([d (alloc)] [x 42]) (put d x)))
@@ -121,7 +173,7 @@
 
   (test-case "Branch ownership is compared after the condition"
     (check-not-exn
-     (lambda ()
+     (λ ()
        (compile-datums
         '((: condition (⊸ (Dest i32) i32))
           (define (condition scratch) (let ([(⊗) (free scratch)]) -1))
@@ -133,7 +185,7 @@
 
   (test-case "The two arms may consume the same bindings in different orders"
     (check-not-exn
-     (lambda ()
+     (λ ()
        (compile-datums
         '((: dispose (⊸ i32 (Dest i32) (Dest i32) 1))
           (define (dispose flag a b)
@@ -143,9 +195,49 @@
 
   (define (reject label message forms)
     (test-case label
-      (check-exn (lambda (exn) (and (exn:fail:syntax? exn)
-                                    (regexp-match? message (exn-message exn))))
-                 (lambda () (compile-datums forms)))))
+      (check-exn (λ (exn)
+                   (and (exn:fail:syntax? exn)
+                        (regexp-match? message (exn-message exn))))
+                 (λ () (compile-datums forms)))))
+
+  (define aggregate '(Struct i32 (Box i32)))
+  (reject "An aggregate cannot enter a parameter slot" #rx"expected a Word type"
+          `((: bad (⊸ ,aggregate i32)) (define (bad x) 0)))
+  (reject "An aggregate cannot enter a result slot" #rx"expected a Word type"
+          `((: bad (⊸ i32 (⊗ i32 ,aggregate))) (define (bad x) x)))
+  (reject "An aggregate field type must be closed" #rx"bound type variable"
+          '((: bad (∀ (t) (⊸ (Box (Struct t i32)) i32))) (define (bad x) 0)))
+  (reject "An aggregate box handle cannot be duplicated" #rx"linear binding already consumed: b"
+          `((: bad (⊸ (Box ,aggregate) (⊗ (Box ,aggregate) (Box ,aggregate))))
+            (define (bad b) (⊗ b b))))
+  (reject "An aggregate destination handle cannot be dropped" #rx"unused linear binding: d"
+          `((: bad (⊸ (Dest ,aggregate) 1)) (define (bad d) (⊗))))
+  (reject "A Word parameter cannot stand for an aggregate under a handle" #rx"keep: type parameter requires a Word"
+          `((: keep (∀ (t) (⊸ (Box t) (Box t))))
+            (define (keep b) b)
+            (: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
+            (define (bad b) (keep b))))
+  (reject "Deferred instantiation errors follow source order" #rx"keep-first: type parameter requires a Word"
+          `((: keep-first (∀ (t) (⊸ (Box t) (Box t))))
+            (define (keep-first b) b)
+            (: keep-second (∀ (t) (⊸ (Box t) (Box t))))
+            (define (keep-second b) b)
+            (: bad (⊸ (Box ,aggregate) (Box ,aggregate) (⊗ (Box ,aggregate) (Box ,aggregate))))
+            (define (bad a b) (⊗ (keep-first a) (keep-second b)))))
+  (reject "Alloc rejects an aggregate inferred from its return type" #rx"alloc: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (Dest ,aggregate))) (define (bad) (alloc))))
+  (reject "Alloc rejects an explicitly annotated aggregate" #rx"alloc: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (Dest ,aggregate))) (define (bad) (ann (alloc) (Dest ,aggregate)))))
+  (reject "Free cannot put aggregate slots in the four-byte free list" #rx"free: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (Dest ,aggregate) 1)) (define (bad d) (free d))))
+  (reject "Put rejects an aggregate destination" #rx"put: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (Dest ,aggregate) (Box ,aggregate))) (define (bad d) (put d 0))))
+  (reject "Take rejects an aggregate box" #rx"take: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (Box ,aggregate) (Dest ,aggregate)))
+            (define (bad b) (let ([(⊗ d payload) (take b)]) d))))
+  (reject "Swap rejects an aggregate box" #rx"swap: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
+            (define (bad b) (let ([(⊗ next payload) (swap b 0)]) next))))
 
   (reject "A polymorphic parameter must be consumed" #rx"unused linear binding: x"
           '((: bad (∀ (t) (⊸ t 1)))
@@ -224,7 +316,7 @@
   (reject "A tensor pattern must match the producer arity" #rx"let pattern: expected 1 value"
           '((: bad (⊸ (Box i32) i32))
             (define (bad b) (let ([v (take b)]) 0))))
-  (reject "An alloc with no element constraints needs ann" #rx"alloc: cannot infer"
+  (reject "An alloc with unknown element layout needs ann" #rx"alloc: cannot infer the element type for a 4-byte fixed slot"
           '((: bad (⊸ 1))
             (define (bad) (let ([d (alloc)]) (free d)))))
   (reject "Conflicting alloc constraints are rejected" #rx"put argument 2: expected [(]Box"

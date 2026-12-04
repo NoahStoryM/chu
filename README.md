@@ -38,20 +38,22 @@ exports `lifecycle`, `abs-demo`, and `nested-demo`.
 
 ## Core Model (v0)
 
-At run time, every v0 value (`i32`, `Box T`, and `Dest T`) lowers to a plain Wasm `i32` with no extra metadata. At compile time, the type checker enforces strict single-use discipline for linear types (`Box T` and `Dest T`), while copyable scalars (`i32`) act as comonoid objects that may be implicitly duplicated or dropped.
+Each by-value parameter or result occupies one Wasm `i32` slot. Chu calls this
+representation `Word`. Scalars (`i32`) and handles (`Box A` and `Dest A`) are
+Word types. Only `i32` allows implicit copying or dropping. Handles are linear.
 
 All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)`. For zero inputs, use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`. For zero outputs, use `1` or `(⊗)` in the result position.
 
 Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
 stores callable signatures as `∀` schemes with explicit kinds, for example
-`(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. `Type` admits any
-complete v0 value type. A monomorphic entry uses an empty binder list,
+`(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. Both `t` and `[t : Type]`
+as quantifier binders range over Word types. A monomorphic entry uses an empty binder list,
 as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call infers its own
 instance of the scheme. A function body treats each quantified type parameter
 as a distinct abstract type and uses values of that type exactly once. The
 parameters are in scope in `ann`, as in `(ann (alloc) (Dest t))`. `peek`
 requires a `Box i32`. All instances of a polymorphic function share one Wasm
-function because v0 values have the same `i32` representation.
+function, including polymorphically recursive calls.
 
 Primitive declarations use the same compact arrow syntax as user signatures.
 When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
@@ -79,9 +81,20 @@ function, including uses of a `let`-bound destination. When those constraints
 leave the type undetermined, use a single-value annotation such as
 `(ann (alloc) (Dest i32))`.
 
-The allocator uses four-byte slots in memory index 0, with one fixed Wasm
-page. It reuses freed slots before bumping and traps on exhaustion. A freed
-slot holds the free-list link in its payload word.
+### Stack representation and heap layout
+
+`(Struct A B)` describes a closed two-field memory object for static layout
+checks. Its fields have aligned offsets. For example, `(Struct i32 (Box i32))`
+has size 8, alignment 4, and offsets 0 and 4. Its `Box` and `Dest` handles each
+occupy one Word and can pass through a polymorphic function. An aggregate
+itself lives in memory and cannot occupy a by-value parameter or result slot.
+Structure construction and field initialization are deferred to a later PR.
+
+`alloc`, `free`, `put`, `take`, and `swap` require a Word payload with a known
+four-byte fixed-slot layout. The allocator checks the object being allocated.
+A slot can hold a handle to an aggregate because the handle itself fits in four
+bytes. The allocator uses one fixed page at memory index 0, reuses freed slots
+before bumping, and traps on exhaustion. A freed slot holds the free-list link.
 
 ## Example Functions
 
@@ -129,7 +142,7 @@ slot holds the free-list link in its payload word.
 
 ## Explicit Non-Goals for v0
 
-- Multi-field structs / aggregate layout and field offsets
+- Structure construction, field projection, and field initialization
 - Full classical linear logic (`⅋` / general linear continuations $A^\perp$)
 - Separate non-linear function type `→`, first-class closures, and LNL / GC hosting
 - Region-indexed destinations (`Dest r T`) for TRMC list construction

@@ -81,12 +81,12 @@
        (define binary-path (build-path dir "program.wasm"))
        (dynamic-wind
          void
-         (lambda ()
+         (λ ()
            (display-to-file wat text-path)
            (run wat2wasm text-path "-o" binary-path)
            (when wasm-validate (run wasm-validate binary-path))
            (run wasm-interp "-V" "200000" "--run-all-exports" binary-path))
-         (lambda () (delete-directory/files dir))))
+         (λ () (delete-directory/files dir))))
 
      (define (check-exports output expected)
        (check-equal? (string-split output "\n") expected))
@@ -100,6 +100,10 @@
      (test-case "Polymorphic functions run with scalar, boxed, and destination arguments"
        (check-exports (compile-and-run (compile-datums polymorphic-program))
                       '("polymorphic-demo() => i32:17, i32:31, i32:23")))
+
+     (test-case "Polymorphic recursion preserves the scalar and the destination ownership"
+       (check-exports (compile-and-run (compile-datums climb-program))
+                      '("probe() => i32:11, i32:37")))
 
      (test-case "Compound operands run left to right at capacity, and freed slots are reused"
        (check-exports (compile-and-run (compile-datums order-program))

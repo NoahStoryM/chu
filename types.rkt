@@ -3,7 +3,43 @@
 (require racket/list racket/match)
 
 (provide normalize-type normalize-signature normalize-scheme
-         scheme-parts signature-parts substitute-type instantiate-signature)
+         scheme-parts signature-parts substitute-type instantiate-signature
+         (struct-out unknown) (struct-out rigid) (struct-out layout)
+         word-type? copyable-type? type-layout fixed-slot-layout?)
+
+;; Both forms of type variable range over Word types.
+(struct unknown ())
+(struct rigid (name))
+(struct layout (size align offsets) #:transparent)
+
+;; A handle's representation is independent of its pointee's layout.
+(define (word-type? type [names '()])
+  (match type
+    [(or 'i32 `(Box ,_) `(Dest ,_) (? unknown?) (? rigid?)) #t]
+    [(? symbol? name) (and (memq name names) #t)]
+    [_ #f]))
+
+(define (copyable-type? type)
+  (eq? type 'i32))
+
+(define (type-layout type [names '()])
+  (define (align-up offset alignment)
+    (+ offset (modulo (- offset) alignment)))
+  (match type
+    [`(Struct ,left ,right)
+     (define a (type-layout left names))
+     (define b (type-layout right names))
+     (and a b
+          (let* ([alignment (max (layout-align a) (layout-align b))]
+                 [second (align-up (layout-size a) (layout-align b))]
+                 [size (align-up (+ second (layout-size b)) alignment)])
+            (layout size alignment (list 0 second))))]
+    [_ (and (word-type? type names) (layout 4 4 '()))]))
+
+(define (fixed-slot-layout? type)
+  (match (type-layout type)
+    [(layout 4 4 _) #t]
+    [_ #f]))
 
 (define (make-signature inputs outputs)
   `(⊸ (⊗ ,@inputs) (⊗ ,@outputs)))
@@ -14,14 +50,23 @@
     [(? symbol? name) #:when (memq name names) name]
     [`(,constructor ,element) #:when (memq constructor '(Box Dest))
      `(,constructor ,(normalize-value-type element names source))]
-    [_ (raise-syntax-error 'chu "expected i32, (Box T), (Dest T), or a bound type variable"
+    [`(Struct ,left ,right)
+     `(Struct ,(normalize-value-type left '() source) ,(normalize-value-type right '() source))]
+    [_ (raise-syntax-error 'chu "expected i32, (Box T), (Dest T), (Struct T T), or a bound type variable"
                            source)]))
 
+(define (normalize-word-type datum names source)
+  (define type (normalize-value-type datum names source))
+  (unless (word-type? type names)
+    (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" type)
+                        source))
+  type)
+
 (define (normalize-type source [names '()])
-  (normalize-value-type (syntax->datum source) names source))
+  (normalize-word-type (syntax->datum source) names source))
 
 (define (normalize-signature source [names '()])
-  (define (normalize-value datum) (normalize-value-type datum names source))
+  (define (normalize-value datum) (normalize-word-type datum names source))
   (match (syntax->datum source)
     [`(⊸ ,args ... ,result)
      (define inputs
@@ -51,15 +96,16 @@
      (define duplicate (check-duplicates names))
      (when duplicate
        (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
-     (when (memq 'i32 names)
-       (raise-syntax-error 'chu "reserved type name: i32" parameters))
+     (for ([name (in-list names)] #:when (memq name '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word)))
+       (raise-syntax-error 'chu (format "reserved type name: ~a" name) parameters))
      `(∀ ,(for/list ([name (in-list names)]) `(,name : Type))
         ,(normalize-signature arrow names))]
     [_ `(∀ () ,(normalize-signature source))]))
 
 (define (signature-parts type)
   (match type
-    [`(⊸ (⊗ ,inputs ...) (⊗ ,outputs ...)) (values inputs outputs)]))
+    [`(⊸ (⊗ ,inputs ...) (⊗ ,outputs ...)) (values inputs outputs)]
+    [_ (raise-argument-error 'signature-parts "(⊸ (⊗ ...) (⊗ ...))" type)]))
 
 (define (scheme-parts scheme)
   (match scheme
@@ -71,10 +117,15 @@
   (let substitute ([type type])
     (match type
       ['i32 'i32]
-      [(? symbol? name) (hash-ref substitutions name)]
+      [(? symbol? name)
+       (hash-ref substitutions name
+                 (λ ()
+                   (raise-arguments-error 'substitute-type "unbound type variable"
+                                          "variable" name)))]
       [`(,constructor ,types ...) `(,constructor ,@(map substitute types))])))
 
 (define (instantiate-signature scheme fresh-type)
   (define-values (names arrow) (scheme-parts scheme))
+  (define-values (_inputs _outputs) (signature-parts arrow))
   (substitute-type arrow (for/hasheq ([name (in-list names)])
                            (values name (fresh-type)))))

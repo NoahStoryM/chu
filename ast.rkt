@@ -34,19 +34,19 @@
   (for/fold ([scope scope]) ([binder (in-list bindings)])
     (hash-set scope (binding-name binder) binder)))
 
-(define (parse-values-binding clause scope type-bindings nominals parse-body)
+(define (parse-values-binding clause scope type-bindings nominals aliases parse-body)
   (match (syntax->list clause)
     [`(,pattern ,rhs)
      (define names (syntax->list pattern))
      (unless names
        (raise-syntax-error 'chu "expected (id ...)" pattern))
      (define bindings (parse-binders names pattern))
-     (expression `(let-values ,bindings ,(parse-expression rhs scope type-bindings nominals)
+     (expression `(let-values ,bindings ,(parse-expression rhs scope type-bindings nominals aliases)
                               ,(parse-body (extend-scope scope bindings)))
                  clause)]
     [_ (raise-syntax-error 'chu "expected [(id ...) expression]" clause)]))
 
-(define (parse-match-arm source ebox-binder scope type-bindings nominals)
+(define (parse-match-arm source ebox-binder scope type-bindings nominals aliases)
   (match (syntax->list source)
     [(list pattern body)
      (match (syntax->list pattern)
@@ -55,27 +55,53 @@
         (when (memq (binding-name ebox-binder) (map binding-name binders))
           (raise-syntax-error 'chu (format "duplicate binding: ~a" (binding-name ebox-binder)) pattern))
         (match-arm (syntax-e variant-name) binders
-                   (parse-expression body (extend-scope scope binders) type-bindings nominals) source)]
+                   (parse-expression body (extend-scope scope binders) type-bindings nominals aliases) source)]
        [_ (raise-syntax-error 'chu "expected (variant field ...)" pattern)])]
     [_ (raise-syntax-error 'chu "expected [(variant field ...) body]" source)]))
 
-(define (parse-variant-arm source scope type-bindings nominals)
+(define (parse-variant-arm source scope type-bindings nominals aliases)
   (match (syntax->list source)
     [(list pattern body)
      (match (syntax->list pattern)
        [(cons tag-stx fields)
         (define tag (syntax-e tag-stx))
         (unless (exact-nonnegative-integer? tag)
-          (raise-syntax-error 'chu "match/variant tag must be a non-negative integer literal" tag-stx))
+          (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal" tag-stx))
         (define binders (parse-binders fields pattern))
         (variant-arm tag binders
-                     (parse-expression body (extend-scope scope binders) type-bindings nominals) source)]
+                     (parse-expression body (extend-scope scope binders) type-bindings nominals aliases) source)]
        [_ (raise-syntax-error 'chu "expected (tag field ...)" pattern)])]
     [_ (raise-syntax-error 'chu "expected [(tag field ...) body]" source)]))
 
-(define (parse-expression source scope type-bindings nominals)
+(define (inst-at-form? stx)
+  (match (syntax->list stx)
+    [(cons (? identifier? head) _) (eq? (syntax-e head) 'inst-at)]
+    [_ #f]))
+
+(define (parse-inst-head head-stx type-bindings nominals aliases)
+  (match (syntax->list head-stx)
+    [(list (? identifier? kw) inner k-stx type-stx) #:when (eq? (syntax-e kw) 'inst-at)
+     (define idx (syntax-e k-stx))
+     (unless (exact-nonnegative-integer? idx)
+       (raise-syntax-error 'chu "inst-at requires a non-negative integer literal index" k-stx))
+     (define inst-type (normalize-inst-type type-stx type-bindings nominals aliases))
+     (define-values (callee prev-insts)
+       (cond
+         [(identifier? inner)
+          (define sym (syntax-e inner))
+          (when (memq sym reserved-forms)
+            (raise-syntax-error 'chu (format "inst-at: cannot instantiate reserved form ~a" sym) inner))
+          (values sym '())]
+         [(inst-at-form? inner)
+          (parse-inst-head inner type-bindings nominals aliases)]
+         [else
+          (raise-syntax-error 'chu "expected (inst-at callee k Type)" head-stx)]))
+     (values callee (append prev-insts (list (list idx inst-type head-stx))))]
+    [_ (raise-syntax-error 'chu "expected (inst-at callee k Type)" head-stx)]))
+
+(define (parse-expression source scope type-bindings nominals aliases)
   (define datum (syntax-e source))
-  (define (subexpression sub) (parse-expression sub scope type-bindings nominals))
+  (define (subexpression sub) (parse-expression sub scope type-bindings nominals aliases))
   (match (or (syntax->list source) datum)
     [(? exact-integer? n)
      (unless (<= (- (expt 2 31)) n (sub1 (expt 2 32)))
@@ -89,8 +115,8 @@
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let-values)
      (match parts
        [(list (app syntax->list (list clause)) body)
-        (parse-values-binding clause scope type-bindings nominals
-                              (λ (body-scope) (parse-expression body body-scope type-bindings nominals)))]
+        (parse-values-binding clause scope type-bindings nominals aliases
+                              (λ (body-scope) (parse-expression body body-scope type-bindings nominals aliases)))]
        [_ (raise-syntax-error 'chu
                               "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
                               source)])]
@@ -104,50 +130,58 @@
         (define match-scope (extend-scope scope (list ebox-binder)))
         (expression `(match ,ebox-binder ,(subexpression scrutinee)
                             ,(for/list ([arm (in-list arms)])
-                               (parse-match-arm arm ebox-binder match-scope type-bindings nominals)))
+                               (parse-match-arm arm ebox-binder match-scope type-bindings nominals aliases)))
                     source)]
        [_ (raise-syntax-error 'chu "expected (match [eb expr] [(variant field ...) body ...+] ...)"
                               source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'variant)
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'values-at)
      (match parts
-       [(list* (app syntax-e '#:tag) tag-stx args)
+       [(cons tag-stx args)
         (define tag (syntax-e tag-stx))
         (unless (exact-nonnegative-integer? tag)
-          (raise-syntax-error 'chu "variant #:tag requires a non-negative integer literal" tag-stx))
-        (expression `(variant ,tag ,(map subexpression args)) source)]
-       [_ (raise-syntax-error 'chu "expected (variant #:tag k expr ...)" source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/variant)
+          (raise-syntax-error 'chu "values-at requires a non-negative integer literal tag" tag-stx))
+        (expression `(values-at ,tag ,(map subexpression args)) source)]
+       [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values-at)
      (match parts
        [(cons scrutinee arms)
-        (expression `(match/variant ,(subexpression scrutinee)
-                                    ,(for/list ([arm (in-list arms)])
-                                       (parse-variant-arm arm scope type-bindings nominals)))
+        (expression `(match/values-at ,(subexpression scrutinee)
+                                   ,(for/list ([arm (in-list arms)])
+                                      (parse-variant-arm arm scope type-bindings nominals aliases)))
                     source)]
-       [_ (raise-syntax-error 'chu "expected (match/variant expr [(tag field ...) body ...+] ...)"
+       [_ (raise-syntax-error 'chu "expected (match/values-at expr [(tag field ...) body ...+] ...)"
                               source)])]
+    [`(,head ,_ ...) #:when (eq? (syntax-e head) 'inst-at)
+     (raise-syntax-error 'chu "inst-at is only allowed in call-head position" source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
-     (expression `(ann ,(subexpression value) ,(normalize-stack-type type type-bindings nominals))
+     (expression `(ann ,(subexpression value) ,(normalize-stack-type type type-bindings nominals aliases))
                  source)]
     [`(,head ,args ...) #:when (eq? (syntax-e head) 'values)
      (expression `(values ,(map subexpression args)) source)]
+    [`(,head-form ,args ...) #:when (inst-at-form? head-form)
+     (define-values (callee insts) (parse-inst-head head-form type-bindings nominals aliases))
+     (expression `(inst-call ,callee ,insts ,(map subexpression args)) source)]
     [`(,(? identifier? head) ,args ...)
      #:when (not (memq (syntax-e head) reserved-forms))
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]
     [_ (raise-syntax-error 'chu "invalid expression" source)]))
 
 (define (parse-module forms)
-  (define-values (nominals operations match-variants) (parse-nominals forms))
+  (define aliases (parse-type-aliases forms))
+  (define-values (nominals operations match-variants) (parse-nominals forms aliases))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
   (define pending
-    (for/fold ([pending '()]) ([source (in-list forms)] #:unless (nominal-declaration? source))
+    (for/fold ([pending '()])
+              ([source (in-list forms)]
+               #:unless (or (nominal-declaration? source) (type-alias-declaration? source)))
       (match (syntax->list source)
         [`(,head ,(? identifier? name) ,type) #:when (eq? (syntax-e head) ':)
          (define symbol (syntax-e name))
          (when (hash-has-key? signatures symbol)
            (raise-syntax-error 'chu "duplicate function signature" name))
-         (hash-set! signatures symbol (normalize-scheme type nominals))
+         (hash-set! signatures symbol (normalize-scheme type nominals aliases))
          (set! declarations (cons name declarations))
          pending]
         [`(,head ,header ,body) #:when (eq? (syntax-e head) 'define)
@@ -162,6 +196,8 @@
               (raise-syntax-error 'chu "function name conflicts with a nominal operation" name))
             (when (hash-has-key? nominals symbol)
               (raise-syntax-error 'chu "function name conflicts with a nominal type" name))
+            (when (hash-has-key? aliases symbol)
+              (raise-syntax-error 'chu "function name conflicts with a type alias" name))
             (hash-set! names symbol #t)
             (cons (list name params body source) pending)]
            [_ (raise-syntax-error 'chu "expected (define (name arg ...) body)" source)])]
@@ -182,6 +218,6 @@
       (unless (= (length bindings) (length inputs))
         (raise-syntax-error 'chu "parameter count does not match signature" source))
       (definition symbol bindings scheme
-        (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals)
+        (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals aliases)
         source)))
   (program definitions operations match-variants))

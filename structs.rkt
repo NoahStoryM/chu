@@ -85,7 +85,7 @@
                (nominal (declaration-name type-name) bindings (layout (* 4 (length fields)) 4 offsets))
                fields source))
 
-(define (parse-nominals forms)
+(define (parse-nominals forms [aliases (hasheq)])
   (define declarations
     (for/list ([form (in-list forms)] #:when (nominal-declaration? form))
       (parse-header form)))
@@ -96,6 +96,7 @@
       (when (hash-has-key? types name)
         (raise-syntax-error 'chu (format "duplicate nominal type: ~a" name) (declaration-source decl)))
       (hash-set types name head)))
+  (validate-type-aliases aliases nominals)
   (define operations (make-hasheq))
   (define match-variants (make-hasheq))
   (for ([decl (in-list declarations)])
@@ -108,19 +109,20 @@
     (define (register! name action inputs outputs #:offset [offset #f]
                        #:bindings [parameters bindings] #:tag [tag #f])
       (when (or (reserved-name? name) (hash-has-key? operations name)
+                (hash-has-key? aliases name)
                 (and (hash-has-key? nominals name)
                      (not (and (eq? name ctor) (eq? (hash-ref nominals name) head)))))
         (raise-syntax-error 'chu (format "conflicting nominal operation name: ~a" name) source))
-      (define scheme `(∀ ,parameters (⊸ (⊗ ,@inputs) (⊗ ,@outputs))))
+      (define scheme `(∀ ,parameters (⊸ (⊕ (⊗ ,@inputs)) (⊕ (⊗ ,@outputs)))))
       (hash-set! operations name (nominal-operation scheme action storage offset tag)))
     (define tagged? (>= (length members) 2))
     (define alternatives
       (if ctor
-          (list (register-structure! decl box ebox nominals register!))
+          (list (register-structure! decl box ebox nominals aliases register!))
           (for/list ([member (in-list members)] [index (in-naturals)])
             (define tag (and tagged? index))
             (define name (car member))
-            (define fields (map (λ (field) (normalize-type field bindings nominals)) (cdr member)))
+            (define fields (map (λ (field) (normalize-type field bindings nominals aliases)) (cdr member)))
             (register! name 'construct fields (list box) #:tag tag)
             (register! (suffix-name name "put") 'put (cons ebox fields) (list box) #:tag tag)
             (variant name tag fields))))
@@ -130,7 +132,7 @@
 (define (suffix-name name suffix)
   (string->symbol (format "~a-~a" name suffix)))
 
-(define (register-structure! decl box ebox nominals register!)
+(define (register-structure! decl box ebox nominals aliases register!)
   (match-define (declaration ctor head raw-fields source) decl)
   (define bindings (nominal-bindings head))
   (define storage (nominal-layout head))
@@ -138,7 +140,7 @@
     (for/list ([field (in-list raw-fields)])
       (match (syntax->list field)
         [(list name (app syntax-e ':) type)
-         (cons (declaration-name name) (normalize-type type bindings nominals))]
+         (cons (declaration-name name) (normalize-type type bindings nominals aliases))]
         [_ (raise-syntax-error 'chu "expected [field : type]" field)])))
   (define duplicate (check-duplicates (map car fields)))
   (when duplicate

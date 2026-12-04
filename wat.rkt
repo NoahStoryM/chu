@@ -166,7 +166,7 @@
       [`(values ,args)
        (define-values (code _) (lower-operands args env))
        code]
-      [`(variant ,tag ,args)
+      [`(values-at ,tag ,args)
        (define-values (arg-code dead?) (lower-operands args env))
        (cond
          [dead? arg-code]
@@ -177,6 +177,8 @@
              (define arm-slots (type-slots (list-ref arms tag) type-names))
              (define pad (- total-payload arm-slots))
              `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))]
+            [`(,(? exact-nonnegative-integer?))
+             `((i32.const ,tag))]
             [_ arg-code])])]
       [`(let-values ,bindings ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
@@ -208,8 +210,8 @@
                     (then ,@yes-code)
                     (else ,@no-code))))])]
       [`(match ,ebox-binder ,scrutinee ,arms) (lower-match expr ebox-binder scrutinee arms env)]
-      [`(match/variant ,scrutinee ,arms) (lower-match-variant expr scrutinee arms env)]
-      [`(call ,callee ,args)
+      [`(match/values-at ,scrutinee ,arms) (lower-match-variant expr scrutinee arms env)]
+      [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
        (define-values (operands dead?) (lower-operands args env))
        (if dead? operands (append operands (lower-call callee expr args)))]))
 
@@ -269,10 +271,12 @@
       [(equal? scrutinee-types '(0))
        `(,@scrutinee-code (unreachable))]
       [(and (= (length scrutinee-types) 1)
-            (match (car scrutinee-types) [`(⊕ ,sum-arms ...) sum-arms] [_ #f]))
-       => (λ (sum-arms)
+            (let ([t (car scrutinee-types)])
+              (or (match t [`(⊕ ,sum-arms ...) sum-arms] [_ #f])
+                  (and (exact-nonnegative-integer? t) (>= t 2) t))))
+       => (λ (sum-info)
             (define sum-type (car scrutinee-types))
-            (define count (length sum-arms))
+            (define count (if (list? sum-info) (length sum-info) sum-info))
             (define max-payload (sub1 (type-slots sum-type type-names)))
             (define tag-local (new-local!))
             (define payload-locals (new-locals! max-payload))
@@ -300,7 +304,7 @@
                          [label (in-list arm-labels)])
                 (define arm (hash-ref arm-by-tag tag))
                 `((block ,label ,@body)
-                  ,@(lower-arm arm (list-ref sum-arms tag))
+                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '1))
                   (br ,done-label))))
             `(,@scrutinee-code
               ,@(local-sets (cons tag-local payload-locals))

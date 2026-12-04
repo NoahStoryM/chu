@@ -217,7 +217,7 @@ SOURCE
            ;; Multi-branch sum with unit, 2-word tuple, and 1-word scalar (3 slots total).
            (: dispatch-wide (⊸ (⊕ 1 (⊗ i32 i32) i32) (⊗ i32 i32)))
            (define (dispatch-wide s)
-             (match/values s
+             (match/values-at s
                [(2 n) (values n (+ n 1))]
                [(0) (values 10 20)]
                [(1 a b) (values (+ a b) (- b a))]))
@@ -232,9 +232,9 @@ SOURCE
            ;; Nested non-flattening sum: (⊕ (⊕ i32 1) i32).
            (: eval-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
            (define (eval-nested s)
-             (match/values s
+             (match/values-at s
                [(0 inner)
-                (match/values inner
+                (match/values-at inner
                   [(0 x) (+ x 100)]
                   [(1) 200])]
                [(1 y) (+ y 300)]))
@@ -250,7 +250,7 @@ SOURCE
            (: consume-linear-sum (⊸ (⊕ (Box i32) i32) i32))
            (define (consume-linear-sum s)
              (let ([s2 s])
-               (match/values s2
+               (match/values-at s2
                  [(0 b) (unbox b)]
                  [(1 n) n])))
 
@@ -262,7 +262,7 @@ SOURCE
            ;; Dead arm + Live arm on (⊕ 0 i32) returning multi-value.
            (: unwrap-nonempty (⊸ (⊕ 0 i32) (Box i32) (⊗ i32 i32)))
            (define (unwrap-nonempty s b)
-             (match/values s
+             (match/values-at s
                [(0 z) (absurd z)]
                [(1 x) (values x (unbox b))]))
 
@@ -309,19 +309,19 @@ SOURCE
            (define (copy-id x) x)
            (: unwrap-dead-arg (⊸ (⊕ 0 i32) i32))
            (define (unwrap-dead-arg s)
-             (match/values s
+             (match/values-at s
                [(0 z) (copy-id (ann (absurd z) i32))]
                [(1 n) n]))
            (: unwrap-dead-copy (⊸ (⊕ 0 i32) i32))
            (define (unwrap-dead-copy s)
-             (match/values s
+             (match/values-at s
                [(0 z) (copy-id (absurd z))]
                [(1 n) n]))
            (: pair (⊸ i32 (⊗ i32 i32)))
            (define (pair x) (values x x))
            (: pick (⊸ (⊕ 0 i32) i32))
            (define (pick s)
-             (match/values s
+             (match/values-at s
                [(0 z) (+ (pair (absurd z)) 1)]
                [(1 x) x]))
            (: dead-let (⊸ 0 i32))
@@ -333,7 +333,7 @@ SOURCE
                (unit-sig)
                (let-values ([(a b) (pair-sig)])
                  (values (in-pair a b)
-                         (match/values (choose-opt 0) [(0 x) x] [(1) 0])
+                         (match/values-at (choose-opt 0) [(0 x) x] [(1) 0])
                          (id (values-at 0 7))
                          (unwrap-dead-arg (values-at 1 42))
                          (unwrap-dead-copy (values-at 1 42))
@@ -380,7 +380,7 @@ SOURCE
            ;; 3. Short-arm overwrite regression (swap & take+put) on Box (⊕ 1 (⊗ i32 i32) i32)
            (: eval-wide (⊸ (⊕ 1 (⊗ i32 i32) i32) i32))
            (define (eval-wide s)
-             (match/values s
+             (match/values-at s
                [(0) 1000]
                [(1 a b) (+ a b)]
                [(2 n) n]))
@@ -405,8 +405,8 @@ SOURCE
            ;; 4. Nested sum inside Box + linear sum inside Box + inhabited (⊕ 0 i32) inside Box
            (: eval-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
            (define (eval-nested s)
-             (match/values s
-               [(0 inner) (match/values inner [(0 x) (+ x 10)] [(1) 20])]
+             (match/values-at s
+               [(0 inner) (match/values-at inner [(0 x) (+ x 10)] [(1) 20])]
                [(1 y) (+ y 30)]))
 
            (: nested-and-linear-box-probe (⊸ (⊗ i32 i32 i32 i32)))
@@ -425,8 +425,8 @@ SOURCE
                            [() (debox zeb)])
                (values (eval-nested old-n)
                        (eval-nested new-n)
-                       (match/values ls [(0 inner) (unbox inner)] [(1 n) n])
-                       (match/values zs [(0 z) (absurd z)] [(1 n) n]))))
+                       (match/values-at ls [(0 inner) (unbox inner)] [(1 n) n])
+                       (match/values-at zs [(0 z) (absurd z)] [(1 n) n]))))
 
            ;; 5. Deferred peek copyability, contextual put refinement, dead put, and zero-factor sum arm
            (: none-box (∀ (t) (⊸ (Box (⊕ t 1)))))
@@ -440,7 +440,7 @@ SOURCE
            (: shared-dead-first (⊸ (⊕ 0 i32) (Box (⊕ i32 1))))
            (define (shared-dead-first s)
              (let ([eb (ebox)])
-               (match/values s
+               (match/values-at s
                  [(0 z) (put eb (absurd z))]
                  [(1 n)
                   (let*-values ([(b) (put eb n)]
@@ -459,10 +459,10 @@ SOURCE
                            [() (debox eb3)]
                            [(eb4 s4) (take (shared-dead-first (values-at 1 42)))]
                            [() (debox eb4)])
-               (values (match/values s1 [(0 n) (+ n 1)] [(1) 42])
-                       (match/values s2 [(0 n) n] [(1) 0])
-                       (match/values s3 [(0 z _n) (absurd z)] [(1 n) n])
-                       (match/values s4 [(0 n) n] [(1) 0]))))))
+               (values (match/values-at s1 [(0 n) (+ n 1)] [(1) 42])
+                       (match/values-at s2 [(0 n) n] [(1) 0])
+                       (match/values-at s3 [(0 z _n) (absurd z)] [(1 n) n])
+                       (match/values-at s4 [(0 n) n] [(1) 0]))))))
        (check-exports (compile-and-run (compile-datums heap-sum-program))
                       '("unit-box-probe() => i32:77"
                         "tuple-box-probe() => i32:30, i32:40, i32:11, i32:15"
@@ -498,7 +498,7 @@ SOURCE
                                      (values-at 0 42))]
                            [(eb-opt o) (take b-opt)]
                            [() (debox eb-opt)]
-                           [(v1) (match/values o [(0 n) n] [(1) 0])]
+                           [(v1) (match/values-at o [(0 n) n] [(1) 0])]
                            [(b-num n-num) ((inst-at (inst-at swap-pair 0 Int) 0 (Box Int))
                                            10 (put (ebox) 25))]
                            [(eb-num v-box) (take b-num)]

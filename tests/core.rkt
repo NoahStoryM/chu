@@ -801,7 +801,7 @@
             (define (bad)
               (let* ([eb (ebox)] [eb (ann eb (EBox (Box i32)))])
                 (put eb 3)))))
-  ;; --- Unboxed n-ary sums (⊕), additive zero (0), variant, match/values, absurd ---
+  ;; --- Unboxed n-ary sums (⊕), additive zero (0), variant, match/values-at, absurd ---
 
   (test-case "Sum and zero normalization, non-flattening, and slot widths"
     (check-equal? (normalize-stack-type #'0) '0)
@@ -835,8 +835,8 @@
          (define (use-twice s)
            (let ([drop-copy s])
              (values
-              (match/values s [(0 x) x] [(1 y) y])
-              (match/values s [(0 x) (+ x 1)] [(1 y) (+ y 1)]))))
+              (match/values-at s [(0 x) x] [(1 y) y])
+              (match/values-at s [(0 x) (+ x 1)] [(1 y) (+ y 1)]))))
          (: drop-zero (⊸ 0 i32))
          (define (drop-zero z) 42)
          (: run (⊸ (⊗ i32 i32)))
@@ -853,7 +853,7 @@
                     `((: bad (⊸ ,bad-sum (⊗ ,bad-sum ,bad-sum)))
                       (define (bad x) (dup x))))))
 
-  (test-case "Unboxed sums support bidirectional inference, nested tags, linear payloads, and 1-ary match/values"
+  (test-case "Unboxed sums support bidirectional inference, nested tags, linear payloads, and 1-ary match/values-at"
     (define wat
       (compile-datums
        '((: box (∀ (t) (⊸ t (Box t))))
@@ -867,21 +867,21 @@
                (values-at 0 (values-at 1))))
          (: read-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
          (define (read-nested s)
-           (match/values s
+           (match/values-at s
              [(0 inner)
-              (match/values inner
+              (match/values-at inner
                 [(0 x) x]
                 [(1) 99])]
              [(1 y) y]))
          (: move-linear (⊸ (⊕ (Box i32) i32) i32))
          (define (move-linear s)
            (let ([forwarded s])
-             (match/values forwarded
+             (match/values-at forwarded
                [(0 b) (unbox b)]
                [(1 n) n])))
          (: one-ary (⊸ i32))
          (define (one-ary)
-           (match/values (ann (values-at 0 41) i32)
+           (match/values-at (ann (values-at 0 41) i32)
              [(0 n) (+ n 1)])))))
     (check-regexp-match #rx"br_table" wat)
     (check-regexp-match #rx"export \"one-ary\"" wat))
@@ -891,7 +891,7 @@
       (compile-datums
        '((: one-dead (⊸ i32 (Box i32) (⊕ 0 i32) (⊗ i32 i32)))
          (define (one-dead flag b s)
-           (match/values s
+           (match/values-at s
              [(0 z) (absurd z)]
              [(1 x)
               (let*-values ([(eb v) (take b)])
@@ -899,19 +899,19 @@
                 (values x (+ v flag)))]))
          (: all-dead (⊸ i32 (Box i32) 0 (⊗ i32 i32)))
          (define (all-dead flag b z)
-           (if flag (absurd z) (match/values z)))
+           (if flag (absurd z) (match/values-at z)))
          (: side-effect-before-dead (⊸ (EBox i32) 0 i32))
          (define (side-effect-before-dead eb z)
            (begin (debox eb) (absurd z))))))
     (check-regexp-match #rx"unreachable" wat)
     (check-regexp-match #rx"call [$]free-4" wat))
 
-  (reject "0 is not 1: (match/values (values)) is rejected"
-          #rx"match/values with 0 branches requires a scrutinee of type 0, got 1"
+  (reject "0 is not 1: (match/values-at (values)) is rejected"
+          #rx"match/values-at with 0 branches requires a scrutinee of type 0, got 1"
           '((: bad (⊸ i32))
-            (define (bad) (match/values (values)))))
+            (define (bad) (match/values-at (values)))))
   (reject "absurd rejects (values)"
-          #rx"match/values with 0 branches requires a scrutinee of type 0, got 1"
+          #rx"match/values-at with 0 branches requires a scrutinee of type 0, got 1"
           '((: bad (⊸ i32))
             (define (bad) (absurd (values)))))
   (reject "0 has no constructor"
@@ -938,19 +938,19 @@
           #rx"linear binding already consumed: s"
           '((: bad (⊸ (⊕ (Box i32) i32) (⊗ (⊕ (Box i32) i32) (⊕ (Box i32) i32))))
             (define (bad s) (values s s))))
-  (reject "match/values rejects missing tags"
-          #rx"non-exhaustive match/values; missing tag[(]s[)]: 1"
+  (reject "match/values-at rejects missing tags"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
           '((: bad (⊸ (⊕ i32 1) i32))
-            (define (bad s) (match/values s [(0 x) x]))))
-  (reject "match/values rejects duplicate tags"
-          #rx"duplicate match/values tag: 0"
+            (define (bad s) (match/values-at s [(0 x) x]))))
+  (reject "match/values-at rejects duplicate tags"
+          #rx"duplicate match/values-at tag: 0"
           '((: bad (⊸ (⊕ i32 1) i32))
-            (define (bad s) (match/values s [(0 x) x] [(0 y) y] [(1) 0]))))
-  (reject "match/values on 0 rejects non-empty branches"
-          #rx"match/values on 0 requires 0 branches"
+            (define (bad s) (match/values-at s [(0 x) x] [(0 y) y] [(1) 0]))))
+  (reject "match/values-at on 0 rejects non-empty branches"
+          #rx"match/values-at on 0 requires 0 branches"
           '((: bad (⊸ 0 i32))
-            (define (bad z) (match/values z [(0) 0]))))
-  (for ([kw (in-list '(⊕ values-at match/values absurd inst-at define-type))])
+            (define (bad z) (match/values-at z [(0) 0]))))
+  (for ([kw (in-list '(⊕ values-at match/values-at absurd inst-at define-type))])
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
             `((: ,kw (⊸ i32)) (define (,kw) 0))))
@@ -1014,7 +1014,7 @@
             (if flag (nothing) (values-at 0 (values-at 0 42))))
           (: choose-match-variant (⊸ (⊕ 1 1) (⊕ i32 1)))
           (define (choose-match-variant s)
-            (match/values s
+            (match/values-at s
               [(0) (nothing)]
               [(1) (values-at 0 (values-at 0 42))]))
           (: choose-match (⊸ (Box Flag) (⊕ i32 1)))
@@ -1033,7 +1033,7 @@
          (define (copy-id x) x)
          (: unwrap-sum (⊸ (⊕ 0 i32) i32))
          (define (unwrap-sum s)
-           (match/values s
+           (match/values-at s
              [(0 z) (copy-id (ann (absurd z) i32))]
              [(1 n) n]))
          (: dead-let (⊸ 0 i32))
@@ -1043,12 +1043,12 @@
          (define (pair x) (values x x))
          (: pick (⊸ (⊕ 0 i32) i32))
          (define (pick s)
-           (match/values s
+           (match/values-at s
              [(0 z) (+ (pair (absurd z)) 1)]
              [(1 x) x]))
          (: unannotated-dead-copy (⊸ (⊕ 0 i32) i32))
          (define (unannotated-dead-copy s)
-           (match/values s
+           (match/values-at s
              [(0 z) (copy-id (absurd z))]
              [(1 n) n]))
          (: probe (⊸ i32))
@@ -1062,7 +1062,7 @@
             (define (copy-id x) x)
             (: bad (⊸ (⊕ 0 i32) i32))
             (define (bad s)
-              (match/values s
+              (match/values-at s
                 [(0 z) (copy-id (ann (absurd z) (Box i32)))]
                 [(1 n) n]))))
 
@@ -1113,9 +1113,9 @@
                          [(b s2) (swap b (values-at 0))]
                          [(eb s3) (take b)])
              (debox eb)
-             (+ (match/values s1 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
-                (+ (match/values s2 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
-                   (match/values s3 [(0) 100] [(1 a b) 0] [(2 x) x])))))
+             (+ (match/values-at s1 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
+                (+ (match/values-at s2 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
+                   (match/values-at s3 [(0) 100] [(1 a b) 0] [(2 x) x])))))
          (: inferred-box-sum (⊸ (Box (⊕ i32 1))))
          (define (inferred-box-sum)
            (put (ebox) (values-at 0 42)))
@@ -1123,7 +1123,7 @@
          (define (inhabited-zero-arm b)
            (let*-values ([(eb s) (take b)])
              (debox eb)
-             (match/values s
+             (match/values-at s
                [(0 z) (absurd z)]
                [(1 n) n]))))))
     (check-regexp-match #rx"[(]call [$]alloc-8[)]" wat)
@@ -1175,7 +1175,7 @@
             (let*-values ([(b s) (peek (none-box))]
                           [(eb _) (take b)])
               (debox eb)
-              (match/values s
+              (match/values-at s
                 [(0 n) (+ n 1)]
                 [(1) 42]))))))))
 
@@ -1211,7 +1211,7 @@
            (let*-values ([(b) (put (ann (ebox) (EBox (⊕ (⊗ 0 i32) i32))) (values-at 1 99))]
                          [(eb s) (take b)])
              (debox eb)
-             (match/values s
+             (match/values-at s
                [(0 z _n) (absurd z)]
                [(1 n) n]))))))
     (check-regexp-match #rx"call \\$alloc-8" wat)
@@ -1224,7 +1224,7 @@
         '((: dead-first (⊸ (⊕ 0 i32) (Box (⊕ i32 1))))
           (define (dead-first s)
             (let ([eb (ebox)])
-              (match/values s
+              (match/values-at s
                 [(0 z) (put eb (absurd z))]
                 [(1 n)
                  (let*-values ([(b) (put eb n)]
@@ -1234,7 +1234,7 @@
           (: live-first (⊸ (⊕ 0 i32) (Box (⊕ i32 1))))
           (define (live-first s)
             (let ([eb (ebox)])
-              (match/values s
+              (match/values-at s
                 [(1 n)
                  (let*-values ([(b) (put eb n)]
                                [(d n2) (take b)])
@@ -1247,7 +1247,7 @@
           '((: f (⊸ (⊕ 0 0 i32) i32))
             (define (f s)
               (let ([eb (ebox)])
-                (match/values s
+                (match/values-at s
                   [(0 z) (ann (put eb (absurd z)) (Box i32))]
                   [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
                   [(2 n) (debox eb) n])))))
@@ -1257,7 +1257,7 @@
           '((: f (⊸ (⊕ 0 0 i32) i32))
             (define (f s)
               (let ([eb (ebox)])
-                (match/values s
+                (match/values-at s
                   [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
                   [(0 z) (ann (put eb (absurd z)) (Box i32))]
                   [(2 n) (debox eb) n])))))
@@ -1269,19 +1269,19 @@
         '((: f1 (⊸ (⊕ 0 0 i32) i32))
           (define (f1 s)
             (let ([eb (ann (ebox) (EBox i32))])
-              (match/values s
+              (match/values-at s
                 [(0 z) (ann (put eb (absurd z)) (Box i32))]
                 [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
                 [(2 n) (debox eb) n])))
           (: f2 (⊸ (⊕ 0 0 i32) i32))
           (define (f2 s)
             (let ([eb (ann (ebox) (EBox i32))])
-              (match/values s
+              (match/values-at s
                 [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
                 [(0 z) (ann (put eb (absurd z)) (Box i32))]
                 [(2 n) (debox eb) n]))))))))
 
-  ;; --- values-at/match/values, nested ∀ flattening, SOP signatures, inst-at, define-type ---
+  ;; --- values-at/match/values-at, nested ∀ flattening, SOP signatures, inst-at, define-type ---
 
   (test-case "Nested ∀ schemes flatten into a single binder list and reject duplicate binders"
     (check-equal? (normalize-scheme #'(∀ (a) (∀ (b) (⊸ a b (⊗ a b)))))
@@ -1346,8 +1346,8 @@
              (match [eb xs]
                [(nil) (debox eb)
                       (+ (+ n2 v2)
-                         (+ (match/values s1 [(0 k) k] [(1) 0])
-                            (match/values s2 [(0 k) k] [(1) 0])))]
+                         (+ (match/values-at s1 [(0 k) k] [(1) 0])
+                            (match/values-at s2 [(0 k) k] [(1) 0])))]
                [(cons h t) (debox eb) (free-list t) h]))))))
     (check-regexp-match #rx"call \\$alloc-8" wat)
     (check-regexp-match #rx"call \\$alloc-12" wat))
@@ -1406,11 +1406,11 @@
 
          (: unwrap-opt (⊸ (Option Int) Int))
          (define (unwrap-opt o)
-           (match/values o [(0 x) x] [(1) 0]))
+           (match/values-at o [(0 x) x] [(1) 0]))
 
          (: unwrap-opt2 (⊸ (Opt2 Int) Int))
          (define (unwrap-opt2 o)
-           (match/values o
+           (match/values-at o
              [(0 inner) (unwrap-opt inner)]
              [(1) -1]))
 

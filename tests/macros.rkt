@@ -232,7 +232,7 @@ SOURCE
         '((define-syntax bad (λ (stx) stx))
           (: f (⊸ i32))
           (define (f) 0))))))
-  (test-case "Prelude absurd and hygienic macros wrapping match/values work"
+  (test-case "Prelude absurd and hygienic macros wrapping match/values-at work"
     (define wat
       (compile-chu-source
        #<<SOURCE
@@ -240,7 +240,7 @@ SOURCE
 (define-syntax unwrap-or
   (syntax-rules ()
     [(_ expr fallback)
-     (match/values expr
+     (match/values-at expr
        [(0 v) v]
        [(1) fallback])]))
 
@@ -251,7 +251,7 @@ SOURCE
 
 (: test-absurd (⊸ (⊕ 0 i32) i32))
 (define (test-absurd s)
-  (match/values s
+  (match/values-at s
     [(0 z) (absurd z)]
     [(1 x) x]))
 SOURCE
@@ -275,7 +275,7 @@ SOURCE
                 [(b) (put eb (values-at 0 42))]
                 [(eb2 s) (take b)])
     (debox eb2)
-    (match/values s [(0 n) n] [(1) 0])))
+    (match/values-at s [(0 n) n] [(1) 0])))
 SOURCE
        ))
     (check-regexp-match #rx"probe" wat)

@@ -136,7 +136,7 @@ as hygienic `syntax-rules` prelude macros.
   of an unboxed sum against a known expected type (from return signature, call
   argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
   than degrading to `values`).
-- `(match/values expr [(k x ...) body ...+] ...)` eliminates an unboxed sum
+- `(match/values-at expr [(k x ...) body ...+] ...)` eliminates an unboxed sum
   via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
   additive zero `0` with 0 branches (`unreachable`).
 - `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
@@ -150,17 +150,17 @@ as hygienic `syntax-rules` prelude macros.
   implicit `begin` body.
 - `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
   multi-value bindings in order with an implicit `begin` body.
-- `(absurd e)` expands to `(match/values e)`, eliminating a value of type `0`.
+- `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
-`match/values` bodies desugar like `begin`.
+`match/values-at` bodies desugar like `begin`.
 
 ### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
 
 - `0` (also written `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
   constructor, distinct from `1` / `(values)`). Eliminating `e : 0` via
-  `(match/values e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
+  `(match/values-at e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
   vacuously satisfied on that path.
 - `(⊕ T)` normalizes to `T` (tagless 1-ary sum).
@@ -175,7 +175,7 @@ wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
 
 (: unwrap-or-zero (⊸ (⊕ 0 (⊗ i32 i32) i32) i32))
 (define (unwrap-or-zero s)
-  (match/values s
+  (match/values-at s
     [(0 z)   (absurd z)]
     [(1 a b) (+ a b)]
     [(2 n)   n]))

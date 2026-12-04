@@ -129,11 +129,65 @@ the corresponding parameter. Concrete linear handle fields support swaps and
 whole-block moves. Calls evaluate arguments left to right before writing.
 
 `alloc` and `free` accept objects with a statically known layout, including
-nominal structures. The standalone `put`, `take`, `swap`, and `peek` operations
+nominal structures and enums. The standalone `put`, `take`, `swap`, and `peek` operations
 work on Word payloads. The allocator shares one bump pointer in a fixed Wasm
 page and emits a separate free list for each size used by the module. A free
-block stores its next pointer in its first word. Live blocks hold only fields.
+block stores its next pointer in its first word. Live blocks hold fields and,
+for enums, the variant tag.
 Out-of-space allocation traps.
+
+### Nominal enums and consuming match
+
+An `enum` declares a nonempty, closed set of variants. Each variant takes zero
+or more positional Word fields. Type parameters use the same kind syntax as
+`struct` and `∀`. An enum can refer to itself or another nominal type through
+`Box` and `Dest` handles.
+
+Every enum instance uses a four-byte tag at offset 0. The tag is the variant's
+zero-based declaration index. Fields start at offset 4, and all variants use
+the same block size, four bytes times one plus the largest field count. The
+tag is present even in a single-variant enum. In `Listof`, both `null` and
+`cons` use 12-byte blocks. Bare enum types stay in memory, including tag-only
+enums whose layout happens to occupy four bytes.
+
+A variant `v` generates an allocating constructor `v` and an in-place
+constructor `v-put` that takes a destination first. Both evaluate arguments
+left to right. The allocating constructor evaluates every field before
+allocating, so a field expression can make room by releasing a block. A
+nullary constructor infers its type arguments from context. For an ambiguous
+call, use an annotation such as `(ann (null) (Box (Listof i32)))`.
+
+`match` consumes a single `Box` of an enum. It takes each declared variant
+exactly once, in any branch order. The pattern binds the original empty
+destination first and then the active fields. The fields are loaded before
+the body starts, so the destination can be reused or freed immediately. Each
+branch has an implicit `begin`, consumes its own linear bindings, and agrees
+with the other branches on both outer linear consumption and result types.
+
+```racket
+#lang chu
+
+(enum (a) Listof (null) (cons a (Box (Listof a))))
+
+(: rev-onto (∀ (a) (⊸ (Box (Listof a)) (Box (Listof a)) (Box (Listof a)))))
+(define (rev-onto xs acc)
+  (match xs
+    [(null d) (free d) acc]
+    [(cons d head tail) (rev-onto tail (cons-put d head acc))]))
+
+(: free-list (∀ ([a : Copy]) (⊸ (Box (Listof a)) 1)))
+(define (free-list xs)
+  (match xs
+    [(null d) (free d)]
+    [(cons d head tail) (free d) (free-list tail)]))
+
+(: reverse-demo (⊸ 1))
+(define (reverse-demo)
+  (free-list (rev-onto (cons 2 (cons 5 (cons 9 (null)))) (cons 7 (null)))))
+```
+
+`rev-onto` turns `[2, 5, 9]` and `[7]` into `[9, 5, 2, 7]` by rewriting the
+cons shells in place and freeing the input's null shell.
 
 ## Example Functions
 

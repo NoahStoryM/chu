@@ -5,7 +5,8 @@
          "../ast.rkt"
          "../types.rkt"
          "../structs.rkt"
-         "support.rkt")
+         "support.rkt"
+         "enum-programs.rkt")
 
 (module+ test
   (define aggregate 'Aggregate)
@@ -93,7 +94,7 @@
       (check-equal? (normalize-signature source) '(⊸ (⊗) (⊗ (Dest i32))))))
 
   (test-case "Word representation and copyability are independent of pointee layout"
-    (define-values (nominals _) (parse-structures (list (datum->syntax #f aggregate-declaration))))
+    (define-values (nominals _ops _enums) (parse-nominals (list (datum->syntax #f aggregate-declaration))))
     (define object (list (hash-ref nominals aggregate)))
     (check-true (copyable-type? 'i32))
     (for ([type (in-list (list `(Box ,object)
@@ -113,8 +114,8 @@
     (check-false (copyable-type? object)))
 
   (test-case "Nominal layout computes field offsets and leaves unknown objects unsized"
-    (define-values (nominals _)
-      (parse-structures
+    (define-values (nominals _ops _enums)
+      (parse-nominals
        (list (datum->syntax #f aggregate-declaration)
              #'(struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
              #'(struct triple ([x : i32] [y : (Box Aggregate)] [z : i32])))))
@@ -147,11 +148,11 @@
               (struct right ([next : (Box Left)]) #:type-name Right))))))
 
   (test-case "Explicit structure kinds are preserved and sizes stay independent of type arguments"
-    (define-values (types ops)
-      (parse-structures (list #'(struct ([a : Copy] [b : Word]) tagged
+    (define-values (types ops _enums)
+      (parse-nominals (list #'(struct ([a : Copy] [b : Word]) tagged
                                   ([tag : a] [val : b] [salt : i32]) #:type-name Tagged))))
-    (define-values (read-binders _) (scheme-parts (structure-operation-scheme (hash-ref ops 'tagged-val))))
-    (define-values (ctor-binders _arrow) (scheme-parts (structure-operation-scheme (hash-ref ops 'tagged))))
+    (define-values (read-binders _) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged-val))))
+    (define-values (ctor-binders _arrow) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged))))
     (check-equal? read-binders '([a : Copy] [b : Copy]))
     (check-equal? ctor-binders '([a : Copy] [b : Word]))
     (check-equal? (type-layout (cadr (normalize-type #'(Box (Tagged i32 (Box i32))) '() types)))
@@ -301,6 +302,169 @@
                         (regexp-match? message (exn-message exn))))
                  (λ () (compile-datums forms)))))
 
+  (test-case "One polymorphic Option function accepts both payload representations"
+    (match-define `(module ,fields ...) (read (open-input-string (compile-datums option-program))))
+    (define definitions
+      (for/list ([field (in-list fields)] #:when (eq? (car field) 'func)) (cadr field)))
+    (check-equal? (filter (λ (id) (regexp-match? #rx"^[$]f[0-9]+$" (symbol->string id))) definitions)
+                  '($f0 $f1 $f2 $f3 $f4 $f5 $f6 $f7)))
+
+  (test-case "Nullary enum types can come from annotations or a sibling branch's fields"
+    (check-not-exn
+     (λ () (compile-datums
+            '((enum (a) Option (none) (some a))
+              (: annotated (⊸ (Box (Option i32))))
+              (define (annotated) (ann (none) (Box (Option i32))))
+              (: inferred (⊸ i32))
+              (define (inferred)
+                (match (none)
+                  [(none d) (free d) 0]
+                  [(some d x) (free d) (+ x 1)])))))))
+
+  (test-case "All-nullary enums keep a tag and recursive enum shells use their full size"
+    (define-values (types _ enums)
+      (parse-nominals (list #'(enum Ordering (less) (equal) (greater))
+                            #'(enum (a) Listof (null) (cons a (Box (Listof a)))))))
+    (define ordering (hash-ref types 'Ordering))
+    (check-equal? (type-layout (list ordering)) (layout 4 4 '(0)))
+    (check-equal? (map variant-tag (hash-ref enums ordering)) '(0 1 2))
+    (check-equal? (type-layout (cadr (normalize-type #'(Box (Listof i32)) '() types)))
+                  (layout 12 4 '(0 4 8)))
+    (define wat (compile-datums '((enum (a) Listof (null) (cons a (Box (Listof a))))
+                                 (: empty (⊸ (Box (Listof i32))))
+                                 (define (empty) (null)))))
+    (check-regexp-match #rx"[(]call [$]alloc-12[)]" wat))
+
+  (test-case "Recursive list reversal frees the null shell and allocates no blocks"
+    (match-define `(module ,fields ...) (read (open-input-string (compile-datums list-program))))
+    (define reverse-function (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
+    (define code (format "~s" reverse-function))
+    (check-regexp-match #rx"[(]call [$]f0[)]" code)
+    (check-regexp-match #rx"[(]call [$]free-12[)]" code)
+    (check-false (regexp-match? #rx"[(]call [$]alloc-" code)))
+
+  (test-case "Short branches skip inactive fields and invalid tags trap"
+    (define wat (compile-datums '((enum Packet (long i32 i32) (short))
+                                 (: inspect (⊸ (Box Packet) i32))
+                                 (define (inspect b)
+                                   (match b
+                                     [(short d) (free d) 0]
+                                     [(long d x y) (free d) (+ x y)])))))
+    (match-define `(module ,fields ...) (read (open-input-string wat)))
+    (define dispatch
+      (for*/first ([field (in-list fields)] #:when (match field [`(func $f0 ,_ ...) #t] [_ #f])
+                   [instruction (in-list (cddr field))] #:when (eq? (car instruction) 'if))
+        instruction))
+    (check-match dispatch
+                 `(if (result i32) (then (local.get ,_) (call $free-12) (i32.const 0))
+                      (else ,_ ... (if (result i32) (then ,_ ...) (else (unreachable)))))))
+
+  (for ([fixture (in-list '(((enum ([a : Copy]) Option (none) (some a)) none (Box (Option i32)))
+                             ((enum (a) Listof (null) (cons a (Box (Listof a)))) null (Box (Listof i32)))))])
+    (match-define (list declaration ctor type) fixture)
+    (reject (format "Unconstrained ~a needs a type annotation" ctor)
+            (regexp (regexp-quote (format "(ann (~a) ~s)" ctor type)))
+            `(,declaration (: bad (⊸ i32)) (define (bad) (let ([unused (,ctor)]) 0)))))
+
+  (reject "Enums require at least one variant" #rx"at least one variant" '((enum Empty)))
+  (reject "Nominal sums with the same layout are distinct" #rx"expected [(]Box Second[)], got [(]Box First[)]"
+          '((enum First (first)) (enum Second (second))
+            (: bad (⊸ (Box First) (Box Second))) (define (bad b) b)))
+  (reject "Type applications of enums check arity" #rx"Option expects 1 type argument"
+          '((enum (a) Option (none) (some a))
+            (: bad (⊸ (Box (Option i32 i32)) i32)) (define (bad x) 0)))
+  (reject "Type applications of enums check kinds" #rx"Option requires a Copy type argument"
+          '((enum ([a : Copy]) Option (none) (some a))
+            (: bad (⊸ (Box (Option (Box i32))) i32)) (define (bad x) 0)))
+  (reject "Inferred constructors check enum parameter kinds" #rx"some: type parameter requires a Copy type"
+          '((enum ([a : Copy]) Option (none) (some a))
+            (: bad (⊸ (Box i32) (Box i32)))
+            (define (bad x) (match (some x) [(some d y) (free d) y] [(none d) (free d) (put (alloc) 0)]))))
+  (reject "Variants require Word fields" #rx"expected a Word type"
+          '((struct cell ([x : i32])) (enum Bad (bad cell))))
+  (reject "A tag-only enum still cannot be passed by value" #rx"expected a Word type"
+          '((enum Unit (unit)) (: bad (⊸ Unit i32)) (define (bad x) 0)))
+  (for ([fixture (in-list '((put (Dest Unit) (put x 0))
+                             (take (Box Unit) (take x))
+                             (swap (Box Unit) (swap x 0))
+                             (peek (Box Unit) (peek x))))])
+    (match-define (list name input body) fixture)
+    (reject (format "~a rejects a tag-only enum payload" name)
+            (regexp (format "~a: .*requires a (Word|Copy)" name))
+            `((enum Unit (unit)) (: bad (⊸ ,input 1)) (define (bad x) ,body))))
+  (test-case "Struct and enum headers can refer to each other through handles"
+    (check-not-exn
+     (λ () (compile-datums
+            '((struct record ([e : (Box State)]) #:type-name Record)
+              (enum State (off) (on (Dest Record)))
+              (: probe (⊸ (Box Record)))
+              (define (probe) (record (on (alloc)))))))))
+  (reject "Matching struct and enum type names conflict" #rx"duplicate nominal type: Value"
+          '((enum Value (zero)) (struct value ([n : i32]) #:type-name Value)))
+  (reject "Enum and structure operations share one namespace" #rx"conflicting nominal operation name: p-x"
+          '((struct p ([x : i32])) (enum E (p-x))))
+  (reject "Variant-put names cannot collide with other constructors" #rx"conflicting nominal operation name: v-put"
+          '((enum E (v) (v-put))))
+  (reject "Generated operations cannot use another nominal type name" #rx"conflicting nominal operation name: Cell"
+          '((struct cell ([x : i32]) #:type-name Cell) (enum E (Cell))))
+  (reject "User functions cannot replace variants" #rx"function name conflicts with a nominal operation"
+          '((enum E (v)) (: v (⊸ i32)) (define (v) 4)))
+  (reject "User functions cannot reuse enum type names" #rx"function name conflicts with a nominal type"
+          '((enum E (v)) (: E (⊸ i32)) (define (E) 4)))
+  (reject "Match is reserved as a variant name" #rx"reserved.*identifier" '((enum E (match))))
+  (reject "Enum is reserved as a function name" #rx"reserved function name"
+          '((: enum (⊸ i32)) (define (enum) 0)))
+
+  (define (reject-match label message arms)
+    (reject label message
+            `((enum Event (quiet) (live i32)) (enum Other (alien))
+              (: bad (⊸ (Box Event) i32))
+              (define (bad e) (match e ,@arms)))))
+  (reject-match "Match rejects missing branches" #rx"non-exhaustive match.*live" '([(quiet d) (free d) 0]))
+  (reject-match "Match rejects duplicate branches" #rx"duplicate match variant: quiet"
+                '([(quiet d) (free d) 0] [(quiet d) (free d) 0]))
+  (reject-match "Match rejects variants of a different enum" #rx"variant alien does not belong to Event"
+                '([(alien d) (free d) 0]))
+  (reject-match "Match checks field arity" #rx"requires a destination and 1 field"
+                '([(live d) (free d) 0] [(quiet d) (free d) 0]))
+  (reject-match "Match requires the destination binder" #rx"expected [(]variant destination field"
+                '([(quiet) 0] [(live d x) (free d) x]))
+  (reject-match "Match rejects duplicate pattern binders" #rx"duplicate binding: d"
+                '([(live d d) (free d) 0] [(quiet d) (free d) 0]))
+  (reject-match "Match requires a nonempty branch body" #rx"branch requires at least one body"
+                '([(quiet d)] [(live d x) (free d) x]))
+  (reject-match "Match rejects leaked shells" #rx"unused linear binding: d"
+                '([(quiet d) 0] [(live d x) (free d) x]))
+  (reject-match "Match rejects reused shells" #rx"linear binding already consumed: d"
+                '([(quiet d) (free d) (free d) 0] [(live d x) (free d) x]))
+  (reject-match "Match branches agree on result count" #rx"match branch result: expected 1 value.*got 2"
+                '([(quiet d) (free d) 0] [(live d x) (free d) (⊗ x x)]))
+  (reject-match "Match body sequences require zero intermediate results" #rx"let pattern: expected 0 value"
+                '([(quiet d) (free d) 1 0] [(live d x) (free d) x]))
+  (for ([type (in-list '(i32 (Dest Event) (Box Cell)))])
+    (reject (format "Match rejects ~s as a scrutinee" type) #rx"match requires a Box of an enum"
+            `((enum Event (quiet)) (struct cell ([x : i32]) #:type-name Cell)
+              (: bad (⊸ ,type i32)) (define (bad x) (match x [(quiet d) (free d) 0])))))
+  (reject "Match requires a single scrutinee result" #rx"match scrutinee: expected 1 value, got 2"
+          '((enum EmptyField (empty-field))
+            (: bad (⊸ i32))
+            (define (bad) (match (⊗ (empty-field) (empty-field)) [(empty-field d) (free d) 0]))))
+  (reject "Match branches agree on Chu types even when both erase to i32" #rx"match branch result: expected [(]Box i32[)], got [(]Dest i32[)]"
+          '((enum Event (quiet) (live i32))
+            (: bad (⊸ (Box Event) (Box i32)))
+            (define (bad e) (match e [(quiet d) (free d) (put (alloc) 0)]
+                                  [(live d x) (free d) (ann (alloc) (Dest i32))]))))
+  (reject "Match branches agree on outer linear consumption" #rx"match branches consume different outer linear bindings"
+          '((enum Event (quiet) (live i32))
+            (: bad (⊸ (Box Event) (Dest i32) i32))
+            (define (bad e x) (match e [(quiet d) (free d) (free x) 0] [(live d v) (free d) v]))))
+  (reject "Match cannot leak a linear field" #rx"unused linear binding: b"
+          '((enum Cargo (cargo (Box i32))) (: bad (⊸ (Box Cargo) i32))
+            (define (bad e) (match e [(cargo d b) (free d) 0]))))
+  (reject "Match cannot duplicate a linear field" #rx"linear binding already consumed: b"
+          '((enum Cargo (cargo (Box i32))) (: bad (⊸ (Box Cargo) (⊗ (Box i32) (Box i32))))
+            (define (bad e) (match e [(cargo d b) (free d) (⊗ b b)]))))
+
   (for ([body (in-list '((begin (alloc) 1) (begin 42 1) (begin (⊗ 1 2) 3)))])
     (reject (format "Begin rejects the non-unit intermediate in ~s" body)
             #rx"let pattern: expected 0 value[(]s[)]"
@@ -342,7 +506,7 @@
   (reject-aggregate "An aggregate annotation cannot stand for a Word" #rx"expected a Word type"
                     '((: bad (⊸ i32)) (define (bad) (ann 1 Aggregate))))
   (reject "A structure needs at least one field" #rx"at least one field" '((struct empty ())))
-  (reject "Structure names are nominal and unique" #rx"duplicate structure type: T"
+  (reject "Structure names are nominal and unique" #rx"duplicate nominal type: T"
           '((struct p ([x : i32]) #:type-name T) (struct q ([x : i32]) #:type-name T)))
   (reject "Field names are unique" #rx"duplicate structure field: x"
           '((struct p ([x : i32] [x : i32]))))
@@ -351,11 +515,11 @@
   (for ([declaration (in-list '((struct alloc ([x : i32]))
                                 (struct p ([x : i32]) #:type-name Box)
                                 (struct p ([struct : i32]))))])
-    (reject (format "Reject reserved structure identifier in ~s" declaration)
-            #rx"reserved structure identifier" (list declaration)))
-  (reject "Generated operations cannot collide with one another" #rx"conflicting structure operation name: p-set-x"
+    (reject (format "Reject reserved structure or enum identifier in ~s" declaration)
+            #rx"reserved structure or enum identifier" (list declaration)))
+  (reject "Generated operations cannot collide with one another" #rx"conflicting nominal operation name: p-set-x"
           '((struct p ([x : i32] [set-x : i32]))))
-  (reject "A user definition cannot replace a generated operation" #rx"function name conflicts with a structure operation"
+  (reject "A user definition cannot replace a generated operation" #rx"function name conflicts with a nominal operation"
           '((: p-take (⊸ i32)) (define (p-take) 1) (struct p ([x : i32]))))
   (reject-aggregate "An aggregate cannot enter a parameter slot" #rx"expected a Word type"
           `((: bad (⊸ ,aggregate i32)) (define (bad x) 0)))

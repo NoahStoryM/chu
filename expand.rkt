@@ -30,12 +30,31 @@
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
   (define (mark-source stx)
-    (define items (syntax->list stx))
-    (syntax-property (if items (datum->syntax stx (map mark-source items) stx stx) stx)
-                     source-key stx))
+    (define datum (syntax-e stx))
+    (define marked
+      (if (pair? datum)
+          (datum->syntax stx
+                         (let loop ([p datum])
+                           (cond
+                             [(pair? p) (cons (mark-source (car p)) (loop (cdr p)))]
+                             [(null? p) '()]
+                             [(syntax? p) (mark-source p)]
+                             [else p]))
+                         stx stx)
+          stx))
+    (syntax-property marked source-key stx))
   (define used (make-hasheq))
+  ;; Preserve any module-level chu-rule shadowed by a local value binding so
+  ;; value names and syntax-head names stay in separate namespaces.
+  (define shadowed-rules (make-hasheq))
   (define (binding id ctx)
     (syntax-local-value id (λ () #f) ctx))
+  (define (head-rule id ctx)
+    (define found (binding id ctx))
+    (cond
+      [(chu-rule? found) found]
+      [(symbol? found) (hash-ref shadowed-rules found #f)]
+      [else #f]))
   (define (fresh-name! base)
     (let loop ([i 0])
       (define candidate (if (zero? i) base (string->symbol (format "~a.~a" base i))))
@@ -59,7 +78,9 @@
         (raise-syntax-error 'chu (format "duplicate binding: ~a" (syntax-e id))
                             (or (syntax-property id source-key) call id)))
       (set! seen (cons binder seen))
+      (define rule (head-rule id ctx))
       (define name (fresh-name! (syntax-e binder)))
+      (when rule (hash-set! shadowed-rules name rule))
       (syntax-local-bind-syntaxes (list binder) #`(quote #,name) ctx)
       (datum->syntax id name (or (syntax-property id source-key) call id))))
   (define (reference id ctx [call #f])
@@ -85,14 +106,12 @@
       [n #:when (exact-integer? (syntax-e #'n))
        (datum->syntax form (syntax-e form) site)]
       [(head:id . args)
-       (define head-binding (binding #'head ctx))
+       (define rule (head-rule #'head ctx))
        (cond
-         [(chu-rule? head-binding)
-          (walk (syntax-local-apply-transformer (chu-rule-transform head-binding) #'head
+         [rule
+          (walk (syntax-local-apply-transformer (chu-rule-transform rule) #'head
                                                 'expression ctx form)
                 ctx site)]
-         [(and (symbol? head-binding) (memq (syntax-e #'head) '(let-values values if ann match)))
-          (raise-syntax-error 'chu (format "cannot shadow core form: ~a" (syntax-e #'head)) site)]
          [else
           (syntax-parse form
             #:datum-literals (let-values values if ann match)

@@ -50,6 +50,34 @@ SOURCE
        ))
     (check-regexp-match #rx"prelude-demo" wat))
 
+  (test-case "Local value bindings stay separate from core-form and macro-head namespaces"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(: core-probe (⊸ i32))
+(define (core-probe) (let ([if 1]) (if if 42 0)))
+
+(: prelude-probe (⊸ i32))
+(define (prelude-probe) (let ([let 41]) (let ([x let]) (+ x 1))))
+SOURCE
+       ))
+    (check-regexp-match #rx"core-probe" wat)
+    (check-regexp-match #rx"prelude-probe" wat))
+
+  (test-case "User macro named wat does not collide with the module wat export"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-syntax wat (syntax-rules () [(_) 42]))
+(: probe (⊸ i32))
+(define (probe) (wat))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat)
+    (check-regexp-match #rx"i32[.]const 42" wat))
+
   (test-case "Macro hygiene prevents variable capture and separates repeated invocations"
     (define wat
       (compile-chu-source
@@ -74,8 +102,7 @@ SOURCE
 
 (: hygiene-demo (⊸ i32))
 (define (hygiene-demo)
-  (let ([tmp (box 100)]
-        )
+  (let ([tmp (box 100)])
     (let ([a (with-box 10 (with-box 20 (unbox tmp)))])
       a)))
 SOURCE
@@ -152,7 +179,7 @@ SOURCE
 SOURCE
         ))))
 
-  (test-case "Errors in macro arguments vs macro templates preserve source locations"
+  (test-case "Errors in macro arguments, improper lists, and templates preserve source locations"
     (define (check-location source expected-line expected-col expected-msg)
       (check-exn
        (λ (e)
@@ -172,6 +199,14 @@ SOURCE
                     "(define (bad x y)\n"
                     "  (wrap (+ x y)))")
      5 13 #rx"[+] argument 2: expected i32, got [(]Box i32[)]")
+    ;; Error inside an improper-list macro argument: unknown at line 5, column 16.
+    (check-location
+     (string-append "#lang chu\n"
+                    "(define-syntax unpack (syntax-rules () [(_ (e . tail)) e]))\n"
+                    "(: bad (⊸ i32))\n"
+                    "(define (bad)\n"
+                    "  (unpack ((+ 1 unknown) . ignored)))")
+     5 16 #rx"unbound variable")
     ;; Error inside a macro template: leaked EBox introduced by template points to call site (line 5, col 2).
     (check-location
      (string-append "#lang chu\n"

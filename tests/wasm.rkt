@@ -1,11 +1,15 @@
 #lang racket/base
 
 (require racket/file
+         racket/path
+         racket/runtime-path
          racket/string
          racket/system
          rackunit
          "support.rkt"
          "enum-programs.rkt")
+
+(define-runtime-path repo-root "..")
 
 (define (run tool . args)
   (define out (open-output-string))
@@ -184,13 +188,22 @@
     (unbox-add plus eb other)))
 SOURCE
          )
+       (define links-path (make-temporary-file "chu-links-~a.rktd"))
        (define wat
-         (parameterize ([current-namespace (make-base-namespace)]
-                        [read-accept-reader #t])
-           (define in (open-input-string macro-source))
-           (port-count-lines! in)
-           (eval (read-syntax 'macro-wasm in))
-           (dynamic-require ''anonymous-module 'wat)))
+         (dynamic-wind
+           void
+           (λ ()
+             (write-to-file (list (list "chu" (path->string (simplify-path repo-root))))
+                            links-path #:exists 'truncate)
+             (parameterize ([current-library-collection-links
+                             (cons links-path (current-library-collection-links))]
+                            [current-namespace (make-base-namespace)]
+                            [read-accept-reader #t])
+               (define in (open-input-string macro-source))
+               (port-count-lines! in)
+               (eval (read-syntax 'macro-wasm in))
+               (dynamic-require ''anonymous-module 'wat)))
+           (λ () (delete-file links-path))))
        (check-exports (compile-and-run wat)
                       '("macro-probe() => i32:42")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

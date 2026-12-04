@@ -69,6 +69,6 @@
      (with-syntax ([wat-id (datum->syntax stx 'wat)])
        #'(#%plain-module-begin
           (define-syntax macro (chu-rule (syntax-rules . rules))) ...
-          (define wat-id (chu-compile-forms form ...))
-          (provide wat-id)
-          (module+ main (display wat-id))))]))
+          (define result (chu-compile-forms form ...))
+          (provide (rename-out [result wat-id]))
+          (module+ main (display result))))]))

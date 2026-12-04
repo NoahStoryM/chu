@@ -9,13 +9,15 @@
          (struct-out program)
          (struct-out definition)
          (struct-out binding)
+         (struct-out match-arm)
          (struct-out expression))
 
 (struct definition (name params scheme body source) #:transparent)
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
-(struct program (definitions operations) #:transparent)
+(struct program (definitions operations enums) #:transparent)
+(struct match-arm (name binders body source) #:transparent)
 
 (define (parse-binders names source)
   (unless (andmap identifier? names)
@@ -63,6 +65,19 @@
      (parse-binding clause scope type-bindings nominals
                     (λ (body-scope) (parse-let* rest bodies body-scope type-bindings nominals)))]))
 
+(define (parse-match-arm source scope type-bindings nominals)
+  (match (syntax->list source)
+    [(cons pattern bodies)
+     (when (null? bodies)
+       (raise-syntax-error 'chu "match branch requires at least one body expression" source))
+     (match (syntax->list pattern)
+       [(list* (? identifier? variant-name) shell fields)
+        (define binders (parse-binders (cons shell fields) pattern))
+        (match-arm (syntax-e variant-name) binders
+                   (parse-begin bodies (extend-scope scope binders) type-bindings nominals) source)]
+       [_ (raise-syntax-error 'chu "expected (variant destination field ...)" pattern)])]
+    [_ (raise-syntax-error 'chu "expected [(variant destination field ...) body ...+]" source)]))
+
 (define (parse-expression source scope type-bindings nominals)
   (define datum (syntax-e source))
   (define (subexpression sub) (parse-expression sub scope type-bindings nominals))
@@ -97,6 +112,11 @@
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
+    [`(,head ,scrutinee ,arms ...) #:when (eq? (syntax-e head) 'match)
+     (expression `(match ,(subexpression scrutinee)
+                         ,(for/list ([arm (in-list arms)])
+                            (parse-match-arm arm scope type-bindings nominals)))
+                 source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
      (expression `(ann ,(subexpression value) ,(normalize-type type type-bindings nominals))
                  source)]
@@ -108,12 +128,12 @@
     [_ (raise-syntax-error 'chu "invalid expression" source)]))
 
 (define (parse-module forms)
-  (define-values (nominals operations) (parse-structures forms))
+  (define-values (nominals operations enums) (parse-nominals forms))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
   (define pending
-    (for/fold ([pending '()]) ([source (in-list forms)] #:unless (structure-declaration? source))
+    (for/fold ([pending '()]) ([source (in-list forms)] #:unless (nominal-declaration? source))
       (match (syntax->list source)
         [`(,head ,(? identifier? name) ,type) #:when (eq? (syntax-e head) ':)
          (define symbol (syntax-e name))
@@ -131,7 +151,9 @@
             (when (memq symbol reserved-forms)
               (raise-syntax-error 'chu "reserved function name" name))
             (when (hash-has-key? operations symbol)
-              (raise-syntax-error 'chu "function name conflicts with a structure operation" name))
+              (raise-syntax-error 'chu "function name conflicts with a nominal operation" name))
+            (when (hash-has-key? nominals symbol)
+              (raise-syntax-error 'chu "function name conflicts with a nominal type" name))
             (hash-set! names symbol #t)
             (cons (list name params body source) pending)]
            [_ (raise-syntax-error 'chu "expected (define (name arg ...) body)" source)])]
@@ -154,4 +176,4 @@
       (definition symbol bindings scheme
         (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals)
         source)))
-  (program definitions operations))
+  (program definitions operations enums))

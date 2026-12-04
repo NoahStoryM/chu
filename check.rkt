@@ -11,7 +11,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations results) #:transparent)
+(struct checked-module (definitions operations enums results) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -27,10 +27,10 @@
           '<     (normalize-scheme #'(⊸ i32 i32 i32))))
 
 (define (check-module parsed)
-  (match-define (program definitions operations) parsed)
+  (match-define (program definitions operations enums) parsed)
   (define builtin-schemes
     (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
-      (hash-set schemes name (structure-operation-scheme op))))
+      (hash-set schemes name (nominal-operation-scheme op))))
   (define schemes
     (for/fold ([schemes builtin-schemes]) ([def (in-list definitions)])
       (define name (definition-name def))
@@ -39,11 +39,11 @@
       (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes results))
-    (check-linearity def inputs results))
-  (checked-module definitions operations results))
+    (define inputs (check-types def schemes operations enums results))
+    (check-linearity def inputs enums results))
+  (checked-module definitions operations enums results))
 
-(define (check-types def schemes results)
+(define (check-types def schemes operations enums results)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
@@ -129,6 +129,45 @@
                                       ""))
                           source)))
 
+  (define (infer-match type arms env source)
+    (define checked-type (resolve type))
+    (define-values (object alternatives)
+      (match checked-type
+        [`(Box ,(and object (cons head _))) #:when (hash-has-key? enums head)
+         (values object (hash-ref enums head))]
+        [_ (raise-syntax-error 'chu (format "match requires a Box of an enum, got ~s"
+                                          (type-datum checked-type)) source)]))
+    (define seen (mutable-seteq))
+    (define inputs
+      (for/list ([arm (in-list arms)])
+        (match-define (match-arm name binders _ arm-source) arm)
+        (define alternative (variant-ref alternatives name))
+        (unless alternative
+          (raise-syntax-error 'chu (format "variant ~a does not belong to ~a" name (nominal-name (car object)))
+                              arm-source))
+        (when (set-member? seen name)
+          (raise-syntax-error 'chu (format "duplicate match variant: ~a" name) arm-source))
+        (set-add! seen name)
+        (define types (variant-binding-types object alternative))
+        (unless (= (length types) (length binders))
+          (raise-syntax-error 'chu (format "variant ~a requires a destination and ~a field binding(s)"
+                                           name (sub1 (length types))) arm-source))
+        types))
+    (define missing
+      (for/list ([alternative (in-list alternatives)] #:unless (set-member? seen (variant-name alternative)))
+        (symbol->string (variant-name alternative))))
+    (unless (null? missing)
+      (raise-syntax-error 'chu (format "non-exhaustive match; missing variants: ~a" (string-join missing ", "))
+                          source))
+    (for/fold ([expected #f]) ([arm (in-list arms)] [types (in-list inputs)])
+      (define branch-env
+        (for/fold ([env env]) ([binder (in-list (match-arm-binders arm))] [type (in-list types)])
+          (hash-set env binder type)))
+      (define actual (infer (match-arm-body arm) branch-env))
+      (when expected
+        (unify-results! expected actual (match-arm-source arm) "match branch result"))
+      (or expected actual)))
+
   (define (infer expr env)
     (match-define (expression form source) expr)
     (define (infer-single arg context)
@@ -172,6 +211,8 @@
          (define expected (infer yes env))
          (unify-results! expected (infer no env) source "if branch result")
          expected]
+        [`(match ,scrutinee ,arms)
+         (infer-match (infer-single scrutinee "match scrutinee") arms env source)]
         [`(let ,bindings ,rhs ,body)
          (define values (infer rhs env))
          (unless (= (length bindings) (length values))
@@ -191,6 +232,28 @@
                 (values param type)))
   (unify-results! outputs (infer body env) (expression-source body)
                   (format "~a return" name))
+  (define (unresolved? type)
+    (match type
+      [(? unknown?) #t]
+      [`(,_ ,elements ...) (ormap unresolved? elements)]
+      [_ #f]))
+  ;; Check producers before expressions that consume or forward their results.
+  (for ([expr (in-list (reverse expressions))])
+    (define types (map resolve (hash-ref results expr)))
+    (when (ormap unresolved? types)
+      (define message
+        (match (expression-form expr)
+          [`(call alloc ())
+           "alloc: cannot infer the element type and its static layout; use (ann (alloc) (Dest T))"]
+          [`(call ,name ()) #:when (let ([op (hash-ref operations name #f)])
+                                    (and op (nominal-operation-tag op)))
+           (match-define `((Box (,head ,args ...))) types)
+           (format "~a: cannot infer enum type arguments; use an annotation such as ~s"
+                   name `(ann (,name) (Box (,(nominal-name head) ,@(make-list (length args) 'i32)))))]
+          [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
+          [_ "cannot infer the expression type"]))
+      (raise-syntax-error 'chu message (expression-source expr)))
+    (hash-set! results expr types))
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
@@ -209,26 +272,9 @@
          (raise-syntax-error 'chu
                              (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
                              source))]))
-  (define (unresolved? type)
-    (match type
-      [(? unknown?) #t]
-      [`(,_ ,elements ...) (ormap unresolved? elements)]
-      [_ #f]))
-  ;; Check producers before expressions that consume or forward their results.
-  (for ([expr (in-list (reverse expressions))])
-    (define types (map resolve (hash-ref results expr)))
-    (when (ormap unresolved? types)
-      (define message
-        (match (expression-form expr)
-          [`(call alloc ())
-           "alloc: cannot infer the element type and its static layout; use (ann (alloc) (Dest T))"]
-          [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
-          [_ "cannot infer the expression type"]))
-      (raise-syntax-error 'chu message (expression-source expr)))
-    (hash-set! results expr types))
   inputs)
 
-(define (check-linearity def inputs results)
+(define (check-linearity def inputs enums results)
   (define (available-add available binders types)
     (for/fold ([available available])
               ([binder (in-list binders)] [type (in-list types)] #:unless (copyable-type? type))
@@ -272,6 +318,18 @@
                   (show-bindings (set-subtract after-yes after-no)))
           source))
        after-yes]
+      [`(match ,scrutinee ,arms)
+       (define after-scrutinee (use scrutinee available))
+       (match-define `((Box ,object)) (hash-ref results scrutinee))
+       (define alternatives (hash-ref enums (car object)))
+       (for/fold ([expected #f]) ([arm (in-list arms)])
+         (match-define (match-arm name binders body arm-source) arm)
+         (define types (variant-binding-types object (variant-ref alternatives name)))
+         (define after-body (use body (available-add after-scrutinee binders types)))
+         (check-exit after-body binders)
+         (when (and expected (not (set=? expected after-body)))
+           (raise-syntax-error 'chu "match branches consume different outer linear bindings" arm-source))
+         (or expected after-body))]
       [`(let ,binders ,rhs ,body)
        (define after-rhs (use rhs available))
        (define after-body

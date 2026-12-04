@@ -80,7 +80,7 @@
     (write-char #\" out)))
 
 (define (emit-wat checked)
-  (match-define (checked-module definitions operations results) checked)
+  (match-define (checked-module definitions operations enums results) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
@@ -90,7 +90,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations results allocator-call)))
+      (lower-function def names operations enums results allocator-call)))
   (define exports
     (for/list ([def (in-list definitions)]
                #:do [(define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
@@ -105,7 +105,7 @@
                    ,@buckets ,@functions ,@exports) out)
   (get-output-string out))
 
-(define (lower-function def names operations results allocator-call)
+(define (lower-function def names operations enums results allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names (map car type-bindings))
@@ -147,6 +147,7 @@
          (if ,@(result-clause (hash-ref results expr))
              (then ,@yes-code)
              (else ,@no-code)))]
+      [`(match ,scrutinee ,arms) (lower-match expr scrutinee arms env)]
       [`(call ,callee ,args)
        (define operands (append-map (λ (arg) (lower arg env)) args))
        (append operands (lower-call callee expr args))]))
@@ -157,12 +158,38 @@
       ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
                     offsets)))
 
-  (define (store-fields offsets allocation)
+  (define (lower-match expr scrutinee arms env)
+    (define ptr (new-local!))
+    (define tag (new-local!))
+    (match-define `((Box (,head ,_ ...))) (hash-ref results scrutinee))
+    (define alternatives (hash-ref enums head))
+    (define result (result-clause (hash-ref results expr)))
+    (define scrutinee-code (lower scrutinee env))
+    (define dispatch
+      (for/fold ([otherwise '((unreachable))]) ([arm (in-list (reverse arms))])
+        (match-define (match-arm name (cons shell fields) body _) arm)
+        (define alternative (variant-ref alternatives name))
+        (define offsets (variant-field-offsets (length (variant-fields alternative))))
+        (define field-locals (map (λ (_) (new-local!)) offsets))
+        (define branch-env
+          (for/fold ([env (hash-set env shell ptr)]) ([field (in-list fields)]
+                                                     [local (in-list field-locals)])
+            (hash-set env field local)))
+        ;; Snapshot active fields before the branch can recycle the shell.
+        (define loads
+          (append* (for/list ([offset (in-list offsets)] [local (in-list field-locals)])
+                     `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
+        `((local.get ,tag) (i32.const ,(variant-tag alternative)) (i32.eq)
+          (if ,@result (then ,@loads ,@(lower body branch-env)) (else ,@otherwise)))))
+    `(,@scrutinee-code (local.tee ,ptr) (i32.load offset=0) (local.set ,tag) ,@dispatch))
+
+  (define (store-fields offsets allocation [tag #f])
     (define values (map (λ (_) (new-local!)) offsets))
     (define ptr (new-local!))
     `(,@(local-sets values)
       ,@allocation
       (local.set ,ptr)
+      ,@(if tag `((local.get ,ptr) (i32.const ,tag) (i32.store offset=0)) '())
       ,@(append*
          (for/list ([offset (in-list offsets)] [value (in-list values)])
            `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
@@ -187,11 +214,14 @@
 
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
-      [(structure-operation _ action storage offset)
-       (define offsets (layout-offsets storage))
+      [(nominal-operation _ action storage offset tag)
+       (define offsets
+         (if tag
+             (variant-field-offsets (- (length args) (if (eq? action 'put) 1 0)))
+             (layout-offsets storage)))
        (case action
-         [(construct) (store-fields offsets (list (allocator-call 'alloc (layout-size storage))))]
-         [(put) (store-fields offsets '())]
+         [(construct) (store-fields offsets (list (allocator-call 'alloc (layout-size storage))) tag)]
+         [(put) (store-fields offsets '() tag)]
          [(take) (load-fields offsets)]
          [(read) (load-fields (list offset))]
          [(swap) (update-field offset #t)]

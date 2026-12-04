@@ -4,7 +4,8 @@
          racket/string
          racket/system
          rackunit
-         "support.rkt")
+         "support.rkt"
+         "enum-programs.rkt")
 
 (define (run tool . args)
   (define out (open-output-string))
@@ -89,6 +90,28 @@
 
      (define (check-exports output expected)
        (check-equal? (string-split output "\n") expected))
+
+     (test-case "Option supports both payloads and evaluates its scrutinee once"
+       (check-exports (compile-and-run (compile-datums option-program))
+                      '("option-probe() => i32:0, i32:13, i32:29"
+                        "once-probe() => i32:41")))
+
+     (test-case "Declaration tags and active-field snapshots survive shell reuse"
+       (check-exports (compile-and-run (compile-datums snapshot-program))
+                      '("tags-probe() => i32:1, i32:2, i32:3, i32:77"
+                        "rewrite-probe() => i32:11, i32:12, i32:81, i32:82"
+                        "recycle-probe() => i32:21, i32:22, i32:31, i32:32")))
+
+     (test-case "Recursive enums reverse in place and recycle among live mixed-size sentinels"
+       (check-exports (compile-and-run (compile-datums list-program))
+                      '("reverse-probe() => i32:9, i32:5, i32:2, i32:7"
+                        "mixed-probe() => i32:41, i32:43, i32:47, i32:97")))
+
+     (test-case "Twelve-byte bucket reaches the page end and constructs after a field frees space"
+       (check-exports (compile-and-run (compile-datums page-program))
+                      '("page-end() => i32:73"
+                        "full-constructor() => i32:73"
+                        "one-too-many() => error: unreachable executed")))
 
      (test-case "Demo runs and returns the expected scalar and multi-value results"
        (check-exports (compile-and-run (demo-wat))

@@ -1,11 +1,16 @@
 #lang racket/base
 
-(require (for-syntax racket/base
+(require (only-in racket/base [begin rkt:begin])
+         "wasm-ir.rkt"
+         (for-syntax racket/base
+                     racket/match
                      syntax/parse
                      "ast.rkt"
                      "check.rkt"
                      "expand.rkt"
+                     "lower.rkt"
                      "types.rkt"
+                     "wasm-ir.rkt"
                      "wat.rkt"))
 
 (provide (rename-out [chu-module-begin #%module-begin])
@@ -48,12 +53,33 @@
    (syntax-rules ()
      [(_ e) (match/values-at e)])))
 
-(define-syntax (chu-compile-forms stx)
+(define-for-syntax (wasm-module->expr mod)
+  (match-define (wasm-module (wasm-memory min-pages max-pages) globals functions exports) mod)
+  #`(wasm-module
+     (wasm-memory '#,min-pages '#,max-pages)
+     (list #,@(for/list ([g (in-list globals)])
+                (match-define (wasm-global id mutable? type init) g)
+                #`(wasm-global '#,id '#,mutable? '#,type '#,init)))
+     (list #,@(for/list ([f (in-list functions)])
+                (match-define (wasm-func id params results locals body) f)
+                #`(wasm-func '#,id '#,params '#,results '#,locals '#,body)))
+     (list #,@(for/list ([e (in-list exports)])
+                (match-define (wasm-export name kind id) e)
+                #`(wasm-export '#,name '#,kind '#,id)))))
+
+(define-syntax (chu-compile-module stx)
   (syntax-parse stx
-    [(_ form ...)
+    [(_ wat-id form ...)
      (define expanded (expand-module (syntax->list #'(form ...))))
-     (define compiled (emit-wat (check-module (parse-module expanded))))
-     #`(quote #,compiled)]))
+     (define lowered (lower-to-wasm (check-module (parse-module expanded))))
+     (define wat-str (wasm-module->wat lowered))
+     #`(rkt:begin
+         (define result '#,wat-str)
+         (provide (rename-out [result wat-id]))
+         (module+ chu-wasm
+           (define wasm #,(wasm-module->expr lowered))
+           (provide wasm))
+         (module+ main (display result)))]))
 
 (define-syntax (chu-module-begin stx)
   (syntax-parse stx
@@ -74,6 +100,4 @@
      (with-syntax ([wat-id (datum->syntax stx 'wat)])
        #'(#%plain-module-begin
           (define-syntax macro (chu-rule (syntax-rules . rules))) ...
-          (define result (chu-compile-forms form ...))
-          (provide (rename-out [result wat-id]))
-          (module+ main (display result))))]))
+          (chu-compile-module wat-id form ...)))]))

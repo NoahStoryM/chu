@@ -6,6 +6,8 @@
          racket/string
          racket/system
          rackunit
+         "../wasm-ir.rkt"
+         "../wat.rkt"
          "support.rkt"
          "enum-programs.rkt")
 
@@ -539,5 +541,28 @@ SOURCE
                        (+ (index t) (index t2)))))))
        (check-exports (compile-and-run (compile-datums fin-program))
                       '("probe() => i32:2"
-                        "bool-and-box-probe() => i32:20, i32:2")))]
+                        "bool-and-box-probe() => i32:20, i32:2")))
+
+     (test-case "Lower-once wasm-module for demo and multi-result match/values-at assembles, validates, and runs"
+       (define demo-mod (demo-wasm))
+       (check-equal? (map wasm-export-name (wasm-module-exports demo-mod))
+                     '("lifecycle" "abs-demo" "nested-demo"))
+       (check-exports (compile-and-run (wasm-module->wat demo-mod))
+                      '("lifecycle() => i32:42, i32:42, i32:7"
+                        "abs-demo() => i32:7, i32:5"
+                        "nested-demo() => i32:23"))
+
+       (define br-table-mod
+         (compile-datums-wasm
+          '((: pick (⊸ (⊕ 1 i32) (⊗ i32 i32)))
+            (define (pick s)
+              (match/values-at s
+                [(0) (values 7 8)]
+                [(1 x) (values x (+ x 1))]))
+            (: probe (⊸ (⊗ i32 i32)))
+            (define (probe) (pick (values-at 1 19))))))
+       (check-equal? (map wasm-export-name (wasm-module-exports br-table-mod))
+                     '("probe"))
+       (check-exports (compile-and-run (wasm-module->wat br-table-mod))
+                      '("probe() => i32:19, i32:20")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

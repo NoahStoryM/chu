@@ -70,11 +70,11 @@ When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
 
 | Primitive | Linear Type | Wasm Lowering |
 | :--- | :--- | :--- |
-| `alloc` | `(⊸ (Dest T))` | Request 4 bytes from linear memory |
+| `alloc` | `(⊸ (Dest T))` | Reserve a block of the inferred object's static size |
 | `put` | `(⊸ (Dest T) T (Box T))` | Store `T` at address; transition empty slot to live box |
 | `swap` | `(⊸ (Box T) T (⊗ (Box T) T))` | Load old value, store new value, return `(ptr, old)` |
 | `take` | `(⊸ (Box T) (⊗ (Dest T) T))` | Load value; transition live box back to empty slot |
-| `free` | `(⊸ (Dest T) 1)` | Return empty slot address to allocator |
+| `free` | `(⊸ (Dest T) 1)` | Return an empty block to its size class |
 | `peek` | `(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t)))` | Copy the payload and return it alongside the original box handle |
 
 Scalar arithmetic primitives (e.g., `+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`.
@@ -102,23 +102,57 @@ leave the type undetermined, use a single-value annotation such as
 
 ### Stack representation and heap layout
 
-`(Struct A B)` describes a closed two-field memory object for static layout
-checks. Its fields have aligned offsets. For example, `(Struct i32 (Box i32))`
-has size 8, alignment 4, and offsets 0 and 4. Its `Box` and `Dest` handles each
-occupy one Word and can pass through a polymorphic function. An aggregate
-itself lives in memory and cannot occupy a by-value parameter or result slot.
-Structure construction and field initialization are deferred to a later PR.
+Top-level `struct` declarations define nominal types. The type name defaults
+to the constructor name and can be overridden with `#:type-name`. Write a
+monomorphic type as `Point` and a polymorphic instance as `(Pair i32 (Box i32))`.
+Structure parameters use the same kind binders as `∀`. A structure needs at
+least one field. Every field is a Word, including any reference to the same or
+another structure through a `Box` or `Dest` handle. This gives an `n`-field
+structure size `4*n`, alignment 4, and field offsets `0, 4, ...` at every
+instantiation. A structure crosses function boundaries through its linear
+`Box` or `Dest` handle.
 
-`alloc`, `free`, `put`, `take`, and `swap` require a Word payload with a known
-four-byte fixed-slot layout. The allocator checks the object being allocated.
-A slot can hold a handle to an aggregate because the handle itself fits in four
-bytes. The allocator uses one fixed page at memory index 0, reuses freed slots
-before bumping, and traps on exhaustion. A freed slot holds the free-list link.
+Each constructor `s` generates these operations for its declared type `S`:
+
+| Operation | Effect |
+| :--- | :--- |
+| `s` | Allocate a block and store the fields in order, yielding `Box S` |
+| `s-put` | Consume `Dest S` and the fields, then return `Box S` |
+| `s-take` | Consume `Box S` and return `Dest S` followed by all fields |
+| `s-swap-field` | Consume the box and a replacement value, then return the box and the old field |
+| `s-field` | Return the box and a copy of the field |
+| `s-set-field` | Overwrite the field and return the box |
+
+Read and overwrite operations are available for `i32` fields and type
+parameter fields. For a parameter field, those operations require `Copy` for
+the corresponding parameter. Concrete linear handle fields support swaps and
+whole-block moves. Calls evaluate arguments left to right before writing.
+
+`alloc` and `free` accept objects with a statically known layout, including
+nominal structures. The standalone `put`, `take`, `swap`, and `peek` operations
+work on Word payloads. The allocator shares one bump pointer in a fixed Wasm
+page and emits a separate free list for each size used by the module. A free
+block stores its next pointer in its first word. Live blocks hold only fields.
+Out-of-space allocation traps.
 
 ## Example Functions
 
 ```racket
 #lang chu
+
+(struct point ([x : i32] [y : i32]) #:type-name Point)
+(struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
+(struct node ([val : i32] [next : (Dest Node)]) #:type-name Node)
+
+(: point-demo (⊸ (⊗ i32 i32)))
+(define (point-demo)
+  (let* ([p (point-put (ann (alloc) (Dest Point)) 3 4)]
+         [(⊗ p old) (point-swap-x p 5)]
+         [(⊗ p x) (point-x p)]
+         [p (point-set-x p 6)]
+         [(⊗ d final-x y) (point-take p)])
+    (free d)
+    (⊗ x final-x)))
 
 (: box (∀ (t) (⊸ t (Box t))))
 (define (box v) (put (alloc) v))
@@ -165,7 +199,7 @@ before bumping, and traps on exhaustion. A freed slot holds the free-list link.
 
 ## Explicit Non-Goals for v0
 
-- Structure construction, field projection, and field initialization
+- Splitting a destination into independently owned field destinations
 - Full classical linear logic (`⅋` / general linear continuations $A^\perp$)
 - Separate non-linear function type `→`, first-class closures, and LNL / GC hosting
 - Region-indexed destinations (`Dest r T`) for TRMC list construction

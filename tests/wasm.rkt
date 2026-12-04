@@ -108,6 +108,14 @@
        (check-exports (compile-and-run (compile-datums copy-kind-program))
                       '("copy-probe() => i32:7, i32:7, i32:33")))
 
+     (test-case "Structures support DPS, linear swaps, recursive fields, and mixed-size reuse"
+       (check-exports (compile-and-run (compile-datums structure-program))
+                       '("bucket-probe() => i32:41, i32:72, i32:101, i32:102"
+                        "point-probe() => i32:10, i32:14, i32:19, i32:39, i32:10"
+                        "pair-probe() => i32:7, i32:31, i32:42"
+                        "node-probe() => i32:77"
+                        "recycle-point() =>")))
+
      (test-case "Compound operands run left to right at capacity, and freed slots are reused"
        (check-exports (compile-and-run (compile-datums order-program))
                       '("order-demo() => i32:11, i32:22"

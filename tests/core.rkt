@@ -7,6 +7,42 @@
          "support.rkt")
 
 (module+ test
+  (test-case "Let, let*, and begin lower to the same WAT as explicit core bindings"
+    (define (compile-body body)
+      (compile-datums `((: example (⊸ i32)) (define (example) ,body))))
+    (define examples
+      '(((begin 1) 1)
+        ((let* () 1) 1)
+        ((begin (⊗) (⊗) 1) (let ([(⊗) (⊗)]) (let ([(⊗) (⊗)]) 1)))
+        ((let* () (⊗) 1) (let ([(⊗) (⊗)]) 1))
+        ((let* ([x 1]) x) (let ([x 1]) x))
+        ((let* ([x 1]) (⊗) x) (let ([x 1]) (let ([(⊗) (⊗)]) x)))
+        ((let* ([x 1] [y (+ x 2)] [x (+ x y)]) (⊗) (+ x y))
+         (let ([x 1])
+           (let ([y (+ x 2)])
+             (let ([x (+ x y)])
+               (let ([(⊗) (⊗)]) (+ x y))))))))
+    (for ([example (in-list examples)])
+      (match-define (list surface core) example)
+      (check-equal? (compile-body surface) (compile-body core))))
+
+  (test-case "Invalid sequencing forms are rejected by the parser"
+    (for ([example (in-list
+                    (list (list '(let ([x 1] [y 2]) (+ x y)) #rx"let requires exactly one")
+                          (list '(let () 1) #rx"let requires exactly one")
+                          (list '(let ([x 1]) (⊗) x) #rx"let requires exactly one")
+                          (list '(let ([x 1])) #rx"let requires exactly one")
+                          (list '(begin) #rx"begin requires at least one")
+                          (list '(let* ([x 1])) #rx"let[*] requires.*at least one body")))])
+      (match-define (list body message) example)
+      (check-exn (λ (exn) (and (exn:fail:syntax? exn) (regexp-match? message (exn-message exn))))
+                 (λ () (parse-module (list #'(: bad (⊸ i32)) #`(define (bad) #,body)))))))
+
+  (test-case "Let* and begin are reserved function names"
+    (for ([name (in-list '(let* begin))])
+      (check-exn #rx"reserved function name"
+                 (λ () (parse-module (list #`(: #,name (⊸ i32)) #`(define (#,name) 1)))))))
+
   (test-case "Surface signatures normalize to binary arrows over tensor bundles"
     (define forms
       '((: start (⊸ i32))
@@ -102,8 +138,8 @@
          (: relay (⊸ (Box (Struct i32 (Box i32))) (Dest (Struct i32 (Box i32)))
                      (⊗ (Box (Struct i32 (Box i32))) (Dest (Struct i32 (Box i32))))))
          (define (relay b d)
-           (let ([(⊗ slot handle) (take (put (alloc) (identity d)))]
-                 [(⊗) (free slot)])
+           (let* ([(⊗ slot handle) (take (put (alloc) (identity d)))])
+             (free slot)
              (⊗ (identity b) handle))))))
     (check-regexp-match #rx"[(]result i32 i32[)]" wat)
     (check-false (regexp-match? #rx"export" wat)))
@@ -180,15 +216,15 @@
      (λ ()
        (compile-datums
         '((: create (⊸ (Box i32)))
-          (define (create) (let ([d (alloc)] [x 42]) (put d x)))
+          (define (create) (let* ([d (alloc)] [x 42]) (put d x)))
           (: release (⊸ (Dest i32) (⊗)))
           (define (release d) (free d))
           (: main (⊸ i32))
           (define (main)
-            (let ([d (alloc)]
-                  [(⊗) (release d)]
-                  [(⊗ d n) (take (create))]
-                  [(⊗) (free d)])
+            (let* ([d (alloc)]
+                   [(⊗) (release d)]
+                   [(⊗ d n) (take (create))])
+              (free d)
               (+ n n))))))))
 
   (test-case "Branch ownership is compared after the condition"
@@ -200,8 +236,8 @@
           (: main (⊸ (Dest i32) (Dest i32) (⊗ i32 i32)))
           (define (main scratch d)
             (if (condition scratch)
-                (let ([(⊗) (free d)]) (⊗ 1 2))
-                (let ([(⊗) (free d)]) (⊗ 3 4)))))))))
+                (begin (free d) (⊗ 1 2))
+                (begin (free d) (⊗ 3 4)))))))))
 
   (test-case "The two arms may consume the same bindings in different orders"
     (check-not-exn
@@ -219,6 +255,17 @@
                    (and (exn:fail:syntax? exn)
                         (regexp-match? message (exn-message exn))))
                  (λ () (compile-datums forms)))))
+
+  (for ([body (in-list '((begin (alloc) 1) (begin 42 1) (begin (⊗ 1 2) 3)))])
+    (reject (format "Begin rejects the non-unit intermediate in ~s" body)
+            #rx"let pattern: expected 0 value[(]s[)]"
+            `((: bad (⊸ i32)) (define (bad) ,body))))
+  (reject "Let* rejects a linear value in a non-final body position"
+          #rx"let pattern: expected 0 value[(]s[)]"
+          '((: box (∀ (t) (⊸ t (Box t))))
+            (define (box v) (put (alloc) v))
+            (: bad (⊸ i32))
+            (define (bad) (let* ([b (box 1)]) b 42))))
 
   (define aggregate '(Struct i32 (Box i32)))
   (reject "An aggregate cannot enter a parameter slot" #rx"expected a Word type"
@@ -370,5 +417,5 @@
   (reject "Conflicting alloc constraints are rejected" #rx"put argument 2: expected [(]Box"
           '((: bad (⊸ (Box (Box i32))))
             (define (bad)
-              (let ([d (alloc)] [d (ann d (Dest (Box i32)))])
+              (let* ([d (alloc)] [d (ann d (Dest (Box i32)))])
                 (put d 3))))))

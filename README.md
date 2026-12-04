@@ -77,7 +77,17 @@ When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
 | `free` | `(⊸ (Dest T) 1)` | Return empty slot address to allocator |
 | `peek` | `(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t)))` | Copy the payload and return it alongside the original box handle |
 
-Scalar arithmetic primitives (e.g., `+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`. `let` evaluates bindings sequentially (like `let*-values`) and destructures tensor values explicitly via `(⊗ ...)`, e.g., `(let ([(⊗ d v) (take b)]) ...)` and `(let ([(⊗) (free d)]) ...)`.
+Scalar arithmetic primitives (e.g., `+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`.
+
+- `(let ([pattern rhs]) body)` binds one expression and evaluates one body.
+  A tensor pattern such as `(⊗ d v)` binds multiple results of that expression.
+- `(let* ([pattern rhs] ...) body ...+)` evaluates zero or more bindings in
+  order, with each binding in scope for the rest. Its body is an implicit
+  `begin`.
+- `(begin e ...+)` evaluates one or more expressions in order and returns the
+  final expression's results. Every earlier expression must return zero values
+  (`1`). A sequence expands to single bindings with the empty tensor pattern
+  `[(⊗) e]`, which checks that no result is discarded.
 
 Function arguments and tensor components evaluate left to right. Expressions
 can return multiple values with `(⊗ e ...)` and zero values with `(⊗)`. In a
@@ -115,9 +125,8 @@ before bumping, and traps on exhaustion. A freed slot holds the free-list link.
 
 (: unbox (∀ ([t : Type]) (⊸ (Box t) t)))
 (define (unbox b)
-  (let ([(⊗ d v) (take b)]
-        [(⊗) (free d)])
-    v))
+  (let ([(⊗ d v) (take b)])
+    (begin (free d) v)))
 
 (: set-box (∀ ([t : Copy]) (⊸ (Box t) t (Box t))))
 (define (set-box b v)
@@ -137,9 +146,9 @@ before bumping, and traps on exhaustion. A freed slot holds the free-list link.
 
 (: replace-inner (⊸ (Box (Box i32)) (Box i32) (Box (Box i32))))
 (define (replace-inner outer new-inner)
-  (let ([(⊗ outer2 old-inner) (swap outer new-inner)]
-        [(⊗ d _v) (take old-inner)]
-        [(⊗) (free d)])
+  (let* ([(⊗ outer2 old-inner) (swap outer new-inner)]
+         [(⊗ d _v) (take old-inner)])
+    (free d)
     outer2))
 
 (: nested-demo (⊸ i32))

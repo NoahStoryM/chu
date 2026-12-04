@@ -28,31 +28,30 @@
 ;; the LHS makes a slot available.
 (define order-program
   `((: release-target (⊸ (Dest (Box i32)) (Dest i32) (Dest (Box i32))))
-    (define (release-target target spare) (let ([(⊗) (free spare)]) target))
+    (define (release-target target spare) (begin (free spare) target))
 
     (: release-box (⊸ (Box (Box i32)) (Dest i32) (Box (Box i32))))
-    (define (release-box outer spare) (let ([(⊗) (free spare)]) outer))
+    (define (release-box outer spare) (begin (free spare) outer))
 
     (: at-capacity (⊸ (Dest (Box i32)) (Dest i32) (Dest i32) (⊗ i32 i32)))
     (define (at-capacity target spare-put spare-swap)
-      (let ([outer (put (release-target target spare-put) (put (alloc) 11))]
-            [(⊗ outer old) (swap (release-box outer spare-swap) (put (alloc) 22))]
-            [(⊗ d a) (take old)]
-            [(⊗) (free d)]
-            [(⊗ d new) (take outer)]
-            [(⊗) (free d)]
-            [(⊗ d b) (take new)]
-            [(⊗) (free d)])
+      (let* ([outer (put (release-target target spare-put) (put (alloc) 11))]
+             [(⊗ outer old) (swap (release-box outer spare-swap) (put (alloc) 22))]
+             [(⊗ d a) (take old)]
+             [(⊗) (free d)]
+             [(⊗ d new) (take outer)]
+             [(⊗) (free d)]
+             [(⊗ d b) (take new)])
+        (free d)
         (⊗ a b)))
 
     (: fill (⊸ i32 (Dest (Box i32)) (Dest i32) (Dest i32) (⊗ i32 i32)))
     (define (fill n target spare-put spare-swap)
       (if n
-          (let (,@(for/list ([slot (in-list scratch-slots)])
-                    `(,slot (ann (alloc) (Dest i32))))
-                [(⊗ a b) (fill (- n 1) target spare-put spare-swap)]
-                ,@(for/list ([slot (in-list scratch-slots)])
-                    `((⊗) (free ,slot))))
+          (let* (,@(for/list ([slot (in-list scratch-slots)])
+                     `(,slot (ann (alloc) (Dest i32))))
+                 [(⊗ a b) (fill (- n 1) target spare-put spare-swap)])
+            ,@(for/list ([slot (in-list scratch-slots)]) `(free ,slot))
             (⊗ a b))
           (at-capacity target spare-put spare-swap)))
 

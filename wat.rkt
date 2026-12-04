@@ -6,43 +6,54 @@
          racket/pretty
          "ast.rkt"
          "check.rkt"
+         "structs.rkt"
          "types.rkt")
 
 (provide emit-wat)
 
-;; Memory index 0 has one fixed 64 KiB page. Offset 0 is the free-list sentinel.
-;; A recycled slot stores the next offset in the same word used for its payload.
-(define allocator
-  '((memory 1 1)
-    (global $bump (mut i32) (i32.const 4))
-    (global $free-head (mut i32) (i32.const 0))
-    (func $alloc (result i32)
+(define memory-size 65536)
+
+(define (sized-name name size)
+  (string->symbol (format "$~a-~a" name size)))
+
+;; Memory index 0 has one fixed page. Offset 0 is an end-of-list sentinel.
+;; Only free blocks use their first word as metadata.
+(define (allocator-bucket size)
+  (define head (sized-name 'free-head size))
+  (define bump-code
+    (if (> size (- memory-size 4))
+        '((unreachable))
+        `((global.get $bump)
+          (local.tee $ptr)
+          (i32.const ,(- memory-size size))
+          (i32.gt_u)
+          (if (then (unreachable)))
+          (local.get $ptr)
+          (i32.const ,size)
+          (i32.add)
+          (global.set $bump)
+          (local.get $ptr))))
+  `((global ,head (mut i32) (i32.const 0))
+    (func ,(sized-name 'alloc size) (result i32)
       (local $ptr i32)
-      (global.get $free-head)
+      (global.get ,head)
       (local.tee $ptr)
       (if (result i32)
           (then
            (local.get $ptr)
            (i32.load)
-           (global.set $free-head)
+           (global.set ,head)
            (local.get $ptr))
-          (else
-           (global.get $bump)
-           (local.tee $ptr)
-           (i32.const 65536)
-           (i32.ge_u)
-           (if (then (unreachable)))
-           (local.get $ptr)
-           (i32.const 4)
-           (i32.add)
-           (global.set $bump)
-           (local.get $ptr))))
-    (func $free (param $ptr i32)
+          (else ,@bump-code)))
+    (func ,(sized-name 'free size) (param $ptr i32)
       (local.get $ptr)
-      (global.get $free-head)
+      (global.get ,head)
       (i32.store)
       (local.get $ptr)
-      (global.set $free-head))))
+      (global.set ,head))))
+
+(define (memory-instruction opcode offset)
+  (if offset (list opcode (string->symbol (format "offset=~a" offset))) (list opcode)))
 
 (define scalar-ops '((+ . i32.add) (- . i32.sub) (< . i32.lt_s)))
 
@@ -69,13 +80,17 @@
     (write-char #\" out)))
 
 (define (emit-wat checked)
-  (match-define (checked-module definitions results) checked)
+  (match-define (checked-module definitions operations results) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
+  (define sizes (make-hasheqv))
+  (define (allocator-call name size)
+    (hash-set! sizes size #t)
+    `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names results)))
+      (lower-function def names operations results allocator-call)))
   (define exports
     (for/list ([def (in-list definitions)]
                #:do [(define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
@@ -85,10 +100,12 @@
       (define name (definition-name def))
       `(export ,(wat-name name) (func ,(hash-ref names name)))))
   (define out (open-output-string))
-  (pretty-write `(module ,@allocator ,@functions ,@exports) out)
+  (define buckets (append-map allocator-bucket (sort (hash-keys sizes) <)))
+  (pretty-write `(module (memory 1 1) (global $bump (mut i32) (i32.const 4))
+                   ,@buckets ,@functions ,@exports) out)
   (get-output-string out))
 
-(define (lower-function def names results)
+(define (lower-function def names operations results allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names (map car type-bindings))
@@ -132,37 +149,62 @@
              (else ,@no-code)))]
       [`(call ,callee ,args)
        (define operands (append-map (λ (arg) (lower arg env)) args))
-       (append operands (lower-call callee))]))
+       (append operands (lower-call callee expr args))]))
 
-  (define (lower-call callee)
-    (case callee
-      [(alloc) '((call $alloc))]
-      [(free) '((call $free))]
-      [(take peek)
-       (define ptr (new-local!))
-       `((local.tee ,ptr)
-         (local.get ,ptr)
-         (i32.load))]
-      [(put swap)
-       ;; Both operands already ran, in order. In particular, swap loads the old
-       ;; payload only after its second operand has finished evaluating.
-       (define value (new-local!))
-       (define ptr (new-local!))
-       (define move-operands `((local.set ,value) (local.set ,ptr)))
-       (define store `((local.get ,ptr) (local.get ,value) (i32.store)))
+  (define (load-fields offsets)
+    (define ptr (new-local!))
+    `((local.tee ,ptr)
+      ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
+                    offsets)))
+
+  (define (store-fields offsets allocation)
+    (define values (map (λ (_) (new-local!)) offsets))
+    (define ptr (new-local!))
+    `(,@(local-sets values)
+      ,@allocation
+      (local.set ,ptr)
+      ,@(append*
+         (for/list ([offset (in-list offsets)] [value (in-list values)])
+           `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
+      (local.get ,ptr)))
+
+  (define (update-field offset swap?)
+    ;; Evaluate both operands before reading the old field or overwriting it.
+    (define value (new-local!))
+    (define ptr (new-local!))
+    (define old (and swap? (new-local!)))
+    `((local.set ,value) (local.set ,ptr)
+      ,@(if old `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,old)) '())
+      (local.get ,ptr)
+      (local.get ,value)
+      ,(memory-instruction 'i32.store offset)
+      (local.get ,ptr)
+      ,@(if old `((local.get ,old)) '())))
+
+  (define (destination-size expr)
+    (match-define `((Dest ,payload)) (hash-ref results expr))
+    (layout-size (type-layout payload)))
+
+  (define (lower-call callee expr args)
+    (match (hash-ref operations callee #f)
+      [(structure-operation _ action storage offset)
+       (define offsets (layout-offsets storage))
+       (case action
+         [(construct) (store-fields offsets (list (allocator-call 'alloc (layout-size storage))))]
+         [(put) (store-fields offsets '())]
+         [(take) (load-fields offsets)]
+         [(read) (load-fields (list offset))]
+         [(swap) (update-field offset #t)]
+         [(set) (update-field offset #f)])]
+      [#f
        (case callee
-         [(put) `(,@move-operands ,@store (local.get ,ptr))]
-         [(swap)
-          (define old (new-local!))
-          `(,@move-operands
-            (local.get ,ptr)
-            (i32.load)
-            (local.set ,old)
-            ,@store
-            (local.get ,ptr)
-            (local.get ,old))])]
-      [(+ - <) `((,(cdr (assq callee scalar-ops))))]
-      [else `((call ,(hash-ref names callee)))]))
+         [(alloc) (list (allocator-call 'alloc (destination-size expr)))]
+         [(free) (list (allocator-call 'free (destination-size (car args))))]
+         [(take peek) (load-fields '(#f))]
+         [(put) (update-field #f #f)]
+         [(swap) (update-field #f #t)]
+         [(+ - <) `((,(cdr (assq callee scalar-ops))))]
+         [else `((call ,(hash-ref names callee)))])]))
 
   (define env (for/hasheq ([param (in-list params)] [local (in-list param-names)])
                 (values param local)))

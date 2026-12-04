@@ -5,14 +5,15 @@
          racket/set
          racket/string
          "ast.rkt"
+         "structs.rkt"
          "types.rkt")
 
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions results) #:transparent)
+(struct checked-module (definitions operations results) #:transparent)
 
-(define fixed-slot-primitives '(alloc free put take swap))
+(define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
   (hasheq 'alloc (normalize-scheme #'(∀ (t) (⊸ (Dest t))))
@@ -25,9 +26,13 @@
           '-     (normalize-scheme #'(⊸ i32 i32 i32))
           '<     (normalize-scheme #'(⊸ i32 i32 i32))))
 
-(define (check-module definitions)
+(define (check-module parsed)
+  (match-define (program definitions operations) parsed)
+  (define builtin-schemes
+    (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
+      (hash-set schemes name (structure-operation-scheme op))))
   (define schemes
-    (for/fold ([schemes primitive-types]) ([def (in-list definitions)])
+    (for/fold ([schemes builtin-schemes]) ([def (in-list definitions)])
       (define name (definition-name def))
       (when (hash-has-key? primitive-types name)
         (raise-syntax-error 'chu "cannot redefine a primitive" (definition-source def)))
@@ -36,7 +41,7 @@
   (for ([def (in-list definitions)])
     (define inputs (check-types def schemes results))
     (check-linearity def inputs results))
-  (checked-module definitions results))
+  (checked-module definitions operations results))
 
 (define (check-types def schemes results)
   (match-define (definition name params scheme body _) def)
@@ -57,13 +62,6 @@
       [`(,constructor ,elements ...) `(,constructor ,@(map resolve elements))]
       [resolved resolved]))
 
-  (define (show-type type)
-    (match type
-      [(? unknown?) '?]
-      [(rigid name _) name]
-      [`(,constructor ,elements ...) `(,constructor ,@(map show-type elements))]
-      [_ type]))
-
   (define (occurs? variable type)
     (match (walk type)
       [`(,_ ,elements ...) (ormap (λ (element) (occurs? variable element)) elements)]
@@ -74,7 +72,7 @@
       (when (occurs? variable type)
         (raise-syntax-error 'chu
                             (format "~a: infinite type (occurs check failed in ~s)"
-                                    context (show-type (resolve type)))
+                                    context (type-datum (resolve type)))
                             source))
       (hash-set! links variable type))
     (let unify ([left (walk expected)] [right (walk actual)])
@@ -90,7 +88,7 @@
          (raise-syntax-error
           'chu
           (format "~a: expected ~s, got ~s"
-                  context (show-type (resolve expected)) (show-type (resolve actual)))
+                  context (type-datum (resolve expected)) (type-datum (resolve actual)))
           source)])))
 
   (define (unify-results! expected actual source context)
@@ -118,14 +116,17 @@
     (define type (resolve payload))
     (unless (and (word-type? type) (fixed-slot-layout? type))
       (raise-syntax-error 'chu
-                          (format "~a: requires a Word payload with a known 4-byte fixed-slot layout, got ~s"
-                                  callee (show-type type))
+                          (format "~a: requires a Word payload with a known 4-byte fixed-slot layout, got ~s; use a generated structure operation for aggregates"
+                                  callee (type-datum type))
                           source)))
 
   (define (check-copy! callee type source)
     (unless (copyable-type? type)
       (raise-syntax-error 'chu
-                          (format "~a: type parameter requires a Copy type, got ~s" callee (show-type type))
+                          (format "~a: type parameter requires a Copy type, got ~s~a" callee (type-datum type)
+                                  (if (and (eq? callee 'peek) (not (word-type? type)) (type-layout type))
+                                      "; use a generated structure field operation"
+                                      ""))
                           source)))
 
   (define (infer expr env)
@@ -194,14 +195,19 @@
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
     (match-define (list callee source variable kind) instance)
+    (define type (resolve variable))
     (cond
       [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
-      [(eq? kind 'Copy) (check-copy! callee (resolve variable) source)]
+      ;; Allocation and release quantify over objects with a static layout.
+      [(memq callee '(alloc free))
+       (unless (type-layout type)
+         (raise-syntax-error 'chu (format "~a: expected an object with a static layout, got ~s"
+                                          callee (type-datum type)) source))]
+      [(eq? kind 'Copy) (check-copy! callee type source)]
       [else
-       (define type (resolve variable))
        (unless (word-type? type)
          (raise-syntax-error 'chu
-                             (format "~a: type parameter requires a Word, got ~s" callee (show-type type))
+                             (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
                              source))]))
   (define (unresolved? type)
     (match type
@@ -215,7 +221,7 @@
       (define message
         (match (expression-form expr)
           [`(call alloc ())
-           "alloc: cannot infer the element type for a 4-byte fixed slot; use (ann (alloc) (Dest T))"]
+           "alloc: cannot infer the element type and its static layout; use (ann (alloc) (Dest T))"]
           [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
           [_ "cannot infer the expression type"]))
       (raise-syntax-error 'chu message (expression-source expr)))

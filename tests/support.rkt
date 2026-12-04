@@ -1,11 +1,12 @@
 #lang racket/base
 
-(require racket/port
+(require racket/list
+         racket/port
          racket/runtime-path
          "../main.rkt")
 
 (provide compile-datums demo-wat polymorphic-program climb-program
-         copy-operations copy-kind-program)
+         copy-operations copy-kind-program structure-program)
 
 (define (compile-datums forms)
   (compile-chu (map (λ (form) (datum->syntax #f form)) forms)))
@@ -95,3 +96,73 @@
               [(⊗ b after) (read-box b)])
          (drop (unbox b))
          (⊗ x before after))))))
+
+(define structure-program
+  `((struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
+    (struct node ([val : i32] [next : (Dest Node)]) #:type-name Node)
+
+    (: box (∀ (t) (⊸ t (Box t))))
+    (define (box v) (put (alloc) v))
+    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
+
+    ;; Run first so the small block and guard start next to each other. Reusing
+    ;; the small block for a Point would overwrite the guard's word.
+    (: bucket-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (define (bucket-probe)
+      (let* ([small (box 5)]
+             [guard (box 41)]
+             [(⊗ d x y) (point-take (point 11 12))]
+             [(⊗) (free d)]
+             [old (unbox small)]
+             [p (point 101 102)]
+             [small (box 72)]
+             [(⊗ d x y) (point-take p)])
+        (free d)
+        (churn-points 700)
+        (⊗ (unbox guard) (unbox small) x y)))
+
+    (: point-probe (⊸ (⊗ i32 i32 i32 i32 i32)))
+    (define (point-probe)
+      (let* ([d (ann (alloc) (Dest Point))]
+             [p (point-put d 10 20)]
+             [(⊗ p before) (point-x p)]
+             [(⊗ p old) (point-swap-x p 14)]
+             [(⊗ p swapped) (point-x p)]
+             [p (point-set-x p 19)]
+             [(⊗ d x y) (point-take p)]
+             [p (point-put d (+ x y) old)]
+             [(⊗ d sum previous) (point-take p)])
+        (free d)
+        (⊗ before swapped x sum previous)))
+
+    (: pair-probe (⊸ (⊗ i32 i32 i32)))
+    (define (pair-probe)
+      (let* ([p (pair 7 (box 31))]
+             [(⊗ p fst) (pair-fst p)]
+             [(⊗ p old) (pair-swap-snd p (box 42))]
+             [(⊗ d tag new) (pair-take p)])
+        (free d)
+        (⊗ fst (unbox old) (unbox new))))
+
+    (: node-probe (⊸ i32))
+    (define (node-probe)
+      (let* ([node (node 77 (alloc))]
+             [(⊗ d v tail) (node-take node)])
+        (free tail)
+        (free d)
+        v))
+
+    (: recycle-point (⊸ 1))
+    (define (recycle-point)
+      (let ([(⊗ d x y) (point-take (point 1 2))])
+        (free d)))
+
+    ;; The probe recycles 8,400 points, too many to fit on one page with bump
+    ;; allocation alone.
+    (: churn-points (⊸ i32 1))
+    (define (churn-points n)
+      (if n
+          (begin ,@(make-list 12 '(recycle-point)) (churn-points (- n 1)))
+          (⊗)))))

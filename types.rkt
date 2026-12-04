@@ -2,15 +2,26 @@
 
 (require racket/list racket/match)
 
-(provide normalize-type normalize-signature normalize-scheme
+(provide normalize-type normalize-signature normalize-scheme normalize-binders
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
-         word-type? copyable-type? type-layout fixed-slot-layout?)
+         (struct-out nominal) reserved-forms reserved-name?
+         word-type? copyable-type? kind-allows? type-layout fixed-slot-layout? type-datum)
 
 ;; Both forms of type variable range over Word types.
 (struct unknown ())
 (struct rigid (name kind))
 (struct layout (size align offsets) #:transparent)
+
+;; A nominal application is a list headed by its module-local descriptor.
+;; Keeping fields out of the descriptor makes recursive types finite terms.
+(struct nominal (name bindings layout))
+
+(define reserved-forms '(let let* begin if ann ⊗ : define struct))
+
+(define (reserved-name? name)
+  (or (memq name reserved-forms)
+      (memq name '(i32 Box Dest Struct ⊸ ∀ Type Word Copy alloc free put take swap peek + - <))))
 
 (define (kind? kind)
   (memq kind '(Type Word Copy)))
@@ -27,18 +38,21 @@
     [(or 'i32 (rigid _ 'Copy)) #t]
     [_ #f]))
 
-(define (type-layout type [names '()])
-  (define (align-up offset alignment)
-    (+ offset (modulo (- offset) alignment)))
+(define (kind-allows? kind type)
+  (if (eq? kind 'Copy) (copyable-type? type) (word-type? type)))
+
+(define (type-datum type)
   (match type
-    [`(Struct ,left ,right)
-     (define a (type-layout left names))
-     (define b (type-layout right names))
-     (and a b
-          (let* ([alignment (max (layout-align a) (layout-align b))]
-                 [second (align-up (layout-size a) (layout-align b))]
-                 [size (align-up (+ second (layout-size b)) alignment)])
-            (layout size alignment (list 0 second))))]
+    [(rigid name _) name]
+    [(? unknown?) '?]
+    [`(,(? nominal? head)) (nominal-name head)]
+    [`(,(? nominal? head) ,args ...) `(,(nominal-name head) ,@(map type-datum args))]
+    [`(,head ,args ...) `(,head ,@(map type-datum args))]
+    [_ type]))
+
+(define (type-layout type [names '()])
+  (match type
+    [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
     [_ (and (word-type? type names) (layout 4 4 '()))]))
 
 (define (fixed-slot-layout? type)
@@ -49,29 +63,51 @@
 (define (make-signature inputs outputs)
   `(⊸ (⊗ ,@inputs) (⊗ ,@outputs)))
 
-(define (normalize-value-type datum names source)
+(define (normalize-value-type datum bindings nominals source)
+  (define (normalize datum) (normalize-value-type datum bindings nominals source))
+  (define (nominal-instance head args)
+    (define parameters (nominal-bindings head))
+    (unless (= (length parameters) (length args))
+      (raise-syntax-error 'chu
+                          (format "~a expects ~a type argument(s), got ~a"
+                                  (nominal-name head) (length parameters) (length args)) source))
+    (for ([arg (in-list args)] [parameter (in-list parameters)])
+      (match-define `(,_ : ,kind) parameter)
+      (define abstract (and (symbol? arg) (assq arg bindings)))
+      (define kind-type (if abstract (rigid arg (caddr abstract)) arg))
+      (unless (kind-allows? kind kind-type)
+        (raise-syntax-error 'chu
+                            (format "~a requires a ~a type argument, got ~s"
+                                    (nominal-name head) (if (eq? kind 'Type) 'Word kind) (type-datum arg))
+                            source)))
+    (cons head args))
   (match datum
     ['i32 'i32]
-    [(? symbol? name) #:when (memq name names) name]
+    [(? symbol? name) #:when (assq name bindings) name]
     [`(,constructor ,element) #:when (memq constructor '(Box Dest))
-     `(,constructor ,(normalize-value-type element names source))]
-    [`(Struct ,left ,right)
-     `(Struct ,(normalize-value-type left '() source) ,(normalize-value-type right '() source))]
-    [_ (raise-syntax-error 'chu "expected i32, (Box T), (Dest T), (Struct T T), or a bound type variable"
+     `(,constructor ,(normalize element))]
+    [(? symbol? name) #:when (hash-has-key? nominals name)
+     (nominal-instance (hash-ref nominals name) '())]
+    [`(,name ,args ...) #:when (hash-has-key? nominals name)
+     (define head (hash-ref nominals name))
+     (when (null? (nominal-bindings head))
+       (raise-syntax-error 'chu (format "write the monomorphic type ~a without parentheses" name) source))
+     (nominal-instance head (map normalize args))]
+    [_ (raise-syntax-error 'chu "expected i32, (Box T), (Dest T), a declared structure type, or a bound type variable"
                            source)]))
 
-(define (normalize-word-type datum names source)
-  (define type (normalize-value-type datum names source))
-  (unless (word-type? type names)
-    (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" type)
+(define (normalize-word-type datum bindings nominals source)
+  (define type (normalize-value-type datum bindings nominals source))
+  (unless (word-type? type (map car bindings))
+    (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
                         source))
   type)
 
-(define (normalize-type source [names '()])
-  (normalize-word-type (syntax->datum source) names source))
+(define (normalize-type source [bindings '()] [nominals (hasheq)])
+  (normalize-word-type (syntax->datum source) bindings nominals source))
 
-(define (normalize-signature source [names '()])
-  (define (normalize-value datum) (normalize-word-type datum names source))
+(define (normalize-signature source [bindings '()] [nominals (hasheq)])
+  (define (normalize-value datum) (normalize-word-type datum bindings nominals source))
   (match (syntax->datum source)
     [`(⊸ ,args ... ,result)
      (define inputs
@@ -87,25 +123,29 @@
      (make-signature (map normalize-value inputs) (map normalize-value outputs))]
     [_ (raise-syntax-error 'chu "expected (⊸ Arg ... Ret)" source)]))
 
-(define (normalize-scheme source)
+(define (normalize-binders parameters)
+  (define binders (syntax->list parameters))
+  (unless binders (raise-syntax-error 'chu "expected a list of type parameters" parameters))
+  (define bindings
+    (for/list ([binder (in-list binders)])
+      (match (syntax->datum binder)
+        [(? symbol? name) `(,name : Type)]
+        [(and binding `(,(? symbol?) : ,(? kind?))) binding]
+        [_ (raise-syntax-error 'chu "expected a type variable or a Type, Word, or Copy binding" binder)])))
+  (define names (map car bindings))
+  (define duplicate (check-duplicates names))
+  (when duplicate
+    (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
+  (for ([name (in-list names)] #:when (reserved-name? name))
+    (raise-syntax-error 'chu (format "reserved type name: ~a" name) parameters))
+  bindings)
+
+(define (normalize-scheme source [nominals (hasheq)])
   (match (syntax->list source)
     [`(,head ,parameters ,arrow) #:when (eq? (syntax-e head) '∀)
-     (define binders (syntax->list parameters))
-     (unless binders (raise-syntax-error 'chu "expected a list of type parameters" parameters))
-     (define bindings
-       (for/list ([binder (in-list binders)])
-         (match (syntax->datum binder)
-           [(? symbol? name) `(,name : Type)]
-           [(and binding `(,(? symbol?) : ,(? kind?))) binding]
-           [_ (raise-syntax-error 'chu "expected a type variable or a Type, Word, or Copy binding" binder)])))
-     (define names (map car bindings))
-     (define duplicate (check-duplicates names))
-     (when duplicate
-       (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
-     (for ([name (in-list names)] #:when (memq name '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word Copy)))
-       (raise-syntax-error 'chu (format "reserved type name: ~a" name) parameters))
-     `(∀ ,bindings ,(normalize-signature arrow names))]
-    [_ `(∀ () ,(normalize-signature source))]))
+     (define bindings (normalize-binders parameters))
+     `(∀ ,bindings ,(normalize-signature arrow bindings nominals))]
+    [_ `(∀ () ,(normalize-signature source '() nominals))]))
 
 (define (signature-parts type)
   (match type

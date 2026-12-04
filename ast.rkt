@@ -2,9 +2,11 @@
 
 (require racket/list
          racket/match
-         "types.rkt")
+         "types.rkt"
+         "structs.rkt")
 
 (provide parse-module
+         (struct-out program)
          (struct-out definition)
          (struct-out binding)
          (struct-out expression))
@@ -13,7 +15,7 @@
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
-(define reserved-heads '(let let* begin if ann ⊗ : define))
+(struct program (definitions operations) #:transparent)
 
 (define (parse-binders names source)
   (unless (andmap identifier? names)
@@ -37,33 +39,33 @@
         (parse-binders names source)]
        [_ (raise-syntax-error 'chu "expected an identifier or (⊗ id ...)" source)])]))
 
-(define (parse-binding clause scope type-names parse-body)
+(define (parse-binding clause scope type-bindings nominals parse-body)
   (match (syntax->list clause)
     [`(,pattern ,rhs)
      (define bindings (parse-pattern pattern))
-     (expression `(let ,bindings ,(parse-expression rhs scope type-names)
+     (expression `(let ,bindings ,(parse-expression rhs scope type-bindings nominals)
                        ,(parse-body (extend-scope scope bindings)))
                  clause)]
     [_ (raise-syntax-error 'chu "expected [pattern expression]" clause)]))
 
-(define (parse-begin bodies scope type-names)
+(define (parse-begin bodies scope type-bindings nominals)
   (match bodies
-    [(list last) (parse-expression last scope type-names)]
+    [(list last) (parse-expression last scope type-bindings nominals)]
     [(cons first rest)
-     (expression `(let () ,(parse-expression first scope type-names)
-                       ,(parse-begin rest scope type-names))
+     (expression `(let () ,(parse-expression first scope type-bindings nominals)
+                       ,(parse-begin rest scope type-bindings nominals))
                  first)]))
 
-(define (parse-let* clauses bodies scope type-names)
+(define (parse-let* clauses bodies scope type-bindings nominals)
   (match clauses
-    ['() (parse-begin bodies scope type-names)]
+    ['() (parse-begin bodies scope type-bindings nominals)]
     [(cons clause rest)
-     (parse-binding clause scope type-names
-                    (λ (body-scope) (parse-let* rest bodies body-scope type-names)))]))
+     (parse-binding clause scope type-bindings nominals
+                    (λ (body-scope) (parse-let* rest bodies body-scope type-bindings nominals)))]))
 
-(define (parse-expression source scope type-names)
+(define (parse-expression source scope type-bindings nominals)
   (define datum (syntax-e source))
-  (define (subexpression sub) (parse-expression sub scope type-names))
+  (define (subexpression sub) (parse-expression sub scope type-bindings nominals))
   (match (or (syntax->list source) datum)
     [(? exact-integer? n)
      (unless (<= (- (expt 2 31)) n (sub1 (expt 2 32)))
@@ -77,46 +79,47 @@
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let)
      (match parts
        [(list (app syntax->list (list clause)) body)
-        (parse-binding clause scope type-names
-                       (λ (body-scope) (parse-expression body body-scope type-names)))]
+        (parse-binding clause scope type-bindings nominals
+                       (λ (body-scope) (parse-expression body body-scope type-bindings nominals)))]
        [_ (raise-syntax-error 'chu
                               "let requires exactly one binding and one body expression; use let* or begin for sequences"
                               source)])]
     [`(,head ,bodies ...) #:when (eq? (syntax-e head) 'begin)
      (when (null? bodies)
        (raise-syntax-error 'chu "begin requires at least one expression" source))
-     (parse-begin bodies scope type-names)]
+     (parse-begin bodies scope type-bindings nominals)]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let*)
      (match parts
        [(cons (app syntax->list (? list? clauses)) (? pair? bodies))
-        (parse-let* clauses bodies scope type-names)]
+        (parse-let* clauses bodies scope type-bindings nominals)]
        [_ (raise-syntax-error 'chu "let* requires a binding list and at least one body expression"
                               source)])]
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
-     (expression `(ann ,(subexpression value) ,(normalize-type type type-names))
+     (expression `(ann ,(subexpression value) ,(normalize-type type type-bindings nominals))
                  source)]
     [`(,head ,args ...) #:when (eq? (syntax-e head) '⊗)
      (expression `(tensor ,(map subexpression args)) source)]
     [`(,(? identifier? head) ,args ...)
-     #:when (not (memq (syntax-e head) reserved-heads))
+     #:when (not (memq (syntax-e head) reserved-forms))
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]
     [_ (raise-syntax-error 'chu "invalid expression" source)]))
 
 (define (parse-module forms)
+  (define-values (nominals operations) (parse-structures forms))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
   (define pending
-    (for/fold ([pending '()]) ([source (in-list forms)])
+    (for/fold ([pending '()]) ([source (in-list forms)] #:unless (structure-declaration? source))
       (match (syntax->list source)
         [`(,head ,(? identifier? name) ,type) #:when (eq? (syntax-e head) ':)
          (define symbol (syntax-e name))
          (when (hash-has-key? signatures symbol)
            (raise-syntax-error 'chu "duplicate function signature" name))
-         (hash-set! signatures symbol (normalize-scheme type))
+         (hash-set! signatures symbol (normalize-scheme type nominals))
          (set! declarations (cons name declarations))
          pending]
         [`(,head ,header ,body) #:when (eq? (syntax-e head) 'define)
@@ -125,8 +128,10 @@
             (define symbol (syntax-e name))
             (when (hash-has-key? names symbol)
               (raise-syntax-error 'chu "duplicate function definition" name))
-            (when (memq symbol reserved-heads)
+            (when (memq symbol reserved-forms)
               (raise-syntax-error 'chu "reserved function name" name))
+            (when (hash-has-key? operations symbol)
+              (raise-syntax-error 'chu "function name conflicts with a structure operation" name))
             (hash-set! names symbol #t)
             (cons (list name params body source) pending)]
            [_ (raise-syntax-error 'chu "expected (define (name arg ...) body)" source)])]
@@ -134,17 +139,19 @@
   (for ([name (in-list (reverse declarations))])
     (unless (hash-has-key? names (syntax-e name))
       (raise-syntax-error 'chu "signature has no function definition" name)))
-  (for/list ([entry (in-list (reverse pending))])
-    (match-define (list name params body source) entry)
-    (define symbol (syntax-e name))
-    (define scheme
-      (hash-ref signatures symbol
-                (λ () (raise-syntax-error 'chu "function requires a signature" name))))
-    (define bindings (parse-binders params source))
-    (define-values (type-bindings arrow) (scheme-parts scheme))
-    (define-values (inputs _) (signature-parts arrow))
-    (unless (= (length bindings) (length inputs))
-      (raise-syntax-error 'chu "parameter count does not match signature" source))
-    (definition symbol bindings scheme
-      (parse-expression body (extend-scope (hasheq) bindings) (map car type-bindings))
-      source)))
+  (define definitions
+    (for/list ([entry (in-list (reverse pending))])
+      (match-define (list name params body source) entry)
+      (define symbol (syntax-e name))
+      (define scheme
+        (hash-ref signatures symbol
+                  (λ () (raise-syntax-error 'chu "function requires a signature" name))))
+      (define bindings (parse-binders params source))
+      (define-values (type-bindings arrow) (scheme-parts scheme))
+      (define-values (inputs _) (signature-parts arrow))
+      (unless (= (length bindings) (length inputs))
+        (raise-syntax-error 'chu "parameter count does not match signature" source))
+      (definition symbol bindings scheme
+        (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals)
+        source)))
+  (program definitions operations))

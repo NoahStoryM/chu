@@ -1,0 +1,350 @@
+#lang racket/base
+
+(require racket/list
+         racket/match
+         "ast.rkt"
+         "check.rkt"
+         "structs.rkt"
+         "types.rkt")
+
+(provide (struct-out eval-ok)
+         (struct-out eval-trap)
+         (struct-out eval-limit)
+         i32-bits
+         i32-signed
+         eval-chu-export
+         eval-chu-exports)
+
+;; Explicit 4-way outcome algebra (source rejection happens before evaluation):
+;;   (eval-ok vals)     — normal return with ordered result values (+ zero-leak check on exports)
+;;   (eval-trap kind)   — runtime trap: 'unreachable, 'ownership, 'leak, or 'arity
+;;   (eval-limit 'fuel) — evaluation step budget exhausted (distinct from traps)
+(struct eval-ok (values) #:transparent)
+(struct eval-trap (kind) #:transparent)
+(struct eval-limit (kind) #:transparent)
+
+;; Abstract runtime values (strictly independent of Wasm slot/byte representation).
+(struct box-val (id) #:transparent)
+(struct ebox-val (id) #:transparent)
+(struct sum-val (tag payload) #:transparent)
+
+;; Abstract linear heap cell payloads.
+(struct full (payload) #:transparent)
+(struct stack-payload (values) #:transparent)
+(struct nominal-payload (variant fields) #:transparent)
+
+(define default-fuel 500000)
+
+(define (i32-bits n)
+  (bitwise-and n #xffffffff))
+
+(define (i32-signed n)
+  (define u (i32-bits n))
+  (if (>= u #x80000000) (- u #x100000000) u))
+
+(define (scalar-export-definition? def)
+  (define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
+  (define-values (inputs outputs) (signature-parts arrow))
+  (and (null? type-bindings)
+       (andmap scalar-type? (append inputs outputs))))
+
+(define (zero-arg-scalar-export? def)
+  (define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
+  (define-values (inputs outputs) (signature-parts arrow))
+  (and (null? type-bindings)
+       (null? inputs)
+       (andmap scalar-type? outputs)))
+
+(define (nominal-op-variant op match-variants)
+  (define-values (_bindings arrow) (scheme-parts (nominal-operation-scheme op)))
+  (define-values (_inputs outputs) (signature-parts arrow))
+  (match-define `((Box (,head ,_ ...))) outputs)
+  (define variants (hash-ref match-variants head))
+  (define tag (nominal-operation-tag op))
+  (if tag
+      (findf (λ (v) (eqv? (variant-tag v) tag)) variants)
+      (car variants)))
+
+(define (nominal-op-field-index op)
+  (define offsets (layout-offsets (nominal-operation-layout op)))
+  (index-of offsets (nominal-operation-offset op)))
+
+(define (sum-result-type? type)
+  (or (match type [`(⊕ ,_ ...) #t] [_ #f])
+      (and (exact-nonnegative-integer? type) (>= type 2))))
+
+(define (eval-chu-export checked export-name [args '()] #:fuel [initial-fuel default-fuel])
+  (unless (checked-module? checked)
+    (raise-argument-error 'eval-chu-export "checked-module?" checked))
+  (unless (or (string? export-name) (symbol? export-name))
+    (raise-argument-error 'eval-chu-export "(or/c string? symbol?)" export-name))
+  (unless (and (exact-nonnegative-integer? initial-fuel) (positive? initial-fuel))
+    (raise-argument-error 'eval-chu-export "exact-positive-integer?" initial-fuel))
+  (match-define (checked-module definitions operations match-variants results _dead) checked)
+  ;; Note: _dead is intentionally unused so Path A independently verifies
+  ;; left-to-right evaluation order and side effects before dead expressions.
+  (define def-by-name
+    (for/hasheq ([def (in-list definitions)])
+      (values (definition-name def) def)))
+  (define target-sym
+    (if (symbol? export-name) export-name (string->symbol export-name)))
+  (define target-def
+    (hash-ref def-by-name target-sym
+              (λ () (raise-arguments-error 'eval-chu-export "unknown Chu function"
+                                           "name" export-name))))
+  (unless (= (length args) (length (definition-params target-def)))
+    (raise-arguments-error 'eval-chu-export "argument count mismatch"
+                           "expected" (length (definition-params target-def))
+                           "got" (length args)))
+
+  (let/ec escape
+    (define heap (make-hasheqv))
+    (define next-id 1)
+    (define fuel initial-fuel)
+
+    (define (trap! kind)
+      (escape (eval-trap kind)))
+
+    (define (consume-fuel!)
+      (when (<= fuel 0)
+        (escape (eval-limit 'fuel)))
+      (set! fuel (sub1 fuel)))
+
+    (define (alloc-empty!)
+      (define id next-id)
+      (set! next-id (add1 next-id))
+      (hash-set! heap id 'empty)
+      (ebox-val id))
+
+    (define (require-empty! val)
+      (unless (ebox-val? val) (trap! 'ownership))
+      (define id (ebox-val-id val))
+      (unless (eq? (hash-ref heap id #f) 'empty) (trap! 'ownership))
+      id)
+
+    (define (require-full! val)
+      (unless (box-val? val) (trap! 'ownership))
+      (define id (box-val-id val))
+      (define cell (hash-ref heap id #f))
+      (unless (full? cell) (trap! 'ownership))
+      (values id (full-payload cell)))
+
+    (define (eval-operands exprs env)
+      (for/fold ([acc '()]) ([e (in-list exprs)])
+        (append acc (eval-expr e env))))
+
+    (define (apply-primitive callee arg-vals)
+      (case callee
+        [(+)
+         (match arg-vals
+           [(list a b) (list (i32-signed (+ a b)))]
+           [_ (trap! 'arity)])]
+        [(-)
+         (match arg-vals
+           [(list a b) (list (i32-signed (- a b)))]
+           [_ (trap! 'arity)])]
+        [(<)
+         (match arg-vals
+           [(list a b) (list (if (< (i32-signed a) (i32-signed b)) 1 0))]
+           [_ (trap! 'arity)])]
+        [(ebox)
+         (unless (null? arg-vals) (trap! 'arity))
+         (list (alloc-empty!))]
+        [(debox)
+         (match arg-vals
+           [(list eb)
+            (define id (require-empty! eb))
+            (hash-set! heap id 'freed)
+            '()]
+           [_ (trap! 'arity)])]
+        [(put)
+         (match arg-vals
+           [(cons eb payload-vals)
+            (define id (require-empty! eb))
+            (hash-set! heap id (full (stack-payload payload-vals)))
+            (list (box-val id))]
+           [_ (trap! 'arity)])]
+        [(take)
+         (match arg-vals
+           [(list b)
+            (define-values (id payload) (require-full! b))
+            (unless (stack-payload? payload) (trap! 'ownership))
+            (hash-set! heap id 'empty)
+            (cons (ebox-val id) (stack-payload-values payload))]
+           [_ (trap! 'arity)])]
+        [(swap)
+         (match arg-vals
+           [(cons b new-vals)
+            (define-values (id payload) (require-full! b))
+            (unless (stack-payload? payload) (trap! 'ownership))
+            (define old-vals (stack-payload-values payload))
+            (hash-set! heap id (full (stack-payload new-vals)))
+            (cons (box-val id) old-vals)]
+           [_ (trap! 'arity)])]
+        [(peek)
+         (match arg-vals
+           [(list b)
+            (define-values (id payload) (require-full! b))
+            (unless (stack-payload? payload) (trap! 'ownership))
+            (cons (box-val id) (stack-payload-values payload))]
+           [_ (trap! 'arity)])]
+        [else #f]))
+
+    (define (apply-nominal-op op arg-vals)
+      (case (nominal-operation-action op)
+        [(construct)
+         (define vname (variant-name (nominal-op-variant op match-variants)))
+         (define id (ebox-val-id (alloc-empty!)))
+         (hash-set! heap id (full (nominal-payload vname arg-vals)))
+         (list (box-val id))]
+        [(put)
+         (match arg-vals
+           [(cons eb field-vals)
+            (define id (require-empty! eb))
+            (define vname (variant-name (nominal-op-variant op match-variants)))
+            (hash-set! heap id (full (nominal-payload vname field-vals)))
+            (list (box-val id))]
+           [_ (trap! 'arity)])]
+        [(take)
+         (match arg-vals
+           [(list b)
+            (define-values (id payload) (require-full! b))
+            (unless (nominal-payload? payload) (trap! 'ownership))
+            (hash-set! heap id 'empty)
+            (cons (ebox-val id) (nominal-payload-fields payload))]
+           [_ (trap! 'arity)])]
+        [(read)
+         (match arg-vals
+           [(list b)
+            (define-values (id payload) (require-full! b))
+            (unless (nominal-payload? payload) (trap! 'ownership))
+            (define idx (nominal-op-field-index op))
+            (list (box-val id) (list-ref (nominal-payload-fields payload) idx))]
+           [_ (trap! 'arity)])]
+        [(set)
+         (match arg-vals
+           [(list b new-val)
+            (define-values (id payload) (require-full! b))
+            (unless (nominal-payload? payload) (trap! 'ownership))
+            (define idx (nominal-op-field-index op))
+            (define updated (list-set (nominal-payload-fields payload) idx new-val))
+            (hash-set! heap id (full (nominal-payload (nominal-payload-variant payload) updated)))
+            (list (box-val id))]
+           [_ (trap! 'arity)])]
+        [(swap)
+         (match arg-vals
+           [(list b new-val)
+            (define-values (id payload) (require-full! b))
+            (unless (nominal-payload? payload) (trap! 'ownership))
+            (define idx (nominal-op-field-index op))
+            (define fields (nominal-payload-fields payload))
+            (define old-val (list-ref fields idx))
+            (define updated (list-set fields idx new-val))
+            (hash-set! heap id (full (nominal-payload (nominal-payload-variant payload) updated)))
+            (list (box-val id) old-val)]
+           [_ (trap! 'arity)])]))
+
+    (define (call-definition def arg-vals)
+      (define params (definition-params def))
+      (unless (= (length params) (length arg-vals)) (trap! 'arity))
+      (define env
+        (for/hasheq ([param (in-list params)] [val (in-list arg-vals)])
+          (values param val)))
+      (eval-expr (definition-body def) env))
+
+    (define (eval-expr expr env)
+      (consume-fuel!)
+      (match (expression-form expr)
+        [`(const ,n) (list (i32-signed n))]
+        [`(var ,binder) (list (hash-ref env binder))]
+        [`(ann ,value ,_) (eval-expr value env)]
+        [`(values ,args) (eval-operands args env)]
+        [`(values-at ,tag ,args)
+         (define arg-vals (eval-operands args env))
+         (define expr-types (hash-ref results expr))
+         (if (and (list? expr-types)
+                  (= (length expr-types) 1)
+                  (sum-result-type? (car expr-types)))
+             (list (sum-val tag arg-vals))
+             arg-vals)]
+        [`(let-values ,bindings ,rhs ,body)
+         (define rhs-vals (eval-expr rhs env))
+         (unless (= (length bindings) (length rhs-vals)) (trap! 'arity))
+         (define body-env
+           (for/fold ([e env]) ([binder (in-list bindings)] [val (in-list rhs-vals)])
+             (hash-set e binder val)))
+         (eval-expr body body-env)]
+        [`(if ,test ,yes ,no)
+         (match (eval-expr test env)
+           [(list flag)
+            (if (zero? flag)
+                (eval-expr no env)
+                (eval-expr yes env))]
+           [_ (trap! 'arity)])]
+        [`(match ,ebox-binder ,scrutinee ,arms)
+         (match (eval-expr scrutinee env)
+           [(list b)
+            (define-values (id payload) (require-full! b))
+            (unless (nominal-payload? payload) (trap! 'ownership))
+            (define vname (nominal-payload-variant payload))
+            (define fields (nominal-payload-fields payload))
+            ;; Transition handle to 'empty before entering the arm body so
+            ;; snapshotted fields remain valid even if the arm reuses or frees eb.
+            (hash-set! heap id 'empty)
+            (define arm (findf (λ (a) (eq? (match-arm-name a) vname)) arms))
+            (unless arm (trap! 'unreachable))
+            (define binders (match-arm-binders arm))
+            (unless (= (length binders) (length fields)) (trap! 'arity))
+            (define arm-env
+              (for/fold ([e (hash-set env ebox-binder (ebox-val id))])
+                        ([binder (in-list binders)] [val (in-list fields)])
+                (hash-set e binder val)))
+            (eval-expr (match-arm-body arm) arm-env)]
+           [_ (trap! 'arity)])]
+        [`(match/values-at ,scrutinee ,arms)
+         (define svals (eval-expr scrutinee env))
+         (cond
+           [(null? arms) (trap! 'unreachable)]
+           [(and (= (length svals) 1) (sum-val? (car svals)))
+            (match-define (sum-val tag payload-vals) (car svals))
+            (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) arms))
+            (unless arm (trap! 'unreachable))
+            (define binders (variant-arm-binders arm))
+            (unless (= (length binders) (length payload-vals)) (trap! 'arity))
+            (define arm-env
+              (for/fold ([e env]) ([binder (in-list binders)] [val (in-list payload-vals)])
+                (hash-set e binder val)))
+            (eval-expr (variant-arm-body arm) arm-env)]
+           [else
+            (define arm (car arms))
+            (define binders (variant-arm-binders arm))
+            (unless (= (length binders) (length svals)) (trap! 'arity))
+            (define arm-env
+              (for/fold ([e env]) ([binder (in-list binders)] [val (in-list svals)])
+                (hash-set e binder val)))
+            (eval-expr (variant-arm-body arm) arm-env)])]
+        [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
+         (define arg-vals (eval-operands args env))
+         (cond
+           [(hash-ref operations callee #f) => (λ (op) (apply-nominal-op op arg-vals))]
+           [(apply-primitive callee arg-vals) => values]
+           [(hash-ref def-by-name callee #f) => (λ (def) (call-definition def arg-vals))]
+           [else (trap! 'unreachable)])]))
+
+    (define initial-args (map i32-signed args))
+    (define final-vals (call-definition target-def initial-args))
+    ;; Zero-leak invariant: on normal return of a monomorphic scalar export,
+    ;; every allocated heap handle must have been explicitly freed via debox.
+    (when (scalar-export-definition? target-def)
+      (for ([(_id state) (in-hash heap)])
+        (unless (eq? state 'freed)
+          (trap! 'leak))))
+    (eval-ok final-vals)))
+
+(define (eval-chu-exports checked #:fuel [fuel default-fuel])
+  (unless (checked-module? checked)
+    (raise-argument-error 'eval-chu-exports "checked-module?" checked))
+  (for/list ([def (in-list (checked-module-definitions checked))]
+             #:when (zero-arg-scalar-export? def))
+    (define name (symbol->string (definition-name def)))
+    (cons name (eval-chu-export checked name '() #:fuel fuel))))

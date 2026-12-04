@@ -34,9 +34,16 @@ Requiring a `#lang chu` module from Racket provides `wat` as a string. The
 compiler pipeline runs hygienic expansion (`expand.rkt`), core AST parsing
 (`ast.rkt`), type/kind/linearity checking (`check.rkt`), a single lowering pass
 (`lower.rkt`) producing a shared structured `wasm-module` IR (`wasm-ir.rkt`),
-and pure WAT serialization (`wat.rkt`). Programmatic callers can use
-`compile-chu` for WAT text or `compile-chu-wasm` for the lowered `wasm-module`
-from `main.rkt`. The generated Wasm exports monomorphic functions whose inputs
+and pure WAT serialization (`wat.rkt`). Programmatic callers can use `compile-chu` for WAT text, `compile-chu-wasm`
+for the lowered `wasm-module`, or `compile-chu-checked` for the `checked-module`
+from `main.rkt`. An independent source-level evaluator (`eval.rkt`, Path A)
+interprets `checked-module` directly over an abstract linear heap with dynamic
+ownership and zero-leak checks, using an explicit outcome algebra
+(`eval-ok`, `eval-trap`, `eval-limit`). Because Path A shares front-end
+expansion and type checking with lowering but avoids Wasm slot/layout lowering,
+`tests/diff.rkt` uses it both as a dynamic linearity oracle (unconditionally)
+and for A ↔ C differential testing against WABT (excluding fixed-page OOM
+exhaustion fixtures, which test bounded linear memory). The generated Wasm exports monomorphic functions whose inputs
 and outputs are all `i32` scalars, including functions with zero inputs or
 multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 `nested-demo`.

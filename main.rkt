@@ -2,10 +2,12 @@
 
 (require racket/runtime-path
          syntax/strip-context
+         "ast.rkt"
+         "check.rkt"
          (only-in "language.rkt")
          (only-in "wasm-ir.rkt"))
 
-(provide compile-chu compile-chu-wasm)
+(provide compile-chu compile-chu-wasm compile-chu-checked)
 
 (define-runtime-path language-path "language.rkt")
 (define-runtime-path wasm-ir-path "wasm-ir.rkt")
@@ -39,3 +41,12 @@
   (parameterize ([current-namespace compile-namespace])
     (define mod-name (eval-chu-module forms))
     (dynamic-require `(submod ',mod-name chu-wasm) 'wasm)))
+
+;; Expand, parse, and check a list of Chu source forms through the exact same
+;; #lang chu front-end pipeline and return the checked-module directly.
+(define (compile-chu-checked forms)
+  (define expanded
+    (parameterize ([current-namespace compile-namespace])
+      (define mod-name (eval-chu-module forms))
+      (dynamic-require `(submod ',mod-name chu-expanded) 'expanded-forms)))
+  (check-module (parse-module expanded)))

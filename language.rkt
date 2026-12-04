@@ -79,6 +79,10 @@
          (module+ chu-wasm
            (define wasm #,(wasm-module->expr lowered))
            (provide wasm))
+         (module+ chu-expanded
+           (define expanded-forms (list #,@(for/list ([f (in-list expanded)])
+                                             #`(quote-syntax #,f))))
+           (provide expanded-forms))
          (module+ main (display result)))]))
 
 (define-syntax (chu-module-begin stx)

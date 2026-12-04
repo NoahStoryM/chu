@@ -6,6 +6,7 @@
          (struct-out variant) variant-ref variant-binding-types variant-field-offsets)
 
 (struct nominal-operation (scheme action layout offset tag) #:transparent)
+;; A struct is a single alternative with no tag word.
 (struct variant (name tag fields) #:transparent)
 (struct declaration (ctor head members source))
 
@@ -91,7 +92,7 @@
         (raise-syntax-error 'chu (format "duplicate nominal type: ~a" name) (declaration-source decl)))
       (hash-set types name head)))
   (define operations (make-hasheq))
-  (define enums (make-hasheq))
+  (define match-variants (make-hasheq))
   (for ([decl (in-list declarations)])
     (match-define (declaration ctor head members source) decl)
     (define bindings (nominal-bindings head))
@@ -107,18 +108,17 @@
         (raise-syntax-error 'chu (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (⊸ (⊗ ,@inputs) (⊗ ,@outputs))))
       (hash-set! operations name (nominal-operation scheme action storage offset tag)))
-    (cond
-      [ctor (register-structure! decl box dest nominals register!)]
-      [else
-       (define alternatives
-         (for/list ([member (in-list members)] [tag (in-naturals)])
-           (define name (car member))
-           (define fields (map (λ (field) (normalize-type field bindings nominals)) (cdr member)))
-           (register! name 'construct fields (list box) #:tag tag)
-           (register! (suffix-name name "put") 'put (cons dest fields) (list box) #:tag tag)
-           (variant name tag fields)))
-       (hash-set! enums head alternatives)]))
-  (values nominals operations enums))
+    (define alternatives
+      (if ctor
+          (list (register-structure! decl box dest nominals register!))
+          (for/list ([member (in-list members)] [tag (in-naturals)])
+            (define name (car member))
+            (define fields (map (λ (field) (normalize-type field bindings nominals)) (cdr member)))
+            (register! name 'construct fields (list box) #:tag tag)
+            (register! (suffix-name name "put") 'put (cons dest fields) (list box) #:tag tag)
+            (variant name tag fields))))
+    (hash-set! match-variants head alternatives))
+  (values nominals operations match-variants))
 
 (define (suffix-name name suffix)
   (string->symbol (format "~a-~a" name suffix)))
@@ -153,4 +153,5 @@
       (register! (operation-name field-name) 'read (list box) (list box type)
                  #:offset offset #:bindings parameters)
       (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
-                 #:offset offset #:bindings parameters))))
+                 #:offset offset #:bindings parameters)))
+  (variant ctor #f field-types))

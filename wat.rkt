@@ -80,7 +80,7 @@
     (write-char #\" out)))
 
 (define (emit-wat checked)
-  (match-define (checked-module definitions operations enums results) checked)
+  (match-define (checked-module definitions operations match-variants results) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
@@ -90,7 +90,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations enums results allocator-call)))
+      (lower-function def names operations match-variants results allocator-call)))
   (define exports
     (for/list ([def (in-list definitions)]
                #:do [(define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
@@ -105,7 +105,7 @@
                    ,@buckets ,@functions ,@exports) out)
   (get-output-string out))
 
-(define (lower-function def names operations enums results allocator-call)
+(define (lower-function def names operations match-variants results allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names (map car type-bindings))
@@ -160,28 +160,38 @@
 
   (define (lower-match expr scrutinee arms env)
     (define ptr (new-local!))
-    (define tag (new-local!))
     (match-define `((Box (,head ,_ ...))) (hash-ref results scrutinee))
-    (define alternatives (hash-ref enums head))
-    (define result (result-clause (hash-ref results expr)))
+    (define alternatives (hash-ref match-variants head))
+    (define first-alternative (car alternatives))
+    (define tag (and (variant-tag first-alternative) (new-local!)))
     (define scrutinee-code (lower scrutinee env))
-    (define dispatch
-      (for/fold ([otherwise '((unreachable))]) ([arm (in-list (reverse arms))])
-        (match-define (match-arm name (cons shell fields) body _) arm)
-        (define alternative (variant-ref alternatives name))
-        (define offsets (variant-field-offsets (length (variant-fields alternative))))
-        (define field-locals (map (λ (_) (new-local!)) offsets))
-        (define branch-env
-          (for/fold ([env (hash-set env shell ptr)]) ([field (in-list fields)]
-                                                     [local (in-list field-locals)])
-            (hash-set env field local)))
-        ;; Snapshot active fields before the branch can recycle the shell.
-        (define loads
-          (append* (for/list ([offset (in-list offsets)] [local (in-list field-locals)])
-                     `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
-        `((local.get ,tag) (i32.const ,(variant-tag alternative)) (i32.eq)
-          (if ,@result (then ,@loads ,@(lower body branch-env)) (else ,@otherwise)))))
-    `(,@scrutinee-code (local.tee ,ptr) (i32.load offset=0) (local.set ,tag) ,@dispatch))
+    (define (lower-arm arm alternative)
+      (match-define (match-arm _ (cons shell fields) body _) arm)
+      (define offsets
+        (if tag
+            (variant-field-offsets (length (variant-fields alternative)))
+            (layout-offsets (nominal-layout head))))
+      (define field-locals (map (λ (_) (new-local!)) offsets))
+      (define branch-env
+        (for/fold ([env (hash-set env shell ptr)]) ([field (in-list fields)]
+                                                   [local (in-list field-locals)])
+          (hash-set env field local)))
+      ;; Snapshot active fields before the branch can recycle the shell.
+      (define loads
+        (append* (for/list ([offset (in-list offsets)] [local (in-list field-locals)])
+                   `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
+      (append loads (lower body branch-env)))
+    (cond
+      [tag
+       (define result (result-clause (hash-ref results expr)))
+       (define dispatch
+         (for/fold ([otherwise '((unreachable))]) ([arm (in-list (reverse arms))])
+           (define alternative (variant-ref alternatives (match-arm-name arm)))
+           `((local.get ,tag) (i32.const ,(variant-tag alternative)) (i32.eq)
+             (if ,@result (then ,@(lower-arm arm alternative)) (else ,@otherwise)))))
+       `(,@scrutinee-code (local.tee ,ptr) (i32.load offset=0) (local.set ,tag) ,@dispatch)]
+      [else
+       `(,@scrutinee-code (local.set ,ptr) ,@(lower-arm (car arms) first-alternative))]))
 
   (define (store-fields offsets allocation [tag #f])
     (define values (map (λ (_) (new-local!)) offsets))

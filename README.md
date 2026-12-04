@@ -157,12 +157,15 @@ allocating, so a field expression can make room by releasing a block. A
 nullary constructor infers its type arguments from context. For an ambiguous
 call, use an annotation such as `(ann (null) (Box (Listof i32)))`.
 
-`match` consumes a single `Box` of an enum. It takes each declared variant
-exactly once, in any branch order. The pattern binds the original empty
-destination first and then the active fields. The fields are loaded before
-the body starts, so the destination can be reused or freed immediately. Each
-branch has an implicit `begin`, consumes its own linear bindings, and agrees
-with the other branches on both outer linear consumption and result types.
+`match` consumes a single `Box` of an enum or struct. An enum match takes each
+declared variant exactly once, in any branch order. A struct match takes one
+branch named after its constructor, such as `point` for the type `Point`. Its
+fields are loaded directly starting at offset 0, with no runtime tag or dispatch.
+The pattern binds the original empty destination first and then the active
+fields. The fields are loaded before the body starts, so the destination can be
+reused or freed immediately. Each branch has an implicit `begin`, consumes its
+own linear bindings, and agrees with the other branches on both outer linear
+consumption and result types.
 
 ```racket
 #lang chu
@@ -197,6 +200,10 @@ cons shells in place and freeing the input's null shell.
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
 (struct node ([val : i32] [next : (Dest Node)]) #:type-name Node)
+
+(: point-sum (⊸ (Box Point) i32))
+(define (point-sum p)
+  (match p [(point d x y) (free d) (+ x y)]))
 
 (: point-demo (⊸ (⊗ i32 i32)))
 (define (point-demo)

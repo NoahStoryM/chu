@@ -16,7 +16,7 @@
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
-(struct program (definitions operations enums) #:transparent)
+(struct program (definitions operations match-variants) #:transparent)
 (struct match-arm (name binders body source) #:transparent)
 
 (define (parse-binders names source)
@@ -128,7 +128,7 @@
     [_ (raise-syntax-error 'chu "invalid expression" source)]))
 
 (define (parse-module forms)
-  (define-values (nominals operations enums) (parse-nominals forms))
+  (define-values (nominals operations match-variants) (parse-nominals forms))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
@@ -176,4 +176,4 @@
       (definition symbol bindings scheme
         (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals)
         source)))
-  (program definitions operations enums))
+  (program definitions operations match-variants))

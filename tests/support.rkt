@@ -27,8 +27,8 @@
 
     (: unbox (∀ (t) (⊸ (Box t) t)))
     (define (unbox b)
-      (let ([(⊗ d v) (take b)]
-            [(⊗) (free d)])
+      (let* ([(⊗ d v) (take b)])
+        (free d)
         v))
 
     (: flip (∀ (a b) (⊸ a b (⊗ b a))))
@@ -39,8 +39,8 @@
 
     (: polymorphic-demo (⊸ 1 (⊗ i32 i32 i32)))
     (define (polymorphic-demo)
-      (let ([slot (unbox (box (new-slot)))]
-            [(⊗ inner n) (flip (unbox (put slot 17)) (box 31))])
+      (let* ([slot (unbox (box (new-slot)))]
+             [(⊗ inner n) (flip (unbox (put slot 17)) (box 31))])
         (⊗ n (unbox inner) (unbox (unbox (box (box 23)))))))))
 
 ;; Polymorphic recursion fixture from the review in issue #3.
@@ -48,7 +48,7 @@
   '((: box (∀ (t) (⊸ t (Box t))))
     (define (box v) (put (alloc) v))
     (: unbox (∀ (t) (⊸ (Box t) t)))
-    (define (unbox b) (let ([(⊗ d v) (take b)] [(⊗) (free d)]) v))
+    (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
 
     (: climb (∀ (t) (⊸ i32 t t)))
     (define (climb n x)
@@ -56,8 +56,8 @@
 
     (: probe (⊸ (⊗ i32 i32)))
     (define (probe)
-      (let ([d (ann (alloc) (Dest i32))]
-            [b (put (climb 3 d) 37)])
+      (let* ([d (ann (alloc) (Dest i32))]
+             [b (put (climb 3 d) 37)])
         (⊗ (climb 4 11) (unbox b))))))
 
 (define copy-operations
@@ -77,7 +77,7 @@
    '((: box (∀ (t) (⊸ t (Box t))))
      (define (box v) (put (alloc) v))
      (: unbox (∀ (t) (⊸ (Box t) t)))
-     (define (unbox b) (let ([(⊗ d v) (take b)] [(⊗) (free d)]) v))
+     (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
 
      (: word-id (∀ ([t : Word]) (⊸ t t)))
      (define (word-id x) x)
@@ -89,9 +89,9 @@
 
      (: copy-probe (⊸ (⊗ i32 i32 i32)))
      (define (copy-probe)
-       (let ([(⊗ x y) (dup (copy-round-trip 7))]
-             [(⊗ b before) (read-box (box x))]
-             [b (set-box b (+ y 26))]
-             [(⊗ b after) (read-box b)]
-             [(⊗) (drop (unbox b))])
+       (let* ([(⊗ x y) (dup (copy-round-trip 7))]
+              [(⊗ b before) (read-box (box x))]
+              [b (set-box b (+ y 26))]
+              [(⊗ b after) (read-box b)])
+         (drop (unbox b))
          (⊗ x before after))))))

@@ -5,8 +5,8 @@
 
 (: unbox (∀ (t) (⊸ (Box t) t)))
 (define (unbox b)
-  (let ([(⊗ d v) (take b)]
-        [(⊗) (free d)])
+  (let* ([(⊗ d v) (take b)])
+    (free d)
     v))
 
 (: inc-box (⊸ (Box i32) (Box i32)))
@@ -22,20 +22,20 @@
 
 (: replace-inner (⊸ (Box (Box i32)) (Box i32) (Box (Box i32))))
 (define (replace-inner outer new-inner)
-  (let ([(⊗ outer2 old-inner) (swap outer new-inner)]
-        [(⊗ d _v) (take old-inner)]
-        [(⊗) (free d)])
+  (let* ([(⊗ outer2 old-inner) (swap outer new-inner)]
+         [(⊗ d _v) (take old-inner)])
+    (free d)
     outer2))
 
 (: lifecycle (⊸ (⊗ i32 i32 i32)))
 (define (lifecycle)
-  (let ([d (alloc)]
-        [b (put d 41)]
-        [b (inc-box b)]
-        [(⊗ b before) (peek b)]
-        [(⊗ b replaced) (swap b 7)]
-        [(⊗ d final) (take b)]
-        [(⊗) (free d)])
+  (let* ([d (alloc)]
+         [b (put d 41)]
+         [b (inc-box b)]
+         [(⊗ b before) (peek b)]
+         [(⊗ b replaced) (swap b 7)]
+         [(⊗ d final) (take b)])
+    (free d)
     (⊗ before replaced final)))
 
 (: abs-demo (⊸ (⊗ i32 i32)))

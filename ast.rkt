@@ -13,6 +13,8 @@
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
+(define reserved-heads '(let let* begin if ann ⊗ : define))
+
 (define (parse-binders names source)
   (unless (andmap identifier? names)
     (raise-syntax-error 'chu "expected binding identifiers" source))
@@ -35,18 +37,29 @@
         (parse-binders names source)]
        [_ (raise-syntax-error 'chu "expected an identifier or (⊗ id ...)" source)])]))
 
-(define (parse-let clauses body scope type-names source)
+(define (parse-binding clause scope type-names parse-body)
+  (match (syntax->list clause)
+    [`(,pattern ,rhs)
+     (define bindings (parse-pattern pattern))
+     (expression `(let ,bindings ,(parse-expression rhs scope type-names)
+                       ,(parse-body (extend-scope scope bindings)))
+                 clause)]
+    [_ (raise-syntax-error 'chu "expected [pattern expression]" clause)]))
+
+(define (parse-begin bodies scope type-names)
+  (match bodies
+    [(list last) (parse-expression last scope type-names)]
+    [(cons first rest)
+     (expression `(let () ,(parse-expression first scope type-names)
+                       ,(parse-begin rest scope type-names))
+                 first)]))
+
+(define (parse-let* clauses bodies scope type-names)
   (match clauses
-    ['() (parse-expression body scope type-names)]
+    ['() (parse-begin bodies scope type-names)]
     [(cons clause rest)
-     (match (syntax->list clause)
-       [`(,pattern ,rhs)
-        (define bindings (parse-pattern pattern))
-        (expression
-         `(let ,bindings ,(parse-expression rhs scope type-names)
-            ,(parse-let rest body (extend-scope scope bindings) type-names source))
-         clause)]
-       [_ (raise-syntax-error 'chu "expected [pattern expression]" source clause)])]))
+     (parse-binding clause scope type-names
+                    (λ (body-scope) (parse-let* rest bodies body-scope type-names)))]))
 
 (define (parse-expression source scope type-names)
   (define datum (syntax-e source))
@@ -61,10 +74,24 @@
        (hash-ref scope name
                  (λ () (raise-syntax-error 'chu "unbound variable" source))))
      (expression `(var ,binder) source)]
-    [`(,head ,clauses ,body) #:when (eq? (syntax-e head) 'let)
-     (define bindings (syntax->list clauses))
-     (unless bindings (raise-syntax-error 'chu "expected a list of let bindings" clauses))
-     (parse-let bindings body scope type-names source)]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let)
+     (match parts
+       [(list (app syntax->list (list clause)) body)
+        (parse-binding clause scope type-names
+                       (λ (body-scope) (parse-expression body body-scope type-names)))]
+       [_ (raise-syntax-error 'chu
+                              "let requires exactly one binding and one body expression; use let* or begin for sequences"
+                              source)])]
+    [`(,head ,bodies ...) #:when (eq? (syntax-e head) 'begin)
+     (when (null? bodies)
+       (raise-syntax-error 'chu "begin requires at least one expression" source))
+     (parse-begin bodies scope type-names)]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let*)
+     (match parts
+       [(cons (app syntax->list (? list? clauses)) (? pair? bodies))
+        (parse-let* clauses bodies scope type-names)]
+       [_ (raise-syntax-error 'chu "let* requires a binding list and at least one body expression"
+                              source)])]
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
@@ -74,7 +101,7 @@
     [`(,head ,args ...) #:when (eq? (syntax-e head) '⊗)
      (expression `(tensor ,(map subexpression args)) source)]
     [`(,(? identifier? head) ,args ...)
-     #:when (not (memq (syntax-e head) '(let if ann define :)))
+     #:when (not (memq (syntax-e head) reserved-heads))
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]
     [_ (raise-syntax-error 'chu "invalid expression" source)]))
 
@@ -98,7 +125,7 @@
             (define symbol (syntax-e name))
             (when (hash-has-key? names symbol)
               (raise-syntax-error 'chu "duplicate function definition" name))
-            (when (memq symbol '(let if ann ⊗ : define))
+            (when (memq symbol reserved-heads)
               (raise-syntax-error 'chu "reserved function name" name))
             (hash-set! names symbol #t)
             (cons (list name params body source) pending)]

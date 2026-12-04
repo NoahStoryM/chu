@@ -9,7 +9,7 @@
                      "wat.rkt"))
 
 (provide (rename-out [chu-module-begin #%module-begin])
-         begin let let* let*-values
+         begin let let* let*-values absurd
          (for-syntax ... _))
 
 (define-syntax begin
@@ -42,6 +42,11 @@
      [(_ ([(id ...) rhs] rest ...) body1 body ...)
       (let-values ([(id ...) rhs])
         (let*-values (rest ...) body1 body ...))])))
+
+(define-syntax absurd
+  (chu-rule
+   (syntax-rules ()
+     [(_ e) (match/variant e)])))
 
 (define-syntax (chu-compile-forms stx)
   (syntax-parse stx

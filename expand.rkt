@@ -114,7 +114,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if ann match)
+            #:datum-literals (let-values values if ann match variant match/variant)
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
                [(([(x ...) rhs]) body)
@@ -137,6 +137,52 @@
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
              (rebuild (list #'ann (sub #'value) #'type))]
+            [(variant parts ...)
+             (syntax-parse #'(parts ...)
+               [(#:tag k arg ...)
+                (define tag (syntax-e #'k))
+                (unless (exact-nonnegative-integer? tag)
+                  (raise-syntax-error 'chu "variant #:tag requires a non-negative integer literal"
+                                      (or (syntax-property #'k source-key) call #'k)))
+                (rebuild (list* #'variant #'#:tag
+                                (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
+                                (map sub (syntax->list #'(arg ...)))))]
+               [_ (raise-syntax-error 'chu "expected (variant #:tag k expr ...)" site)])]
+            [(match/variant parts ...)
+             (syntax-parse #'(parts ...)
+               [(scrutinee arm ...)
+                (define scrutinee* (sub #'scrutinee))
+                (define arms*
+                  (for/list ([arm (in-list (syntax->list #'(arm ...)))])
+                    (define arm-site (or (syntax-property arm source-key) call arm))
+                    (syntax-parse arm
+                      [((k field ...) body ...)
+                       (define tag (syntax-e #'k))
+                       (unless (exact-nonnegative-integer? tag)
+                         (raise-syntax-error 'chu "match/variant tag must be a non-negative integer literal"
+                                             (or (syntax-property #'k source-key) call #'k)))
+                       (define bodies (syntax->list #'(body ...)))
+                       (when (null? bodies)
+                         (raise-syntax-error 'chu "match/variant branch requires at least one body expression" arm-site))
+                       (define fields-raw (syntax->list #'(field ...)))
+                       (define arm-ctx (syntax-local-make-definition-context ctx))
+                       (define fields-in
+                         (map (λ (f) (internal-definition-context-add-scopes arm-ctx f)) fields-raw))
+                       (define bodies-in
+                         (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
+                       (define fields* (bind-group! fields-in arm-ctx call))
+                       (define k* (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k)))
+                       (datum->syntax arm
+                                      (list (datum->syntax #'k (cons k* fields*) arm-site)
+                                            (walk-body bodies-in arm-ctx call))
+                                      arm-site)]
+                      [(pattern body ...)
+                       (raise-syntax-error 'chu "expected (tag field ...)"
+                                           (or (syntax-property #'pattern source-key) call #'pattern))]
+                      [_ (raise-syntax-error 'chu "expected [(tag field ...) body ...+]" arm-site)])))
+                (rebuild (list* #'match/variant scrutinee* arms*))]
+               [_ (raise-syntax-error 'chu "expected (match/variant expr [(tag field ...) body ...+] ...)"
+                                      site)])]
             [(match parts ...)
              (syntax-parse #'(parts ...)
                [([eb scrutinee] arm ...)

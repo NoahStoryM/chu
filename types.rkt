@@ -2,11 +2,12 @@
 
 (require racket/list racket/match)
 
-(provide normalize-type normalize-signature normalize-scheme normalize-binders
+(provide normalize-type normalize-stack-type normalize-signature normalize-scheme normalize-binders
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) reserved-forms reserved-name?
-         word-type? copyable-type? kind-allows? type-layout fixed-slot-layout? type-datum)
+         word-type? copyable-type? scalar-type? kind-allows?
+         type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
 ;; Both forms of type variable range over Word types.
 (struct unknown ())
@@ -18,7 +19,8 @@
 (struct nominal (name bindings layout))
 
 (define reserved-forms
-  '(let let* let-values let*-values values begin if ann ⊗ : define define-syntax syntax-rules struct enum match))
+  '(let let* let-values let*-values values begin if ann ⊗ ⊕ : define define-syntax syntax-rules
+        struct enum match variant match/variant absurd))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
@@ -28,19 +30,29 @@
   (memq kind '(Type Word Copy)))
 
 ;; A handle's representation is independent of its pointee's layout.
+;; Additive zero 0 and multi-branch sums (⊕ ...) are not Word types.
 (define (word-type? type [names '()])
   (match type
     [(or 'i32 `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [_ #f]))
 
+;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
 (define (copyable-type? type)
   (match type
-    [(or 'i32 (rigid _ 'Copy)) #t]
+    [(or 'i32 '0 '1 (rigid _ 'Copy)) #t]
+    [`(⊗ ,parts ...) (andmap copyable-type? parts)]
+    [`(⊕ ,arms ...) (andmap copyable-type? arms)]
     [_ #f]))
 
+(define (scalar-type? type)
+  (eq? type 'i32))
+
+;; Quantifier [t : Copy] means copyable AND 1 Word; Type/Word mean 1 Word.
 (define (kind-allows? kind type)
-  (if (eq? kind 'Copy) (copyable-type? type) (word-type? type)))
+  (if (eq? kind 'Copy)
+      (and (word-type? type) (copyable-type? type))
+      (word-type? type)))
 
 (define (type-datum type)
   (match type
@@ -60,6 +72,23 @@
   (match (type-layout type)
     [(layout 4 4 _) #t]
     [_ #f]))
+
+(define (type-slots type [names '()])
+  (match type
+    [(or '0 '1) 0]
+    [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
+    [`(⊕ ,arms ...)
+     (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))]
+    [_
+     (unless (word-type? type names)
+       (raise-argument-error 'type-slots "stack-passable type" type))
+     1]))
+
+(define (unpack-channel-type type)
+  (match type
+    ['1 '()]
+    [`(⊗ ,parts ...) parts]
+    [_ (list type)]))
 
 (define (make-signature inputs outputs)
   `(⊸ (⊗ ,@inputs) (⊗ ,@outputs)))
@@ -104,11 +133,32 @@
                         source))
   type)
 
+(define (normalize-arm-datum datum bindings nominals source)
+  (match datum
+    ['1 '1]
+    [`(⊗) '1]
+    [`(⊗ ,single) (normalize-arm-datum single bindings nominals source)]
+    [`(⊗ ,parts ...)
+     `(⊗ ,@(map (λ (part) (normalize-stack-datum part bindings nominals source)) parts))]
+    [_ (normalize-stack-datum datum bindings nominals source)]))
+
+(define (normalize-stack-datum datum bindings nominals source)
+  (match datum
+    ['0 '0]
+    [`(⊕) '0]
+    [`(⊕ ,single) (normalize-arm-datum single bindings nominals source)]
+    [`(⊕ ,arms ...)
+     `(⊕ ,@(map (λ (arm) (normalize-arm-datum arm bindings nominals source)) arms))]
+    [_ (normalize-word-type datum bindings nominals source)]))
+
 (define (normalize-type source [bindings '()] [nominals (hasheq)])
   (normalize-word-type (syntax->datum source) bindings nominals source))
 
+(define (normalize-stack-type source [bindings '()] [nominals (hasheq)])
+  (normalize-stack-datum (syntax->datum source) bindings nominals source))
+
 (define (normalize-signature source [bindings '()] [nominals (hasheq)])
-  (define (normalize-value datum) (normalize-word-type datum bindings nominals source))
+  (define (normalize-value datum) (normalize-stack-datum datum bindings nominals source))
   (match (syntax->datum source)
     [`(⊸ ,args ... ,result)
      (define inputs
@@ -163,7 +213,7 @@
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
-      ['i32 'i32]
+      [(or 'i32 '0 '1) type]
       [(? symbol? name)
        (hash-ref substitutions name
                  (λ ()

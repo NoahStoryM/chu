@@ -800,4 +800,158 @@
           '((: bad (⊸ (Box (Box i32))))
             (define (bad)
               (let* ([eb (ebox)] [eb (ann eb (EBox (Box i32)))])
-                (put eb 3))))))
+                (put eb 3)))))
+  ;; --- Unboxed n-ary sums (⊕), additive zero (0), variant, match/variant, absurd ---
+
+  (test-case "Sum and zero normalization, non-flattening, and slot widths"
+    (check-equal? (normalize-stack-type #'0) '0)
+    (check-equal? (normalize-stack-type #'(⊕)) '0)
+    (check-equal? (normalize-stack-type #'(⊕ i32)) 'i32)
+    (check-equal? (normalize-stack-type #'(⊕ (⊕ i32 1) i32)) '(⊕ (⊕ i32 1) i32))
+    (check-equal? (normalize-stack-type #'(⊕ 0 i32)) '(⊕ 0 i32))
+    (check-equal? (type-slots '0) 0)
+    (check-equal? (type-slots '1) 0)
+    (check-equal? (type-slots 'i32) 1)
+    (check-equal? (type-slots '(⊕ 1 1)) 1)
+    (check-equal? (type-slots '(⊕ i32 i32)) 2)
+    (check-equal? (type-slots '(⊕ 1 (⊗ i32 i32))) 3)
+    (check-equal? (type-slots '(⊕ (⊕ i32 1) i32)) 3)
+    (check-equal? (type-slots '(⊕ 0 i32)) 2))
+
+  (test-case "Concrete copyability is distinct from Word-sized [t : Copy]"
+    (check-true (copyable-type? '0))
+    (check-true (copyable-type? '(⊕ 1 1)))
+    (check-true (copyable-type? '(⊕ i32 i32)))
+    (check-false (copyable-type? '(⊕ (Box i32) i32)))
+    (for ([type (in-list '(0 (⊕ 1 1) (⊕ i32 i32)))])
+      (check-false (word-type? type))
+      (check-false (kind-allows? 'Copy type))
+      (check-false (kind-allows? 'Word type))))
+
+  (test-case "Copyable unboxed sums can be copied and dropped in concrete code, but not auto-exported"
+    (define wat
+      (compile-datums
+       '((: use-twice (⊸ (⊕ i32 i32) (⊗ i32 i32)))
+         (define (use-twice s)
+           (let ([drop-copy s])
+             (values
+              (match/variant s [(0 x) x] [(1 y) y])
+              (match/variant s [(0 x) (+ x 1)] [(1 y) (+ y 1)]))))
+         (: drop-zero (⊸ 0 i32))
+         (define (drop-zero z) 42)
+         (: run (⊸ (⊗ i32 i32)))
+         (define (run) (use-twice (variant #:tag 0 10))))))
+    (check-regexp-match #rx"br_table" wat)
+    (check-regexp-match #rx"export \"run\"" wat)
+    (check-false (regexp-match? #rx"export \"use-twice\"" wat))
+    (check-false (regexp-match? #rx"export \"drop-zero\"" wat)))
+
+  (for ([bad-sum (in-list '(0 (⊕ 1 1) (⊕ i32 i32)))])
+    (reject (format "Multi-slot or zero copyable type ~s cannot instantiate ∀[t : Copy]" bad-sum)
+            #rx"dup: type parameter requires a Copy type"
+            (append copy-operations
+                    `((: bad (⊸ ,bad-sum (⊗ ,bad-sum ,bad-sum)))
+                      (define (bad x) (dup x))))))
+
+  (test-case "Unboxed sums support bidirectional inference, nested tags, linear payloads, and 1-ary match/variant"
+    (define wat
+      (compile-datums
+       '((: box (∀ (t) (⊸ t (Box t))))
+         (define (box v) (put (ebox) v))
+         (: unbox (∀ (t) (⊸ (Box t) t)))
+         (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
+         (: make-nested (⊸ i32 (⊕ (⊕ i32 1) i32)))
+         (define (make-nested flag)
+           (if flag
+               (variant #:tag 0 (variant #:tag 0 7))
+               (variant #:tag 0 (variant #:tag 1))))
+         (: read-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
+         (define (read-nested s)
+           (match/variant s
+             [(0 inner)
+              (match/variant inner
+                [(0 x) x]
+                [(1) 99])]
+             [(1 y) y]))
+         (: move-linear (⊸ (⊕ (Box i32) i32) i32))
+         (define (move-linear s)
+           (let ([forwarded s])
+             (match/variant forwarded
+               [(0 b) (unbox b)]
+               [(1 n) n])))
+         (: one-ary (⊸ i32))
+         (define (one-ary)
+           (match/variant (ann (variant #:tag 0 41) i32)
+             [(0 n) (+ n 1)])))))
+    (check-regexp-match #rx"br_table" wat)
+    (check-regexp-match #rx"export \"one-ary\"" wat))
+
+  (test-case "Live/Dead branch merging supports one Dead arm + one Live arm (including multi-value) and all Dead arms"
+    (define wat
+      (compile-datums
+       '((: one-dead (⊸ i32 (Box i32) (⊕ 0 i32) (⊗ i32 i32)))
+         (define (one-dead flag b s)
+           (match/variant s
+             [(0 z) (absurd z)]
+             [(1 x)
+              (let*-values ([(eb v) (take b)])
+                (debox eb)
+                (values x (+ v flag)))]))
+         (: all-dead (⊸ i32 (Box i32) 0 (⊗ i32 i32)))
+         (define (all-dead flag b z)
+           (if flag (absurd z) (match/variant z)))
+         (: side-effect-before-dead (⊸ (EBox i32) 0 i32))
+         (define (side-effect-before-dead eb z)
+           (begin (debox eb) (absurd z))))))
+    (check-regexp-match #rx"unreachable" wat)
+    (check-regexp-match #rx"call [$]free-4" wat))
+
+  (reject "0 is not 1: (match/variant (values)) is rejected"
+          #rx"match/variant with 0 branches requires a scrutinee of type 0, got 1"
+          '((: bad (⊸ i32))
+            (define (bad) (match/variant (values)))))
+  (reject "absurd rejects (values)"
+          #rx"match/variant with 0 branches requires a scrutinee of type 0, got 1"
+          '((: bad (⊸ i32))
+            (define (bad) (absurd (values)))))
+  (reject "0 has no constructor"
+          #rx"cannot construct a value of uninhabited type 0"
+          '((: bad (⊸ 0))
+            (define (bad) (variant #:tag 0))))
+  (reject "Cannot inject 0 args into arm 0 of (⊕ 0 i32)"
+          #rx"variant #:tag 0: expected 1 payload value"
+          '((: bad (⊸ (⊕ 0 i32)))
+            (define (bad) (variant #:tag 0))))
+  (reject "Unannotated (variant #:tag 0 7) does not degrade to (values 7)"
+          #rx"variant #:tag 0: cannot infer sum type"
+          '((: bad (⊸ i32))
+            (define (bad) (let ([x (variant #:tag 0 7)]) 0))))
+  (reject "Duplicate linear consumption before Dead is still rejected"
+          #rx"linear binding already consumed: eb"
+          '((: bad (⊸ (EBox i32) 0 i32))
+            (define (bad eb z) (begin (debox eb) (debox eb) (absurd z)))))
+  (reject "Linear unboxed sum cannot be leaked"
+          #rx"unused linear binding: s"
+          '((: bad (⊸ (⊕ (Box i32) i32) i32))
+            (define (bad s) 0)))
+  (reject "Linear unboxed sum cannot be duplicated"
+          #rx"linear binding already consumed: s"
+          '((: bad (⊸ (⊕ (Box i32) i32) (⊗ (⊕ (Box i32) i32) (⊕ (Box i32) i32))))
+            (define (bad s) (values s s))))
+  (reject "match/variant rejects missing tags"
+          #rx"non-exhaustive match/variant; missing tag[(]s[)]: 1"
+          '((: bad (⊸ (⊕ i32 1) i32))
+            (define (bad s) (match/variant s [(0 x) x]))))
+  (reject "match/variant rejects duplicate tags"
+          #rx"duplicate match/variant tag: 0"
+          '((: bad (⊸ (⊕ i32 1) i32))
+            (define (bad s) (match/variant s [(0 x) x] [(0 y) y] [(1) 0]))))
+  (reject "match/variant on 0 rejects non-empty branches"
+          #rx"match/variant on 0 requires 0 branches"
+          '((: bad (⊸ 0 i32))
+            (define (bad z) (match/variant z [(0) 0]))))
+  (for ([kw (in-list '(⊕ variant match/variant absurd))])
+    (reject (format "~a is reserved as a function name" kw)
+            #rx"reserved function name"
+            `((: ,kw (⊸ i32)) (define (,kw) 0))))
+)

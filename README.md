@@ -31,23 +31,25 @@ wasm-interp /tmp/chu-demo.wasm --run-all-exports
 ```
 
 Requiring a `#lang chu` module from Racket provides `wat` as a string. The
-generated Wasm exports monomorphic functions whose inputs and outputs are all scalars,
-including functions with zero inputs or multiple scalar outputs. The example
-exports `lifecycle`, `abs-demo`, and `nested-demo`.
+generated Wasm exports monomorphic functions whose inputs and outputs are all
+`i32` scalars, including functions with zero inputs or multiple scalar outputs.
+The example exports `lifecycle`, `abs-demo`, and `nested-demo`.
 
 ## Core Model (v0)
 
-Each by-value parameter or result occupies one Wasm `i32` slot. Chu calls this
-representation `Word`. Scalars (`i32`) and handles (`Box A` and `EBox A`) are
-Word types. `i32` is the only concrete type that allows implicit copying or
-dropping. Handles are linear even when they contain a copyable value.
+Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`) and handles
+(`Box A` and `EBox A`) are Word types. Chu also supports unboxed additive zero
+(`0`, also written `(⊕)`) and unboxed n-ary additive sums (`(⊕ T0 T1 ... Tn-1)`),
+which occupy `0` slots and `1 + max_i slots(Ti)` `i32` slots on the Wasm stack,
+respectively.
 
-Types use linear logic notation (`⊸`, `⊗`, `1`, `∀`), while terms follow Racket
-multi-value conventions (`values`, `let-values`, and prelude macros `let`,
-`let*`, `let*-values`, `begin`). All v0 first-order functions and primitives use
-linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗` and
-multiple outputs use `(⊗ ...)`. For zero inputs, use `(⊸ Ret)`, `(⊸ 1 Ret)`, or
-`(⊸ (⊗) Ret)`. For zero outputs, use `1` or `(⊗)` in the result position.
+Types use linear logic notation (`⊸`, `⊗`, `1`, `⊕`, `0`, `∀`), while terms
+follow Racket multi-value conventions (`values`, `let-values`, and prelude
+macros `let`, `let*`, `let*-values`, `begin`, `absurd`). All v0 first-order
+functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple
+inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)`. For zero inputs,
+use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`. For zero outputs, use `1` or
+`(⊗)` in the result position.
 
 Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
 stores callable signatures as `∀` schemes with explicit kinds, for example
@@ -58,7 +60,14 @@ an empty binder list, as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`.
 | :--- | :--- | :--- |
 | `Type` (default) | Word types in v0 | Exactly once |
 | `Word` | Types that occupy one four-byte Wasm slot | Exactly once |
-| `Copy` | Copyable Word types | May be used more than once or dropped |
+| `Copy` | Copyable **Word** types (`i32`, `[t : Copy]`) | May be used more than once or dropped |
+
+Concrete copyability is distinct from the Word-sized `[t : Copy]` quantifier:
+`0` is copyable, and `(⊕ T0 ... Tn-1)` is copyable iff every `Ti` is copyable,
+so copyable unboxed sums such as `(⊕ i32 i32)` can be duplicated or dropped in
+concrete code, while still being rejected by `∀ ([t : Copy])` (which requires a
+single-Word representation). Handles (`Box`, `EBox`) are linear even when they
+contain a copyable value.
 
 A bare binder `t` means `[t : Type]`. `Copy` satisfies both `Word` and `Type`,
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
@@ -96,14 +105,20 @@ as hygienic `syntax-rules` prelude macros.
 - `(let-values ([(id ...) rhs]) body)` binds zero or more results of one
   expression and evaluates a single body.
 - `(if test then else)` takes the then branch for any nonzero `i32`; both
-  branches must return the same Chu types and consume the same incoming linear
-  bindings.
+  branches must agree on Chu result types and incoming linear consumption
+  (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
-  `(ann (ebox) (EBox i32))` when `(ebox)` has no constraining use).
+  `(ann (ebox) (EBox i32))` or `(ann (variant #:tag 0 7) (⊕ i32 1))`).
+- `(variant #:tag k e ...)` constructs arm `k` of an unboxed sum against a
+  known expected type (from return signature, call argument, `ann`, or sibling
+  branch; unannotated `variant` is rejected rather than degrading to `values`).
+- `(match/variant expr [(k x ...) body ...+] ...)` eliminates an unboxed sum
+  via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
+  additive zero `0` with 0 branches (`unreachable`).
 - `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
   of a nominal `enum` or `struct` (see below).
 
-**Prelude Macros** (expanded to core `let-values` before type checking):
+**Prelude Macros** (expanded before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
   final expression's results; every earlier expression must return `1`.
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
@@ -111,10 +126,36 @@ as hygienic `syntax-rules` prelude macros.
   implicit `begin` body.
 - `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
   multi-value bindings in order with an implicit `begin` body.
+- `(absurd e)` expands to `(match/variant e)`, eliminating a value of type `0`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
-wraps at 32 bits, and `<` is signed. Multi-expression `define` and `match`
-bodies desugar like `begin`.
+wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
+`match/variant` bodies desugar like `begin`.
+
+### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
+
+- `0` (also written `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
+  constructor, distinct from `1` / `(values)`). Eliminating `e : 0` via
+  `(match/variant e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
+  marking the continuation `Dead` so remaining outer linear bindings are
+  vacuously satisfied on that path.
+- `(⊕ T)` normalizes to `T` (tagless 1-ary sum).
+- `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
+  `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
+  reorders `0` arms. Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
+  nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
+  followed by active payload slots and zero padding.
+
+```racket
+#lang chu
+
+(: unwrap-or-zero (⊸ (⊕ 0 (⊗ i32 i32) i32) i32))
+(define (unwrap-or-zero s)
+  (match/variant s
+    [(0 z)   (absurd z)]
+    [(1 a b) (+ a b)]
+    [(2 n)   n]))
+```
 
 ### Hygienic Macros (`define-syntax` / `syntax-rules`)
 

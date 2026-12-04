@@ -1216,4 +1216,29 @@
                [(1 n) n]))))))
     (check-regexp-match #rx"call \\$alloc-8" wat)
     (check-regexp-match #rx"call \\$free-8" wat))
+
+  (test-case "Dead put layout fallback defers to live constraints regardless of branch order"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: dead-first (⊸ (⊕ 0 i32) (Box (⊕ i32 1))))
+          (define (dead-first s)
+            (let ([eb (ebox)])
+              (match/variant s
+                [(0 z) (put eb (absurd z))]
+                [(1 n)
+                 (let*-values ([(b) (put eb n)]
+                               [(d n2) (take b)])
+                   (debox d)
+                   (put (ebox) (variant #:tag 0 n2)))])))
+          (: live-first (⊸ (⊕ 0 i32) (Box (⊕ i32 1))))
+          (define (live-first s)
+            (let ([eb (ebox)])
+              (match/variant s
+                [(1 n)
+                 (let*-values ([(b) (put eb n)]
+                               [(d n2) (take b)])
+                   (debox d)
+                   (put (ebox) (variant #:tag 0 n2)))]
+                [(0 z) (put eb (absurd z))]))))))))
 )

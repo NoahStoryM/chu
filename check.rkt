@@ -53,6 +53,7 @@
   (define links (make-hasheq))
   (define expressions '())
   (define instances '())
+  (define fallbacks '())
 
   (define (walk type)
     (define next (hash-ref links type #f))
@@ -614,7 +615,7 @@
             dead?]))
        (when (and any-dead? (not handle-dead?)
                   expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem))
-         (refine-from-expected! elem-var expected-elem))
+         (set! fallbacks (cons (cons elem-var expected-elem) fallbacks)))
        (record-heap-instance! 'Stack)
        (cond
          [any-dead?
@@ -662,6 +663,9 @@
   (define body-types (infer body env outputs #t))
   (unless (dead-expr? body)
     (unify-results! outputs body-types (expression-source body) (format "~a return" name)))
+  ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints.
+  (for ([fallback (in-list (reverse fallbacks))])
+    (refine-from-expected! (car fallback) (resolve (cdr fallback))))
   ;; Check producers before expressions that consume or forward their results.
   (for ([expr (in-list (reverse expressions))])
     (define raw (hash-ref results expr))

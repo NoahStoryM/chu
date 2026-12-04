@@ -11,8 +11,8 @@
          (struct-out checked-module))
 
 (struct checked-module (definitions results) #:transparent)
-(struct unknown ())
-(struct rigid (name))
+
+(define fixed-slot-primitives '(alloc free put take swap))
 
 (define primitive-types
   (hasheq 'alloc (normalize-scheme #'(∀ (t) (⊸ (Dest t))))
@@ -45,6 +45,7 @@
                         (values name (rigid name))))
   (define links (make-hasheq))
   (define expressions '())
+  (define instances '())
 
   (define (walk type)
     (define next (hash-ref links type #f))
@@ -52,19 +53,19 @@
 
   (define (resolve type)
     (match (walk type)
-      [`(,constructor ,element) `(,constructor ,(resolve element))]
+      [`(,constructor ,elements ...) `(,constructor ,@(map resolve elements))]
       [resolved resolved]))
 
   (define (show-type type)
     (match type
       [(? unknown?) '?]
       [(rigid name) name]
-      [`(,constructor ,element) `(,constructor ,(show-type element))]
+      [`(,constructor ,elements ...) `(,constructor ,@(map show-type elements))]
       [_ type]))
 
   (define (occurs? variable type)
     (match (walk type)
-      [`(,_ ,element) (occurs? variable element)]
+      [`(,_ ,elements ...) (ormap (lambda (element) (occurs? variable element)) elements)]
       [resolved (eq? variable resolved)]))
 
   (define (unify! expected actual source context)
@@ -80,8 +81,10 @@
         [(_ _) #:when (eq? left right) (void)]
         [((? unknown? variable) _) (bind! variable right)]
         [(_ (? unknown? variable)) (bind! variable left)]
-        [(`(,constructor ,left-element) `(,other ,right-element)) #:when (eq? constructor other)
-         (unify (walk left-element) (walk right-element))]
+        [(`(,constructor ,left-elements ...) `(,other ,right-elements ...))
+         #:when (and (eq? constructor other) (= (length left-elements) (length right-elements)))
+         (for ([left (in-list left-elements)] [right (in-list right-elements)])
+           (unify (walk left) (walk right)))]
         [(_ _)
          (raise-syntax-error
           'chu
@@ -103,7 +106,20 @@
       (hash-ref schemes name
                 (lambda ()
                   (raise-syntax-error 'chu (format "unknown function: ~a" name) source))))
-    (instantiate-signature scheme unknown))
+    (instantiate-signature
+     scheme
+     (lambda ()
+       (define variable (unknown))
+       (set! instances (cons (list name source variable) instances))
+       variable)))
+
+  (define (check-fixed-slot! callee payload source)
+    (define type (resolve payload))
+    (unless (and (word-type? type) (fixed-slot-layout? type))
+      (raise-syntax-error 'chu
+                          (format "~a: requires a Word payload with a known 4-byte fixed-slot layout, got ~s"
+                                  callee (show-type type))
+                          source)))
 
   (define (infer expr env)
     (match-define (expression form source) expr)
@@ -126,7 +142,10 @@
                                source))
          (for ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
            (define context (format "~a argument ~a" name index))
-           (unify! want (infer-single arg context) (expression-source arg) context))
+           (unify! want (infer-single arg context) (expression-source arg) context)
+           (when (and (= index 1) (memq name fixed-slot-primitives))
+             (match-define `(,_ ,payload) want)
+             (check-fixed-slot! name payload source)))
          outputs]
         [`(tensor ,args)
          (for/list ([arg (in-list args)]) (infer-single arg "tensor component"))]
@@ -158,10 +177,22 @@
                 (values param type)))
   (unify-results! outputs (infer body env) (expression-source body)
                   (format "~a return" name))
+  ;; A variable can be inferred through a handle without ever appearing by value.
+  ;; Check the original instantiations after unification has resolved their links.
+  (for ([instance (in-list instances)])
+    (match-define (list callee source variable) instance)
+    (cond
+      [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
+      [else
+       (define type (resolve variable))
+       (unless (word-type? type)
+         (raise-syntax-error 'chu
+                             (format "~a: type parameter requires a Word, got ~s" callee (show-type type))
+                             source))]))
   (define (unresolved? type)
     (match type
       [(? unknown?) #t]
-      [`(,_ ,element) (unresolved? element)]
+      [`(,_ ,elements ...) (ormap unresolved? elements)]
       [_ #f]))
   ;; Check producers before expressions that consume or forward their results.
   (for ([expr (in-list (reverse expressions))])
@@ -169,17 +200,17 @@
     (when (ormap unresolved? types)
       (define message
         (match (expression-form expr)
-          [`(call alloc ()) "alloc: cannot infer the element type; use (ann (alloc) (Dest T))"]
+          [`(call alloc ())
+           "alloc: cannot infer the element type for a 4-byte fixed slot; use (ann (alloc) (Dest T))"]
           [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
           [_ "cannot infer the expression type"]))
       (raise-syntax-error 'chu message (expression-source expr)))
     (hash-set! results expr types)))
 
 (define (check-linearity def results)
-  ;; Only a concrete i32 permits implicit copying or dropping.
   (define (available-add available binders types)
     (for/fold ([available available])
-              ([binder (in-list binders)] [type (in-list types)] #:unless (eq? type 'i32))
+              ([binder (in-list binders)] [type (in-list types)] #:unless (copyable-type? type))
       (set-add available binder)))
 
   (define (show-bindings binders)
@@ -198,7 +229,7 @@
       [`(const ,_) available]
       [`(var ,binder)
        (cond
-         [(equal? (hash-ref results expr) '(i32)) available]
+         [(copyable-type? (car (hash-ref results expr))) available]
          [(set-member? available binder) (set-remove available binder)]
          [else
           (raise-syntax-error 'chu

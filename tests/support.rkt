@@ -4,7 +4,7 @@
          racket/runtime-path
          "../main.rkt")
 
-(provide compile-datums demo-wat polymorphic-program)
+(provide compile-datums demo-wat polymorphic-program climb-program)
 
 (define (compile-datums forms)
   (compile-chu (map (lambda (form) (datum->syntax #f form)) forms)))
@@ -41,3 +41,20 @@
       (let ([slot (unbox (box (new-slot)))]
             [(⊗ inner n) (flip (unbox (put slot 17)) (box 31))])
         (⊗ n (unbox inner) (unbox (unbox (box (box 23)))))))))
+
+;; Polymorphic recursion fixture from the review in issue #3.
+(define climb-program
+  '((: box (∀ (t) (⊸ t (Box t))))
+    (define (box v) (put (alloc) v))
+    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (define (unbox b) (let ([(⊗ d v) (take b)] [(⊗) (free d)]) v))
+
+    (: climb (∀ (t) (⊸ i32 t t)))
+    (define (climb n x)
+      (if n (unbox (climb (- n 1) (box x))) (ann x t)))
+
+    (: probe (⊸ (⊗ i32 i32)))
+    (define (probe)
+      (let ([d (ann (alloc) (Dest i32))]
+            [b (put (climb 3 d) 37)])
+        (⊗ (climb 4 11) (unbox b))))))

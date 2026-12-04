@@ -46,8 +46,13 @@
 
 (define scalar-ops '((+ . i32.add) (- . i32.sub) (< . i32.lt_s)))
 
-(define (result-clause types)
-  (if (null? types) '() `((result ,@(map (lambda (_) 'i32) types)))))
+(define (wasm-value-type type names)
+  (unless (word-type? type names)
+    (raise-argument-error 'wasm-value-type "Word type" type))
+  'i32)
+
+(define (result-clause types [names '()])
+  (if (null? types) '() `((result ,@(map (lambda (type) (wasm-value-type type names)) types)))))
 
 ;; Wasm string escapes are byte-based, including for Unicode export names.
 (struct wat-name (symbol)
@@ -76,7 +81,7 @@
                #:do [(define-values (type-names arrow) (scheme-parts (definition-scheme def)))
                      (define-values (inputs outputs) (signature-parts arrow))]
                #:when (and (null? type-names)
-                           (andmap (lambda (type) (eq? type 'i32)) (append inputs outputs))))
+                           (andmap copyable-type? (append inputs outputs))))
       (define name (definition-name def))
       `(export ,(wat-name name) (func ,(hash-ref names name)))))
   (define out (open-output-string))
@@ -85,8 +90,8 @@
 
 (define (lower-function def names results)
   (match-define (definition name params scheme body _) def)
-  (define-values (_names arrow) (scheme-parts scheme))
-  (define-values (_inputs outputs) (signature-parts arrow))
+  (define-values (type-names arrow) (scheme-parts scheme))
+  (define-values (inputs outputs) (signature-parts arrow))
   (define next-local 0)
   (define (fresh-local!)
     (begin0 (string->symbol (format "$v~a" next-local))
@@ -162,7 +167,8 @@
                 (values param local)))
   (define code (lower body env))
   `(func ,(hash-ref names name)
-     ,@(for/list ([local (in-list param-names)]) `(param ,local i32))
-     ,@(result-clause outputs)
+     ,@(for/list ([local (in-list param-names)] [type (in-list inputs)])
+         `(param ,local ,(wasm-value-type type type-names)))
+     ,@(result-clause outputs type-names)
      ,@(for/list ([local (in-list (reverse locals))]) `(local ,local i32))
      ,@code))

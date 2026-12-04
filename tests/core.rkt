@@ -16,7 +16,7 @@
         (: done (⊸ 1))
         (define (done) (⊗))))
     (check-equal? (map definition-scheme
-                       (parse-module (map (lambda (form) (datum->syntax #f form)) forms)))
+                       (parse-module (map (λ (form) (datum->syntax #f form)) forms)))
                   '((∀ () (⊸ (⊗) (⊗ i32)))
                     (∀ () (⊸ (⊗ i32 i32) (⊗ i32 i32)))
                     (∀ () (⊸ (⊗) (⊗))))))
@@ -34,7 +34,7 @@
                                     #'(∀ ([t : Unrestricted]) (⊸ (Dest t)))
                                     #'(∀ (t) (⊸ (Dest u)))
                                     #'(∀ (t) (⊸ (Dest t t)))))])
-      (check-exn exn:fail:syntax? (lambda () (normalize-scheme malformed)))))
+      (check-exn exn:fail:syntax? (λ () (normalize-scheme malformed)))))
 
   (test-case "Zero-input signatures accept 1, the empty tensor, or no inputs"
     (for ([source (in-list (list #'(⊸ 1 (Dest i32))
@@ -66,17 +66,17 @@
   (test-case "All type keywords are reserved as quantifier names"
     (for ([name (in-list '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word))])
       (check-exn #rx"reserved type name"
-                 (lambda () (normalize-scheme #`(∀ (#,name) (⊸ i32)))))))
+                 (λ () (normalize-scheme #`(∀ (#,name) (⊸ i32)))))))
 
   (test-case "Direct signature instantiation checks the arrow and variable scope"
     (check-exn exn:fail:contract?
-               (lambda () (instantiate-signature '(∀ () (oops i32)) gensym)))
+               (λ () (instantiate-signature '(∀ () (oops i32)) gensym)))
     (check-exn #rx"substitute-type: unbound type variable"
-               (lambda () (instantiate-signature '(∀ () (⊸ (⊗) (⊗ (Box t)))) gensym))))
+               (λ () (instantiate-signature '(∀ () (⊸ (⊗) (⊗ (Box t)))) gensym))))
 
   (test-case "Climb lowers to a single self-recursive Wasm function"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums climb-program))))
-    (define functions (filter (lambda (field) (eq? (car field) 'func)) fields))
+    (define functions (filter (λ (field) (eq? (car field) 'func)) fields))
     (check-equal? (map cadr functions) '($alloc $free $f0 $f1 $f2 $f3))
     (check-regexp-match #rx"[(]call [$]f2[)]" (format "~s" (list-ref functions 4))))
 
@@ -103,7 +103,7 @@
                           [_ #f]))
         (cadr field)))
     (check-equal? user-functions '($f0 $f1 $f2 $f3 $f4))
-    (check-equal? (filter (lambda (field) (eq? (car field) 'export)) fields)
+    (check-equal? (filter (λ (field) (eq? (car field) 'export)) fields)
                   '((export "polymorphic-demo" (func $f4)))))
 
   (test-case "Quantified signatures share each parameter within one fresh instance"
@@ -121,13 +121,13 @@
   (test-case "The empty scheme instantiates its monomorphic arrow without fresh variables"
     (define arrow '(⊸ (⊗ (Box i32)) (⊗ (Dest i32) i32)))
     (check-equal? (instantiate-signature `(∀ () ,arrow)
-                                         (lambda () (fail-check "expected no fresh variables")))
+                                         (λ () (fail-check "expected no fresh variables")))
                   arrow))
 
   (test-case "Instantiation requires explicit binders in a signature scheme"
     (for ([noncanonical (in-list '((∀ (t) (⊸ (⊗) (⊗ (Dest t))))
                                     (⊸ (⊗ i32) (⊗ i32))))])
-      (check-exn exn:fail:contract? (lambda () (instantiate-signature noncanonical gensym)))))
+      (check-exn exn:fail:contract? (λ () (instantiate-signature noncanonical gensym)))))
 
   (test-case "Demo checks and emits scalar-only exports"
     (define wat (demo-wat))
@@ -157,7 +157,7 @@
 
   (test-case "Infer element types through sequential bindings and a later user call"
     (check-not-exn
-     (lambda ()
+     (λ ()
        (compile-datums
         '((: create (⊸ (Box i32)))
           (define (create) (let ([d (alloc)] [x 42]) (put d x)))
@@ -173,7 +173,7 @@
 
   (test-case "Branch ownership is compared after the condition"
     (check-not-exn
-     (lambda ()
+     (λ ()
        (compile-datums
         '((: condition (⊸ (Dest i32) i32))
           (define (condition scratch) (let ([(⊗) (free scratch)]) -1))
@@ -185,7 +185,7 @@
 
   (test-case "The two arms may consume the same bindings in different orders"
     (check-not-exn
-     (lambda ()
+     (λ ()
        (compile-datums
         '((: dispose (⊸ i32 (Dest i32) (Dest i32) 1))
           (define (dispose flag a b)
@@ -195,9 +195,10 @@
 
   (define (reject label message forms)
     (test-case label
-      (check-exn (lambda (exn) (and (exn:fail:syntax? exn)
-                                    (regexp-match? message (exn-message exn))))
-                 (lambda () (compile-datums forms)))))
+      (check-exn (λ (exn)
+                   (and (exn:fail:syntax? exn)
+                        (regexp-match? message (exn-message exn))))
+                 (λ () (compile-datums forms)))))
 
   (define aggregate '(Struct i32 (Box i32)))
   (reject "An aggregate cannot enter a parameter slot" #rx"expected a Word type"
@@ -216,6 +217,13 @@
             (define (keep b) b)
             (: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
             (define (bad b) (keep b))))
+  (reject "Deferred instantiation errors follow source order" #rx"keep-first: type parameter requires a Word"
+          `((: keep-first (∀ (t) (⊸ (Box t) (Box t))))
+            (define (keep-first b) b)
+            (: keep-second (∀ (t) (⊸ (Box t) (Box t))))
+            (define (keep-second b) b)
+            (: bad (⊸ (Box ,aggregate) (Box ,aggregate) (⊗ (Box ,aggregate) (Box ,aggregate))))
+            (define (bad a b) (⊗ (keep-first a) (keep-second b)))))
   (reject "Alloc rejects an aggregate inferred from its return type" #rx"alloc: requires.*4-byte fixed-slot layout"
           `((: bad (⊸ (Dest ,aggregate))) (define (bad) (alloc))))
   (reject "Alloc rejects an explicitly annotated aggregate" #rx"alloc: requires.*4-byte fixed-slot layout"

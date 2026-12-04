@@ -119,8 +119,9 @@
       ['i32 'i32]
       [(? symbol? name)
        (hash-ref substitutions name
-                 (lambda () (raise-arguments-error 'substitute-type "unbound type variable"
-                                                   "variable" name)))]
+                 (λ ()
+                   (raise-arguments-error 'substitute-type "unbound type variable"
+                                          "variable" name)))]
       [`(,constructor ,types ...) `(,constructor ,@(map substitute types))])))
 
 (define (instantiate-signature scheme fresh-type)

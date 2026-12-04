@@ -7,7 +7,7 @@
 (provide compile-datums demo-wat polymorphic-program climb-program)
 
 (define (compile-datums forms)
-  (compile-chu (map (lambda (form) (datum->syntax #f form)) forms)))
+  (compile-chu (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define-runtime-path demo "../examples/demo.rkt")
 
@@ -15,10 +15,10 @@
 ;; with Racket exercises the #lang entry point as well.
 (define (demo-wat)
   (call-with-input-file demo
-    (lambda (in)
+    (λ (in)
       (port-count-lines! in)
       (read-line in)
-      (compile-chu (port->list (lambda (in) (read-syntax demo in)) in)))))
+      (compile-chu (port->list (λ (in) (read-syntax demo in)) in)))))
 
 (define polymorphic-program
   '((: box (∀ (t) (⊸ t (Box t))))

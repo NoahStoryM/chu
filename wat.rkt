@@ -52,12 +52,12 @@
   'i32)
 
 (define (result-clause types [names '()])
-  (if (null? types) '() `((result ,@(map (lambda (type) (wasm-value-type type names)) types)))))
+  (if (null? types) '() `((result ,@(map (λ (type) (wasm-value-type type names)) types)))))
 
 ;; Wasm string escapes are byte-based, including for Unicode export names.
 (struct wat-name (symbol)
   #:property prop:custom-write
-  (lambda (name out mode)
+  (λ (name out mode)
     (write-char #\" out)
     (for ([byte (in-bytes (string->bytes/utf-8 (symbol->string (wat-name-symbol name))))])
       (cond
@@ -97,7 +97,7 @@
     (begin0 (string->symbol (format "$v~a" next-local))
       (set! next-local (add1 next-local))))
 
-  (define param-names (map (lambda (_) (fresh-local!)) params))
+  (define param-names (map (λ (_) (fresh-local!)) params))
   (define locals '())
   (define (new-local!)
     (define local (fresh-local!))
@@ -113,10 +113,10 @@
       [`(const ,n) `((i32.const ,n))]
       [`(var ,binder) `((local.get ,(hash-ref env binder)))]
       [`(ann ,value ,_) (lower value env)]
-      [`(tensor ,args) (append-map (lambda (arg) (lower arg env)) args)]
+      [`(tensor ,args) (append-map (λ (arg) (lower arg env)) args)]
       [`(let ,bindings ,rhs ,body)
        (define rhs-code (lower rhs env))
-       (define names (map (lambda (_) (new-local!)) bindings))
+       (define names (map (λ (_) (new-local!)) bindings))
        (define body-env
          (for/fold ([env env]) ([binder (in-list bindings)] [local (in-list names)])
            (hash-set env binder local)))
@@ -130,7 +130,7 @@
              (then ,@yes-code)
              (else ,@no-code)))]
       [`(call ,callee ,args)
-       (define operands (append-map (lambda (arg) (lower arg env)) args))
+       (define operands (append-map (λ (arg) (lower arg env)) args))
        (append operands (lower-call callee))]))
 
   (define (lower-call callee)

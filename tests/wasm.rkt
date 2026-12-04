@@ -81,12 +81,12 @@
        (define binary-path (build-path dir "program.wasm"))
        (dynamic-wind
          void
-         (lambda ()
+         (λ ()
            (display-to-file wat text-path)
            (run wat2wasm text-path "-o" binary-path)
            (when wasm-validate (run wasm-validate binary-path))
            (run wasm-interp "-V" "200000" "--run-all-exports" binary-path))
-         (lambda () (delete-directory/files dir))))
+         (λ () (delete-directory/files dir))))
 
      (define (check-exports output expected)
        (check-equal? (string-split output "\n") expected))

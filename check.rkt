@@ -65,7 +65,7 @@
 
   (define (occurs? variable type)
     (match (walk type)
-      [`(,_ ,elements ...) (ormap (lambda (element) (occurs? variable element)) elements)]
+      [`(,_ ,elements ...) (ormap (λ (element) (occurs? variable element)) elements)]
       [resolved (eq? variable resolved)]))
 
   (define (unify! expected actual source context)
@@ -104,11 +104,11 @@
   (define (call-signature name source)
     (define scheme
       (hash-ref schemes name
-                (lambda ()
+                (λ ()
                   (raise-syntax-error 'chu (format "unknown function: ~a" name) source))))
     (instantiate-signature
      scheme
-     (lambda ()
+     (λ ()
        (define variable (unknown))
        (set! instances (cons (list name source variable) instances))
        variable)))
@@ -179,7 +179,7 @@
                   (format "~a return" name))
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
-  (for ([instance (in-list instances)])
+  (for ([instance (in-list (reverse instances))])
     (match-define (list callee source variable) instance)
     (cond
       [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]

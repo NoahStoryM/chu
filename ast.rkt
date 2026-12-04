@@ -59,7 +59,7 @@
     [(? symbol? name)
      (define binder
        (hash-ref scope name
-                 (lambda () (raise-syntax-error 'chu "unbound variable" source))))
+                 (λ () (raise-syntax-error 'chu "unbound variable" source))))
      (expression `(var ,binder) source)]
     [`(,head ,clauses ,body) #:when (eq? (syntax-e head) 'let)
      (define bindings (syntax->list clauses))
@@ -112,7 +112,7 @@
     (define symbol (syntax-e name))
     (define scheme
       (hash-ref signatures symbol
-                (lambda () (raise-syntax-error 'chu "function requires a signature" name))))
+                (λ () (raise-syntax-error 'chu "function requires a signature" name))))
     (define bindings (parse-binders params source))
     (define-values (type-names arrow) (scheme-parts scheme))
     (define-values (inputs _) (signature-parts arrow))

@@ -2,7 +2,7 @@
 
 (require racket/list)
 
-(provide option-program snapshot-program list-program page-program)
+(provide option-program snapshot-program tagless-program list-program page-program)
 
 (define word-functions
   '((: box (∀ (t) (⊸ t (Box t))))
@@ -94,6 +94,51 @@
         [(long n old)
          (debox eb)
          (inspect-packet (long 31 (box 32)) n old)]))))
+
+(define tagless-program
+  `((enum (a) Packet (packet i32 a))
+    (enum (a) Unit (unit))
+    (struct pair-words ([x : i32] [y : i32]) #:type-name PairWords)
+    ,@word-functions
+
+    (: tagless-snapshot (⊸ (⊗ i32 i32 i32 i32)))
+    (define (tagless-snapshot)
+      (let ([slot (box 37)])
+        (match [slot (packet 11 slot)]
+          [(packet old-number old-box)
+           (match [eb (packet-put slot 99 (box 51))]
+             [(packet new-number new-box)
+              (debox eb)
+              (match [eb (pair-words 101 102)]
+                [(pair-words x y)
+                 (debox eb)
+                 (values (+ old-number x) (+ new-number y)
+                         (unbox old-box) (unbox new-box))])])])))
+
+    (: cycle-units (⊸ i32 1))
+    (define (cycle-units count)
+      (if (< count 1)
+          (values)
+          (match [eb (ann (unit) (Box (Unit i32)))]
+            [(unit)
+             (match [eb (unit-put eb)]
+               [(unit) (debox eb) (cycle-units (- count 1))])])))
+
+    ;; Exceed one page's allocation capacity while keeping call depth bounded.
+    (: cycle-unit-batches (⊸ i32 1))
+    (define (cycle-unit-batches count)
+      (if (< count 1)
+          (values)
+          (begin
+            (cycle-units 200)
+            (cycle-unit-batches (- count 1)))))
+
+    (: tagless-unit-probe (⊸ i32))
+    (define (tagless-unit-probe)
+      (let ([sentinel (box 23)])
+        (begin
+          (cycle-unit-batches 100)
+          (unbox sentinel))))))
 
 (define list-program
   `((enum (a) Listof (null) (cons a (Box (Listof a))))

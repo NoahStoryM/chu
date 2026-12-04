@@ -108,6 +108,11 @@
                         "pair-match-probe() => i32:7, i32:31, i32:9, i32:42"
                         "node-match-probe() => i32:77")))
 
+     (test-case "Tagless enums snapshot fields and recycle zero-field blocks"
+       (check-exports (compile-and-run (compile-datums tagless-program))
+                      '("tagless-snapshot() => i32:112, i32:201, i32:37, i32:51"
+                        "tagless-unit-probe() => i32:23")))
+
      (test-case "Recursive enums reverse in place and recycle among live mixed-size sentinels"
        (check-exports (compile-and-run (compile-datums list-program))
                       '("reverse-probe() => i32:9, i32:5, i32:2, i32:7"

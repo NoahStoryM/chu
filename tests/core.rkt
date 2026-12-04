@@ -36,6 +36,15 @@
                                     #'(∀ (t) (⊸ (Dest t t)))))])
       (check-exn exn:fail:syntax? (λ () (normalize-scheme malformed)))))
 
+  (test-case "Schemes preserve explicit kinds and default bare parameters to Type"
+    (define scheme (normalize-scheme #'(∀ (a [b : Type] [c : Word] [d : Copy])
+                                         (⊸ a b c d (⊗ a b c d)))))
+    (define-values (bindings arrow) (scheme-parts scheme))
+    (check-equal? bindings '([a : Type] [b : Type] [c : Word] [d : Copy]))
+    (check-equal? arrow '(⊸ (⊗ a b c d) (⊗ a b c d)))
+    (check-equal? (instantiate-signature scheme values)
+                  '(⊸ (⊗ Type Type Word Copy) (⊗ Type Type Word Copy))))
+
   (test-case "Zero-input signatures accept 1, the empty tensor, or no inputs"
     (for ([source (in-list (list #'(⊸ 1 (Dest i32))
                                  #'(⊸ (⊗) (Dest i32))
@@ -46,10 +55,15 @@
     (check-true (copyable-type? 'i32))
     (for ([type (in-list (list '(Box (Struct i32 (Box i32)))
                                '(Dest (Struct i32 (Box i32)))
-                               (rigid 't) (unknown)))])
+                               (rigid 't 'Type) (rigid 't 'Word) (unknown)))])
       (check-true (word-type? type))
       (check-false (copyable-type? type))
       (check-equal? (type-layout type) (layout 4 4 '())))
+    (define copy (rigid 't 'Copy))
+    (check-true (copyable-type? copy))
+    (check-true (word-type? copy))
+    (check-equal? (type-layout copy) (layout 4 4 '()))
+    (check-false (copyable-type? `(Box ,copy)))
     (check-true (word-type? 't '(t)))
     (check-false (word-type? '(Struct i32 (Box i32))))
     (check-false (copyable-type? '(Struct i32 (Box i32)))))
@@ -64,7 +78,7 @@
     (check-true (fixed-slot-layout? '(Box (Struct i32 (Box i32))))))
 
   (test-case "All type keywords are reserved as quantifier names"
-    (for ([name (in-list '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word))])
+    (for ([name (in-list '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word Copy))])
       (check-exn #rx"reserved type name"
                  (λ () (normalize-scheme #`(∀ (#,name) (⊸ i32)))))))
 
@@ -106,6 +120,12 @@
     (check-equal? (filter (λ (field) (eq? (car field) 'export)) fields)
                   '((export "polymorphic-demo" (func $f4)))))
 
+  (test-case "Copy bindings can be duplicated, discarded, peeked, and passed to Word and Type"
+    (define wat (compile-datums copy-kind-program))
+    (match-define `(module ,fields ...) (read (open-input-string wat)))
+    (check-equal? (filter (λ (field) (eq? (car field) 'export)) fields)
+                  '((export "copy-probe" (func $f8)))))
+
   (test-case "Quantified signatures share each parameter within one fresh instance"
     (define scheme '(∀ ([a : Type] [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
     (match-define `(⊸ (⊗ (Box (Dest ,a)) ,b) (⊗ ,result-b (Box ,result-a)))
@@ -121,7 +141,7 @@
   (test-case "The empty scheme instantiates its monomorphic arrow without fresh variables"
     (define arrow '(⊸ (⊗ (Box i32)) (⊗ (Dest i32) i32)))
     (check-equal? (instantiate-signature `(∀ () ,arrow)
-                                         (λ () (fail-check "expected no fresh variables")))
+                                         (λ (_) (fail-check "expected no fresh variables")))
                   arrow))
 
   (test-case "Instantiation requires explicit binders in a signature scheme"
@@ -251,7 +271,7 @@
   (reject "An abstract type cannot serve as a condition" #rx"if condition: expected i32, got t"
           '((: bad (∀ (t) (⊸ t i32)))
             (define (bad x) (if x 1 0))))
-  (reject "An abstract payload cannot be copied out of a box" #rx"peek argument 1: expected [(]Box i32[)], got [(]Box t[)]"
+  (reject "An abstract payload cannot be copied out of a box" #rx"peek: type parameter requires a Copy type, got t"
           '((: bad (∀ (t) (⊸ (Box t) (⊗ (Box t) t))))
             (define (bad b) (peek b))))
   (reject "An abstract type cannot be treated as a destination" #rx"free argument 1: expected [(]Dest [?][)], got t"
@@ -278,9 +298,37 @@
   (reject "A Dest cannot be peeked" #rx"peek argument 1: expected [(]Box"
           '((: bad (⊸ (Dest i32) (⊗ (Box i32) i32)))
             (define (bad d) (peek d))))
-  (reject "A nested box cannot be peeked" #rx"peek argument 1: expected [(]Box i32[)], got [(]Box [(]Box i32[)][)]"
+  (reject "A nested box cannot be peeked" #rx"peek: type parameter requires a Copy type, got [(]Box i32[)]"
           '((: bad (⊸ (Box (Box i32)) (⊗ (Box i32) i32)))
             (define (bad b) (peek b))))
+  (reject "An aggregate payload cannot be peeked" #rx"peek: type parameter requires a Copy type, got [(]Struct"
+          `((: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
+            (define (bad b) (let ([(⊗ b payload) (peek b)]) b))))
+  (reject "A Word binding cannot be duplicated" #rx"linear binding already consumed: x"
+          '((: bad (∀ ([t : Word]) (⊸ t (⊗ t t))))
+            (define (bad x) (⊗ x x))))
+  (reject "A Word binding cannot be dropped" #rx"unused linear binding: x"
+          '((: bad (∀ ([t : Word]) (⊸ t 1)))
+            (define (bad x) (⊗))))
+  (reject "A box stays linear even with a Copy payload" #rx"linear binding already consumed: b"
+          '((: bad (∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) (Box t)))))
+            (define (bad b) (⊗ b b))))
+  (reject "A Copy bound does not equate a rigid parameter with i32" #rx"bad return: expected i32, got t"
+          '((: bad (∀ ([t : Copy]) (⊸ t i32)))
+            (define (bad x) x)))
+
+  (for ([payload (in-list (list '(Box i32) '(Dest i32) `(Box ,aggregate) 't 't))]
+        [binders (in-list '(() () () ([t : Type]) ([t : Word])))])
+    (for ([case (in-list
+                 `((dup (⊸ ,payload (⊗ ,payload ,payload)) (x) (dup x))
+                   (drop (⊸ ,payload 1) (x) (drop x))
+                   (set-box (⊸ (Box ,payload) ,payload (Box ,payload)) (b x) (set-box b x))
+                   (peek (⊸ (Box ,payload) (⊗ (Box ,payload) ,payload)) (b) (peek b))))])
+      (match-define `(,callee ,arrow ,params ,body) case)
+      (reject (format "~a rejects ~s with binders ~s" callee payload binders)
+              (regexp (format "~a: type parameter requires a Copy type, got ~a"
+                              callee (regexp-quote (format "~s" payload))))
+              (append copy-operations `((: bad (∀ ,binders ,arrow)) (define (bad ,@params) ,body))))))
   (reject "A Box parameter cannot leak" #rx"unused linear binding: b"
           '((: bad (⊸ (Box i32) i32))
             (define (bad b) 0)))

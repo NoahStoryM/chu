@@ -40,20 +40,29 @@ exports `lifecycle`, `abs-demo`, and `nested-demo`.
 
 Each by-value parameter or result occupies one Wasm `i32` slot. Chu calls this
 representation `Word`. Scalars (`i32`) and handles (`Box A` and `Dest A`) are
-Word types. Only `i32` allows implicit copying or dropping. Handles are linear.
+Word types. `i32` is the only concrete type that allows implicit copying or
+dropping. Handles are linear even when they contain a copyable value.
 
 All v0 first-order functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)`. For zero inputs, use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`. For zero outputs, use `1` or `(⊗)` in the result position.
 
 Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
 stores callable signatures as `∀` schemes with explicit kinds, for example
-`(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. Both `t` and `[t : Type]`
-as quantifier binders range over Word types. A monomorphic entry uses an empty binder list,
-as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`. Each call infers its own
-instance of the scheme. A function body treats each quantified type parameter
-as a distinct abstract type and uses values of that type exactly once. The
-parameters are in scope in `ann`, as in `(ann (alloc) (Dest t))`. `peek`
-requires a `Box i32`. All instances of a polymorphic function share one Wasm
-function, including polymorphically recursive calls.
+`(∀ ([t : Type]) (⊸ (⊗) (⊗ (Dest t))))` for `alloc`. A monomorphic entry uses
+an empty binder list, as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`.
+
+| Kind | Allowed instances | Use inside a polymorphic body |
+| :--- | :--- | :--- |
+| `Type` (default) | Word types in v0 | Exactly once |
+| `Word` | Types that occupy one four-byte Wasm slot | Exactly once |
+| `Copy` | Copyable Word types | May be used more than once or dropped |
+
+A bare binder `t` means `[t : Type]`. `Copy` satisfies both `Word` and `Type`,
+so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
+signature permits it. Each call infers its type arguments by equality and
+then checks their kinds. Inside a polymorphic body, each type parameter is a
+distinct abstract type and can appear in annotations such as
+`(ann (alloc) (Dest t))`. All instances share one Wasm function, including
+polymorphically recursive calls.
 
 Primitive declarations use the same compact arrow syntax as user signatures.
 When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
@@ -66,7 +75,7 @@ When the primitive table is built, `(∀ (t) (⊸ (Dest t)))` expands to the
 | `swap` | `(⊸ (Box T) T (⊗ (Box T) T))` | Load old value, store new value, return `(ptr, old)` |
 | `take` | `(⊸ (Box T) (⊗ (Dest T) T))` | Load value; transition live box back to empty slot |
 | `free` | `(⊸ (Dest T) 1)` | Return empty slot address to allocator |
-| `peek` | `(⊸ (Box i32) (⊗ (Box i32) i32))` | Copy scalar value without emptying the box |
+| `peek` | `(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t)))` | Copy the payload and return it alongside the original box handle |
 
 Scalar arithmetic primitives (e.g., `+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`. `let` evaluates bindings sequentially (like `let*-values`) and destructures tensor values explicitly via `(⊗ ...)`, e.g., `(let ([(⊗ d v) (take b)]) ...)` and `(let ([(⊗) (free d)]) ...)`.
 
@@ -109,6 +118,11 @@ before bumping, and traps on exhaustion. A freed slot holds the free-list link.
   (let ([(⊗ d v) (take b)]
         [(⊗) (free d)])
     v))
+
+(: set-box (∀ ([t : Copy]) (⊸ (Box t) t (Box t))))
+(define (set-box b v)
+  (let ([(⊗ b2 _old) (swap b v)])
+    b2))
 
 (: inc-box (⊸ (Box i32) (Box i32)))
 (define (inc-box b)

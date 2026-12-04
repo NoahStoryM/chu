@@ -105,6 +105,10 @@
        (check-exports (compile-and-run (compile-datums climb-program))
                       '("probe() => i32:11, i32:37")))
 
+     (test-case "Copy polymorphism duplicates, drops, reads, and replaces a payload"
+       (check-exports (compile-and-run (compile-datums copy-kind-program))
+                      '("copy-probe() => i32:7, i32:7, i32:33")))
+
      (test-case "Compound operands run left to right at capacity, and freed slots are reused"
        (check-exports (compile-and-run (compile-datums order-program))
                       '("order-demo() => i32:11, i32:22"

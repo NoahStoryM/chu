@@ -20,7 +20,7 @@
           'swap  (normalize-scheme #'(∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
           'take  (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (Dest t) t))))
           'free  (normalize-scheme #'(∀ (t) (⊸ (Dest t) 1)))
-          'peek  (normalize-scheme #'(⊸ (Box i32) (⊗ (Box i32) i32)))
+          'peek  (normalize-scheme #'(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
           '+     (normalize-scheme #'(⊸ i32 i32 i32))
           '-     (normalize-scheme #'(⊸ i32 i32 i32))
           '<     (normalize-scheme #'(⊸ i32 i32 i32))))
@@ -34,15 +34,16 @@
       (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
   (for ([def (in-list definitions)])
-    (check-types def schemes results)
-    (check-linearity def results))
+    (define inputs (check-types def schemes results))
+    (check-linearity def inputs results))
   (checked-module definitions results))
 
 (define (check-types def schemes results)
   (match-define (definition name params scheme body _) def)
-  (define-values (type-names arrow) (scheme-parts scheme))
-  (define rigid-types (for/hasheq ([name (in-list type-names)])
-                        (values name (rigid name))))
+  (define-values (type-bindings arrow) (scheme-parts scheme))
+  (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
+                        (match-define `(,name : ,kind) binding)
+                        (values name (rigid name kind))))
   (define links (make-hasheq))
   (define expressions '())
   (define instances '())
@@ -59,7 +60,7 @@
   (define (show-type type)
     (match type
       [(? unknown?) '?]
-      [(rigid name) name]
+      [(rigid name _) name]
       [`(,constructor ,elements ...) `(,constructor ,@(map show-type elements))]
       [_ type]))
 
@@ -108,9 +109,9 @@
                   (raise-syntax-error 'chu (format "unknown function: ~a" name) source))))
     (instantiate-signature
      scheme
-     (λ ()
+     (λ (kind)
        (define variable (unknown))
-       (set! instances (cons (list name source variable) instances))
+       (set! instances (cons (list name source variable kind) instances))
        variable)))
 
   (define (check-fixed-slot! callee payload source)
@@ -119,6 +120,12 @@
       (raise-syntax-error 'chu
                           (format "~a: requires a Word payload with a known 4-byte fixed-slot layout, got ~s"
                                   callee (show-type type))
+                          source)))
+
+  (define (check-copy! callee type source)
+    (unless (copyable-type? type)
+      (raise-syntax-error 'chu
+                          (format "~a: type parameter requires a Copy type, got ~s" callee (show-type type))
                           source)))
 
   (define (infer expr env)
@@ -143,9 +150,15 @@
          (for ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
            (define context (format "~a argument ~a" name index))
            (unify! want (infer-single arg context) (expression-source arg) context)
-           (when (and (= index 1) (memq name fixed-slot-primitives))
-             (match-define `(,_ ,payload) want)
-             (check-fixed-slot! name payload source)))
+           (when (= index 1)
+             (cond
+               [(memq name fixed-slot-primitives)
+                (match-define `(,_ ,payload) want)
+                (check-fixed-slot! name payload source)]
+               [(eq? name 'peek)
+                (match-define `(Box ,payload) (resolve want))
+                (unless (unknown? payload)
+                  (check-copy! name payload (expression-source arg)))])))
          outputs]
         [`(tensor ,args)
          (for/list ([arg (in-list args)]) (infer-single arg "tensor component"))]
@@ -180,9 +193,10 @@
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
-    (match-define (list callee source variable) instance)
+    (match-define (list callee source variable kind) instance)
     (cond
       [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
+      [(eq? kind 'Copy) (check-copy! callee (resolve variable) source)]
       [else
        (define type (resolve variable))
        (unless (word-type? type)
@@ -205,9 +219,10 @@
           [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
           [_ "cannot infer the expression type"]))
       (raise-syntax-error 'chu message (expression-source expr)))
-    (hash-set! results expr types)))
+    (hash-set! results expr types))
+  inputs)
 
-(define (check-linearity def results)
+(define (check-linearity def inputs results)
   (define (available-add available binders types)
     (for/fold ([available available])
               ([binder (in-list binders)] [type (in-list types)] #:unless (copyable-type? type))
@@ -258,7 +273,5 @@
        (check-exit after-body binders)
        after-body]))
 
-  (match-define (definition _ params scheme body _) def)
-  (define-values (_names arrow) (scheme-parts scheme))
-  (define-values (inputs _) (signature-parts arrow))
+  (match-define (definition _ params _ body _) def)
   (check-exit (use body (available-add (seteq) params inputs)) params))

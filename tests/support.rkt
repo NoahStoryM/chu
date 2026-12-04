@@ -4,7 +4,8 @@
          racket/runtime-path
          "../main.rkt")
 
-(provide compile-datums demo-wat polymorphic-program climb-program)
+(provide compile-datums demo-wat polymorphic-program climb-program
+         copy-operations copy-kind-program)
 
 (define (compile-datums forms)
   (compile-chu (map (λ (form) (datum->syntax #f form)) forms)))
@@ -58,3 +59,39 @@
       (let ([d (ann (alloc) (Dest i32))]
             [b (put (climb 3 d) 37)])
         (⊗ (climb 4 11) (unbox b))))))
+
+(define copy-operations
+  '((: set-box (∀ ([t : Copy]) (⊸ (Box t) t (Box t))))
+    (define (set-box b v)
+      (let ([(⊗ b2 _old) (swap b v)]) b2))
+
+    (: dup (∀ ([t : Copy]) (⊸ t (⊗ t t))))
+    (define (dup x) (⊗ x x))
+
+    (: drop (∀ ([t : Copy]) (⊸ t 1)))
+    (define (drop x) (⊗))))
+
+(define copy-kind-program
+  (append
+   copy-operations
+   '((: box (∀ (t) (⊸ t (Box t))))
+     (define (box v) (put (alloc) v))
+     (: unbox (∀ (t) (⊸ (Box t) t)))
+     (define (unbox b) (let ([(⊗ d v) (take b)] [(⊗) (free d)]) v))
+
+     (: word-id (∀ ([t : Word]) (⊸ t t)))
+     (define (word-id x) x)
+     (: copy-round-trip (∀ ([t : Copy]) (⊸ t t)))
+     (define (copy-round-trip x) (word-id (unbox (box x))))
+
+     (: read-box (∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
+     (define (read-box b) (peek b))
+
+     (: copy-probe (⊸ (⊗ i32 i32 i32)))
+     (define (copy-probe)
+       (let ([(⊗ x y) (dup (copy-round-trip 7))]
+             [(⊗ b before) (read-box (box x))]
+             [b (set-box b (+ y 26))]
+             [(⊗ b after) (read-box b)]
+             [(⊗) (drop (unbox b))])
+         (⊗ x before after))))))

@@ -78,9 +78,9 @@
       (lower-function def names results)))
   (define exports
     (for/list ([def (in-list definitions)]
-               #:do [(define-values (type-names arrow) (scheme-parts (definition-scheme def)))
+               #:do [(define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
                      (define-values (inputs outputs) (signature-parts arrow))]
-               #:when (and (null? type-names)
+               #:when (and (null? type-bindings)
                            (andmap copyable-type? (append inputs outputs))))
       (define name (definition-name def))
       `(export ,(wat-name name) (func ,(hash-ref names name)))))
@@ -90,7 +90,8 @@
 
 (define (lower-function def names results)
   (match-define (definition name params scheme body _) def)
-  (define-values (type-names arrow) (scheme-parts scheme))
+  (define-values (type-bindings arrow) (scheme-parts scheme))
+  (define type-names (map car type-bindings))
   (define-values (inputs outputs) (signature-parts arrow))
   (define next-local 0)
   (define (fresh-local!)

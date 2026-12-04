@@ -1317,7 +1317,7 @@
     (define wat
       (compile-datums
        `(,aggregate-declaration
-         (enum (a) List-Node (nil) (cons a (Box (List-Node a))))
+         (enum (a) List-Node (null) (cons a (Box (List-Node a))))
          (: id (∀ (t) (⊸ t t)))
          (define (id x) x)
          (: pair-flip (∀ (a) (∀ (b) (⊸ a b (⊗ b a)))))
@@ -1325,7 +1325,7 @@
          (: free-list (⊸ (Box (List-Node i32)) 1))
          (define (free-list xs)
            (match [eb xs]
-             [(nil) (debox eb)]
+             [(null) (debox eb)]
              [(cons _h t) (debox eb) (free-list t)]))
          (: probe (⊸ i32))
          (define (probe)
@@ -1342,9 +1342,9 @@
                          [(n2 b2) ((inst-at (inst-at pair-flip 0 (Box i32)) 0 i32) b1 n1)]
                          [(eb2 v2) (take b2)]
                          [() (debox eb2)]
-                         [(xs) ((inst-at nil 0 i32))])
+                         [(xs) ((inst-at null 0 i32))])
              (match [eb xs]
-               [(nil) (debox eb)
+               [(null) (debox eb)
                       (+ (+ n2 v2)
                          (+ (match/values-at s1 [(0 k) k] [(1) 0])
                             (match/values-at s2 [(0 k) k] [(1) 0])))]
@@ -1402,7 +1402,7 @@
          (define-type (Option a) (⊕ a Unit))
          (define-type (Opt2 a) (Option (Option a)))
          (define-type (Listof a) (Box (List-Node a)))
-         (enum (a) List-Node (nil) (cons a (Listof a)))
+         (enum (a) List-Node (null) (cons a (Listof a)))
 
          (: unwrap-opt (⊸ (Option Int) Int))
          (define (unwrap-opt o)
@@ -1417,19 +1417,19 @@
          (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
          (define (rev-onto xs acc)
            (match [eb xs]
-             [(nil) (debox eb) acc]
+             [(null) (debox eb) acc]
              [(cons h t) (rev-onto t (cons-put eb h acc))]))
 
          (: sum-list (⊸ (Listof Int) Int))
          (define (sum-list xs)
            (match [eb xs]
-             [(nil) (debox eb) 0]
+             [(null) (debox eb) 0]
              [(cons h t) (debox eb) (+ h (sum-list t))]))
 
          (: probe (⊸ Int))
          (define (probe)
            (let* ([o (ann (values-at 0 (values-at 0 10)) (Opt2 Int))]
-                  [xs (rev-onto (cons 1 (cons 2 ((inst-at nil 0 Int)))) ((inst-at nil 0 Int)))])
+                  [xs (rev-onto (cons 1 (cons 2 ((inst-at null 0 Int)))) ((inst-at null 0 Int)))])
              (+ (unwrap-opt2 o) (sum-list xs)))))))
     (check-regexp-match #rx"export \"probe\"" wat))
 
@@ -1463,4 +1463,88 @@
           #rx"function name conflicts with a type alias"
           '((define-type Foo i32)
             (: Foo (⊸ i32)) (define (Foo) 0)))
+
+  ;; --- Sol review regressions (alias hygiene/validation) & finite type literals ---
+
+  (test-case "Type aliases preserve definition-site nominal bindings under shadowing ∀ binders"
+    (define wat
+      (compile-datums
+       '((struct point ([x : i32] [y : i32]) #:type-name Point)
+         (define-type P Point)
+         (: alloc (∀ (Point) (⊸ (EBox P))))
+         (define (alloc) (ebox))
+         (: probe (⊸ i32))
+         (define (probe) (begin (debox ((inst-at alloc 0 i32))) 42)))))
+    (check-regexp-match #rx"call [$]alloc-8" wat)
+    (check-regexp-match #rx"call [$]free-8" wat)
+    (check-false (regexp-match? #rx"[$]alloc-4" wat)))
+
+  (reject "Type alias parameters cannot capture free nominal names from another alias body"
+          #rx"id return: expected [(]Box i32[)], got [(]Box Point[)]"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (define-type P Point)
+            (define-type (A Point) P)
+            (: id (⊸ (Box (A i32)) (Box i32)))
+            (define (id b) b)))
+
+  (reject "define-type rejects non-identifier parameters after the first parameter"
+          #rx"expected [(]define-type Name Body[)]"
+          '((define-type (Bad a 3) a)
+            (: probe (⊸ (Bad i32 i32)))
+            (define (probe) 42)))
+
+  (reject "define-type validates unused type arguments in caller scope"
+          #rx"expected i32"
+          '((define-type (Ignore t) i32)
+            (: probe (⊸ (Ignore UnknownType)))
+            (define (probe) 42)))
+
+  (test-case "Finite type literals normalize identically to (⊕ 1 ... 1) across signatures, aliases, inst-at, and heap"
+    (check-equal? (normalize-stack-type #'3) '(⊕ 1 1 1))
+    (check-equal? (normalize-stack-type #'2) '(⊕ 1 1))
+    (check-equal? (normalize-stack-type #'1) '1)
+    (check-equal? (normalize-stack-type #'0) '0)
+    (check-equal? (normalize-signature #'(⊸ 3 i32))
+                  (normalize-signature #'(⊸ (⊕ 1 1 1) i32)))
+    (check-equal? (type-slots (normalize-stack-type #'3)) 1)
+    (check-equal? (type-layout (normalize-stack-type #'3)) (layout 4 4 '(0)))
+    (check-true (copyable-type? (normalize-stack-type #'3)))
+    (check-false (word-type? (normalize-stack-type #'3)))
+    (define wat
+      (compile-datums
+       '((define-type Tri 3)
+         (: index (⊸ Tri i32))
+         (define (index x)
+           (match/values-at x
+             [(0) 0]
+             [(1) 1]
+             [(2) 2]))
+         (: box-tri (⊸ i32))
+         (define (box-tri)
+           (let*-values ([(eb) ((inst-at ebox 0 3))]
+                         [(b) ((inst-at put 0 3) eb (values-at 2))]
+                         [(b t1) (peek b)]
+                         [(eb2 t2) (take b)])
+             (debox eb2)
+             (+ (index t1) (index t2)))))))
+    (check-regexp-match #rx"[(]func[ \n]+[$]f0[ \n]+[(]param [$]v0 i32[)][ \n]+[(]result i32[)]" wat)
+    (check-regexp-match #rx"call [$]alloc-4" wat))
+
+  (reject "Finite type literal rejects out-of-range values-at tag"
+          #rx"values-at tag 3 out of range for 3-arm sum"
+          '((: bad (⊸ 3))
+            (define (bad) (ann (values-at 3) 3))))
+
+  (reject "match/values-at on finite type literal 3 requires all three arms"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 2"
+          '((: bad (⊸ 3 i32))
+            (define (bad x)
+              (match/values-at x
+                [(0) 0]
+                [(1) 1]))))
+
+  (reject "Negative integer literal in type position is rejected"
+          #rx"expected i32"
+          '((: bad (⊸ -1 i32))
+            (define (bad x) 0)))
 )

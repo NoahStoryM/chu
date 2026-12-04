@@ -131,7 +131,7 @@ as hygienic `syntax-rules` prelude macros.
   and composes by nesting `((inst-at (inst-at f 0 i32) 0 (Box i32)) x y)`.
   Works on user `∀` functions, `ebox`/`debox` (any static-layout object type),
   `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
-  and polymorphic `struct`/`enum` operations (e.g. `((inst-at nil 0 i32))`).
+  and polymorphic `struct`/`enum` operations (e.g. `((inst-at null 0 i32))`).
 - `(values-at k e ...)` constructs arm `k` (a static non-negative integer literal)
   of an unboxed sum against a known expected type (from return signature, call
   argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
@@ -169,6 +169,12 @@ wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
   reorders `0` arms. Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
   nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
   followed by active payload slots and zero padding.
+- **Finite type literals (`Fin n`)**: An exact nonnegative integer `n` in type
+  position denotes the sum of `n` copies of `1` (`0` is empty sum, `1` is unit,
+  and `n ≥ 2` normalizes identically to `(⊕ 1 ... 1)` with `n` payload-free arms
+  and 1 `i32` tag slot). Usable in signatures, `define-type`, `ann`, `inst-at`,
+  and `Box`/`EBox` payloads; construct with `(values-at k)` and eliminate with
+  `match/values-at`.
 
 ```racket
 #lang chu
@@ -191,7 +197,7 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 - Parameterized: `(define-type (Option a) (⊕ a 1))`
 - Aliases may reference each other in any order and mutually reference nominal
   `struct`/`enum` types (e.g., `(define-type (Listof a) (Box (List-Node a)))`
-  with `(enum (a) List-Node (nil) (cons a (Listof a)))`), while direct or
+  with `(enum (a) List-Node (null) (cons a (Listof a)))`), while direct or
   indirect alias-only cycles are rejected.
 
 ### Hygienic Macros (`define-syntax` / `syntax-rules`)
@@ -283,7 +289,7 @@ variant's zero-based declaration index), with fields starting at offset 4 and
 block size four bytes times one plus the largest field count. Single-variant
 enums omit the tag—matching `struct` layout—with fields starting at offset 0
 and block size `(max 4 (* 4 arity))` so zero-field blocks still hold a free-list
-link. In `List-Node`, both `nil` and `cons` use 12-byte blocks. Bare enum types
+link. In `List-Node`, both `null` and `cons` use 12-byte blocks. Bare enum types
 stay in memory, including four-byte single-variant or tag-only enums.
 
 A variant `v` generates an allocating constructor `v` and an in-place
@@ -291,7 +297,7 @@ constructor `v-put` that takes an empty box first. Both evaluate arguments
 left to right. The allocating constructor evaluates every field before
 allocating, so a field expression can make room by releasing a block. A
 nullary constructor infers its type arguments from context. For an ambiguous
-call, use `(inst-at nil 0 i32)` or an annotation such as `(ann (nil) (Listof i32))`.
+call, use `(inst-at null 0 i32)` or an annotation such as `(ann (null) (Listof i32))`.
 
 `(match [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
 of an enum or struct and binds `eb` to the reclaimed `(EBox object)` across all
@@ -308,24 +314,24 @@ other branches on both outer linear consumption and result types.
 #lang chu
 
 (define-type (Listof a) (Box (List-Node a)))
-(enum (a) List-Node (nil) (cons a (Listof a)))
+(enum (a) List-Node (null) (cons a (Listof a)))
 
 (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (match [eb xs]
-    [(nil)            (debox eb) acc]
+    [(null)           (debox eb) acc]
     [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
 (: free-list (∀ ([a : Copy]) (⊸ (Listof a) 1)))
 (define (free-list xs)
   (match [eb xs]
-    [(nil)            (debox eb)]
+    [(null)           (debox eb)]
     [(cons head tail) (debox eb) (free-list tail)]))
 
 (: reverse-demo (⊸ 1))
 (define (reverse-demo)
-  (free-list (rev-onto (cons 2 (cons 5 (cons 9 ((inst-at nil 0 i32)))))
-                       (cons 7 ((inst-at nil 0 i32))))))
+  (free-list (rev-onto (cons 2 (cons 5 (cons 9 ((inst-at null 0 i32)))))
+                       (cons 7 ((inst-at null 0 i32))))))
 ```
 
 `rev-onto` turns `[2, 5, 9]` and `[7]` into `[9, 5, 2, 7]` by rewriting the

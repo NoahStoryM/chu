@@ -474,7 +474,7 @@ SOURCE
          '((define-type Int i32)
            (define-type (Option a) (⊕ a 1))
            (define-type (Listof a) (Box (List-Node a)))
-           (enum (a) List-Node (nil) (cons a (Listof a)))
+           (enum (a) List-Node (null) (cons a (Listof a)))
 
            (: swap-pair (∀ (a) (∀ (b) (⊸ a b (⊗ b a)))))
            (define (swap-pair x y) (values y x))
@@ -482,13 +482,13 @@ SOURCE
            (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
              (match [eb xs]
-               [(nil) (debox eb) acc]
+               [(null) (debox eb) acc]
                [(cons h t) (rev-onto t (cons-put eb h acc))]))
 
            (: sum-list (⊸ (Listof Int) Int))
            (define (sum-list xs)
              (match [eb xs]
-               [(nil) (debox eb) 0]
+               [(null) (debox eb) 0]
                [(cons h t) (debox eb) (+ h (sum-list t))]))
 
            (: alias-inst-probe (⊸ (⊗ Int Int Int)))
@@ -503,9 +503,35 @@ SOURCE
                                            10 (put (ebox) 25))]
                            [(eb-num v-box) (take b-num)]
                            [() (debox eb-num)]
-                           [(xs) (rev-onto (cons 3 (cons 7 (cons 11 ((inst-at nil 0 Int)))))
-                                           ((inst-at nil 0 Int)))])
+                           [(xs) (rev-onto (cons 3 (cons 7 (cons 11 ((inst-at null 0 Int)))))
+                                           ((inst-at null 0 Int)))])
                (values v1 (+ n-num v-box) (sum-list xs))))))
        (check-exports (compile-and-run (compile-datums alias-inst-program))
-                      '("alias-inst-probe() => i32:42, i32:35, i32:21")))]
+                      '("alias-inst-probe() => i32:42, i32:35, i32:21")))
+
+     (test-case "Finite type literals (Fin n) assemble and execute identically to n-way unit sums"
+       (define fin-program
+         '((define-type Bool 2)
+           (: index (⊸ 3 i32))
+           (define (index x)
+             (match/values-at x
+               [(0) 0]
+               [(1) 1]
+               [(2) 2]))
+           (: probe (⊸ i32))
+           (define (probe)
+             (index (ann (values-at 2) 3)))
+           (: bool-and-box-probe (⊸ (⊗ i32 i32)))
+           (define (bool-and-box-probe)
+             (let*-values ([(flag) (ann (values-at 1) Bool)]
+                           [(eb) ((inst-at ebox 0 3))]
+                           [(b) (put eb (values-at 1))]
+                           [(b t) (peek b)]
+                           [(eb2 t2) (take b)])
+               (debox eb2)
+               (values (match/values-at flag [(0) 10] [(1) 20])
+                       (+ (index t) (index t2)))))))
+       (check-exports (compile-and-run (compile-datums fin-program))
+                      '("probe() => i32:2"
+                        "bool-and-box-probe() => i32:20, i32:2")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

@@ -6,7 +6,7 @@
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) reserved-forms reserved-name?
-         word-type? copyable-type? scalar-type? kind-allows?
+         word-type? stack-type? copyable-type? scalar-type? kind-allows?
          type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
 ;; Both forms of type variable range over Word types.
@@ -37,6 +37,26 @@
     [(? symbol? name) (and (memq name names) #t)]
     [_ #f]))
 
+;; Valid stack channel types (Word, 0, 1, ⊗, ⊕; excludes nominal aggregates).
+(define (channel-type? type [names '()])
+  (match type
+    [(or '0 '1) #t]
+    [`(⊗ ,parts ...) (andmap (λ (part) (channel-type? part names)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (arm) (channel-type? arm names)) arms)]
+    [_ (word-type? type names)]))
+
+(define (zero-factor? type)
+  (match type
+    ['0 #t]
+    [`(⊗ ,parts ...) (ormap zero-factor? parts)]
+    [_ #f]))
+
+;; Stack-passable types valid for generalized Box/EBox value operations
+;; (excludes 0, 0-factor products, and nominal aggregates).
+(define (stack-type? type [names '()])
+  (and (channel-type? type names)
+       (not (zero-factor? type))))
+
 ;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
 (define (copyable-type? type)
   (match type
@@ -66,6 +86,16 @@
 (define (type-layout type [names '()])
   (match type
     [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
+    ['0 #f]
+    ['1 (layout 4 4 '())]
+    [`(⊗ ,_ ...)
+     (and (stack-type? type names)
+          (let ([slots (type-slots type names)])
+            (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
+    [`(⊕ ,_ ...)
+     (and (stack-type? type names)
+          (let ([slots (type-slots type names)])
+            (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
     [_ (and (word-type? type names) (layout 4 4 '()))]))
 
 (define (fixed-slot-layout? type)
@@ -115,7 +145,7 @@
     ['i32 'i32]
     [(? symbol? name) #:when (assq name bindings) name]
     [`(,constructor ,element) #:when (memq constructor '(Box EBox))
-     `(,constructor ,(normalize element))]
+     `(,constructor ,(normalize-object-datum element bindings nominals source))]
     [(? symbol? name) #:when (hash-has-key? nominals name)
      (nominal-instance (hash-ref nominals name) '())]
     [`(,name ,args ...) #:when (hash-has-key? nominals name)
@@ -153,6 +183,20 @@
     [`(⊕ ,arms ...)
      `(⊕ ,@(map (λ (arm) (normalize-channel-datum arm bindings nominals source)) arms))]
     [_ (normalize-word-type datum bindings nominals source)]))
+
+(define (normalize-object-datum datum bindings nominals source)
+  (define normalized
+    (match datum
+      [(? symbol? name) #:when (hash-has-key? nominals name)
+       (normalize-value-type datum bindings nominals source)]
+      [`(,name ,_ ...) #:when (hash-has-key? nominals name)
+       (normalize-value-type datum bindings nominals source)]
+      [_ (normalize-channel-datum datum bindings nominals source)]))
+  (when (zero-factor? normalized)
+    (raise-syntax-error 'chu
+                        (format "Box and EBox cannot contain uninhabited type ~s" (type-datum normalized))
+                        source))
+  normalized)
 
 (define (normalize-type source [bindings '()] [nominals (hasheq)])
   (normalize-word-type (syntax->datum source) bindings nominals source))

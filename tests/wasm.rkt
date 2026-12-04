@@ -426,10 +426,34 @@ SOURCE
                (values (eval-nested old-n)
                        (eval-nested new-n)
                        (match/variant ls [(0 inner) (unbox inner)] [(1 n) n])
-                       (match/variant zs [(0 z) (absurd z)] [(1 n) n]))))))
+                       (match/variant zs [(0 z) (absurd z)] [(1 n) n]))))
+
+           ;; 5. Deferred peek copyability, contextual put refinement, dead put, and zero-factor sum arm
+           (: none-box (∀ (t) (⊸ (Box (⊕ t 1)))))
+           (define (none-box) (put (ebox) (variant #:tag 1)))
+           (: empty-opt (∀ (t) (⊸ (EBox (⊕ t 1)))))
+           (define (empty-opt) (ebox))
+           (: wrap-opt (⊸ (Box (⊕ i32 1))))
+           (define (wrap-opt) (put (empty-opt) (variant #:tag 0 (variant #:tag 0 42))))
+           (: dead-put (⊸ 0 (Box (⊗ i32 i32))))
+           (define (dead-put z) (put (ebox) (absurd z) 17))
+           (: review-regressions-probe (⊸ (⊗ i32 i32 i32)))
+           (define (review-regressions-probe)
+             (let*-values ([(b1 s1) (peek (none-box))]
+                           [(eb1 _s1b) (take b1)]
+                           [() (debox eb1)]
+                           [(eb2 s2) (take (wrap-opt))]
+                           [() (debox eb2)]
+                           [(b3) (put (ann (ebox) (EBox (⊕ (⊗ 0 i32) i32))) (variant #:tag 1 88))]
+                           [(eb3 s3) (take b3)]
+                           [() (debox eb3)])
+               (values (match/variant s1 [(0 n) (+ n 1)] [(1) 42])
+                       (match/variant s2 [(0 n) n] [(1) 0])
+                       (match/variant s3 [(0 z _n) (absurd z)] [(1 n) n]))))))
        (check-exports (compile-and-run (compile-datums heap-sum-program))
                       '("unit-box-probe() => i32:77"
                         "tuple-box-probe() => i32:30, i32:40, i32:11, i32:15"
                         "sum-overwrite-probe() => i32:333, i32:1000, i32:1700, i32:55"
-                        "nested-and-linear-box-probe() => i32:15, i32:20, i32:91, i32:64")))]
+                        "nested-and-linear-box-probe() => i32:15, i32:20, i32:91, i32:64"
+                        "review-regressions-probe() => i32:42, i32:42, i32:88")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

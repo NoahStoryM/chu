@@ -1161,4 +1161,59 @@
               (define (keep b) b)
               (: bad (⊸ (Box ,non-word) (Box ,non-word)))
               (define (bad b) (keep b)))))
+
+  (test-case "Deferred peek copyability on partially inferred aggregate elements"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: none-box (∀ (t) (⊸ (Box (⊕ t 1)))))
+          (define (none-box) (put (ebox) (variant #:tag 1)))
+          (: inspect (⊸ (⊗ (Box (⊕ i32 1)) (⊕ i32 1))))
+          (define (inspect) (peek (none-box)))
+          (: inspect-later (⊸ i32))
+          (define (inspect-later)
+            (let*-values ([(b s) (peek (none-box))]
+                          [(eb _) (take b)])
+              (debox eb)
+              (match/variant s
+                [(0 n) (+ n 1)]
+                [(1) 42]))))))))
+
+  (reject "Deferred peek copyability still rejects aggregate element resolved to linear handle"
+          #rx"peek: type parameter requires a Copy type"
+          '((: none-box (∀ (t) (⊸ (Box (⊕ t 1)))))
+            (define (none-box) (put (ebox) (variant #:tag 1)))
+            (: bad (⊸ (⊗ (Box (⊕ (Box i32) 1)) (⊕ (Box i32) 1))))
+            (define (bad) (peek (none-box)))))
+
+  (test-case "Contextual return layout refines partial put destination and dead put allocation"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: empty (∀ (t) (⊸ (EBox (⊕ t 1)))))
+          (define (empty) (ebox))
+          (: wrap (⊸ (Box (⊕ i32 1))))
+          (define (wrap) (put (empty) (variant #:tag 0 (variant #:tag 0 42))))))))
+    (define dead-wat
+      (compile-datums
+       '((: dead-put (⊸ 0 (Box (⊗ i32 i32))))
+         (define (dead-put z) (put (ebox) (absurd z) 17)))))
+    (check-regexp-match #rx"\\(func \\$f0 \\(result i32\\) \\(call \\$alloc-8\\) \\(unreachable\\)\\)" dead-wat))
+
+  (test-case "Sum with zero-factor product arm has consistent normalization and layout"
+    (check-equal? (type-layout '(⊕ (⊗ 0 i32) i32)) (layout 8 4 '(0 4)))
+    (define wat
+      (compile-datums
+       '((: drop-sum (⊸ (EBox (⊕ (⊗ 0 i32) i32)) 1))
+         (define (drop-sum eb) (debox eb))
+         (: roundtrip (⊸ i32))
+         (define (roundtrip)
+           (let*-values ([(b) (put (ann (ebox) (EBox (⊕ (⊗ 0 i32) i32))) (variant #:tag 1 99))]
+                         [(eb s) (take b)])
+             (debox eb)
+             (match/variant s
+               [(0 z _n) (absurd z)]
+               [(1 n) n]))))))
+    (check-regexp-match #rx"call \\$alloc-8" wat)
+    (check-regexp-match #rx"call \\$free-8" wat))
 )

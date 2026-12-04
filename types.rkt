@@ -37,14 +37,25 @@
     [(? symbol? name) (and (memq name names) #t)]
     [_ #f]))
 
-;; Stack-passable types valid for generalized Box/EBox value operations (excludes 0 and nominal aggregates).
-(define (stack-type? type [names '()])
+;; Valid stack channel types (Word, 0, 1, ⊗, ⊕; excludes nominal aggregates).
+(define (channel-type? type [names '()])
   (match type
-    ['1 #t]
-    ['0 #f]
-    [`(⊗ ,parts ...) (andmap (λ (part) (stack-type? part names)) parts)]
-    [`(⊕ ,arms ...) (andmap (λ (arm) (or (eq? arm '0) (stack-type? arm names))) arms)]
+    [(or '0 '1) #t]
+    [`(⊗ ,parts ...) (andmap (λ (part) (channel-type? part names)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (arm) (channel-type? arm names)) arms)]
     [_ (word-type? type names)]))
+
+(define (zero-factor? type)
+  (match type
+    ['0 #t]
+    [`(⊗ ,parts ...) (ormap zero-factor? parts)]
+    [_ #f]))
+
+;; Stack-passable types valid for generalized Box/EBox value operations
+;; (excludes 0, 0-factor products, and nominal aggregates).
+(define (stack-type? type [names '()])
+  (and (channel-type? type names)
+       (not (zero-factor? type))))
 
 ;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
 (define (copyable-type? type)
@@ -77,12 +88,12 @@
     [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
     ['0 #f]
     ['1 (layout 4 4 '())]
-    [`(⊗ ,parts ...)
-     (and (andmap (λ (part) (stack-type? part names)) parts)
+    [`(⊗ ,_ ...)
+     (and (stack-type? type names)
           (let ([slots (type-slots type names)])
             (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
-    [`(⊕ ,arms ...)
-     (and (andmap (λ (arm) (or (eq? arm '0) (stack-type? arm names))) arms)
+    [`(⊕ ,_ ...)
+     (and (stack-type? type names)
           (let ([slots (type-slots type names)])
             (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
     [_ (and (word-type? type names) (layout 4 4 '()))]))
@@ -172,12 +183,6 @@
     [`(⊕ ,arms ...)
      `(⊕ ,@(map (λ (arm) (normalize-channel-datum arm bindings nominals source)) arms))]
     [_ (normalize-word-type datum bindings nominals source)]))
-
-(define (zero-factor? type)
-  (match type
-    ['0 #t]
-    [`(⊗ ,parts ...) (ormap zero-factor? parts)]
-    [_ #f]))
 
 (define (normalize-object-datum datum bindings nominals source)
   (define normalized

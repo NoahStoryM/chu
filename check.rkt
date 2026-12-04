@@ -149,6 +149,20 @@
             primary fallback)]
       [else primary]))
 
+  (define (refine-from-expected! actual expected)
+    (when expected
+      (let loop ([a (walk actual)] [e (walk expected)])
+        (match* (a e)
+          [(_ _) #:when (eq? a e) (void)]
+          [((? unknown? var) _)
+           (unless (or (unknown? e) (occurs? var e))
+             (hash-set! links var e))]
+          [(`(,c1 ,as ...) `(,c2 ,es ...))
+           #:when (and (eq? c1 c2) (= (length as) (length es)))
+           (for ([a (in-list as)] [e (in-list es)])
+             (loop (walk a) (walk e)))]
+          [(_ _) (void)]))))
+
   (define (merge-branch-types current actual source context)
     (cond
       [(or (not current) (eq? current 'dead)) actual]
@@ -563,11 +577,16 @@
                                   (format "~a: expected ~a argument(s), got ~a"
                                           name (add1 (length want-payloads)) (length args))
                                   source))
+            (define expected-payloads
+              (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem)
+                   (unpack-channel-type expected-elem)))
+            (define hint-payloads (combine-expected want-payloads expected-payloads))
             (for/fold ([d handle-dead?]) ([arg (in-list payload-args)]
                                           [want (in-list want-payloads)]
+                                          [hint (in-list hint-payloads)]
                                           [index (in-naturals 2)])
               (define context (format "~a argument ~a" name index))
-              (define got (infer-single arg context want (and reachable? (not d))))
+              (define got (infer-single arg context hint (and reachable? (not d))))
               (unless (eq? got 'dead)
                 (unify! want got (expression-source arg) context))
               (or d (dead-expr? arg)))]
@@ -593,6 +612,9 @@
                       (if (pair? payload-args) (expression-source (car payload-args)) source)
                       (format "~a argument 2" name)))
             dead?]))
+       (when (and any-dead? (not handle-dead?)
+                  expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem))
+         (refine-from-expected! elem-var expected-elem))
        (record-heap-instance! 'Stack)
        (cond
          [any-dead?
@@ -619,9 +641,12 @@
                  (format "~a argument 1" name)))
        (define resolved-elem (resolve elem-var))
        (when (and (not handle-dead?) (not (unknown? resolved-elem)))
-         (if (eq? name 'peek)
-             (check-peek-payload! resolved-elem (expression-source handle-arg))
-             (check-stack-payload! name resolved-elem source)))
+         (cond
+           [(eq? name 'peek)
+            (when (or (not (stack-type? resolved-elem)) (not (unresolved? resolved-elem)))
+              (check-peek-payload! resolved-elem (expression-source handle-arg)))]
+           [else
+            (check-stack-payload! name resolved-elem source)]))
        (record-heap-instance! (if (eq? name 'peek) 'Peek 'Stack))
        (cond
          [handle-dead?

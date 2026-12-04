@@ -170,11 +170,12 @@ wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
   nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
   followed by active payload slots and zero padding.
 - **Finite type literals (`Fin n`)**: An exact nonnegative integer `n` in type
-  position denotes the sum of `n` copies of `1` (`0` is empty sum, `1` is unit,
-  and `n ≥ 2` normalizes identically to `(⊕ 1 ... 1)` with `n` payload-free arms
-  and 1 `i32` tag slot). Usable in signatures, `define-type`, `ann`, `inst-at`,
-  and `Box`/`EBox` payloads; construct with `(values-at k)` and eliminate with
-  `match/values-at`.
+  position is the canonical form of the `n`-way sum of `1`s (`0` is empty sum,
+  `1` is unit, and `(⊕ 1 ... 1)` with `n ≥ 2` arms normalizes to the integer `n`
+  directly in $O(1)$ space rather than expanding). For `n ≥ 2`, it occupies 1
+  `i32` tag slot and 0 payload slots. Usable in signatures, `define-type`, `ann`,
+  `inst-at`, and `Box`/`EBox` payloads; construct with `(values-at k)` and
+  eliminate with `match/values-at`.
 
 ```racket
 #lang chu

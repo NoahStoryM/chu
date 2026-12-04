@@ -1499,17 +1499,30 @@
             (: probe (⊸ (Ignore UnknownType)))
             (define (probe) 42)))
 
-  (test-case "Finite type literals normalize identically to (⊕ 1 ... 1) across signatures, aliases, inst-at, and heap"
-    (check-equal? (normalize-stack-type #'3) '(⊕ 1 1 1))
-    (check-equal? (normalize-stack-type #'2) '(⊕ 1 1))
-    (check-equal? (normalize-stack-type #'1) '1)
-    (check-equal? (normalize-stack-type #'0) '0)
+  (test-case "Finite type literals are the canonical form of (⊕ 1 ... 1) across signatures, aliases, inst-at, and heap"
+    (check-equal? (normalize-stack-type #'3) 3)
+    (check-equal? (normalize-stack-type #'(⊕ 1 1 1)) 3)
+    (check-equal? (normalize-stack-type #'2) 2)
+    (check-equal? (normalize-stack-type #'(⊕ 1 1)) 2)
+    (check-equal? (normalize-stack-type #'1) 1)
+    (check-equal? (normalize-stack-type #'0) 0)
+    (check-equal? (normalize-stack-type #'1000000) 1000000)
+    (check-equal? (normalize-signature #'(⊸ 3 i32)) '(⊸ 3 (⊕ (⊗ i32))))
     (check-equal? (normalize-signature #'(⊸ 3 i32))
                   (normalize-signature #'(⊸ (⊕ 1 1 1) i32)))
-    (check-equal? (type-slots (normalize-stack-type #'3)) 1)
-    (check-equal? (type-layout (normalize-stack-type #'3)) (layout 4 4 '(0)))
-    (check-true (copyable-type? (normalize-stack-type #'3)))
-    (check-false (word-type? (normalize-stack-type #'3)))
+    (check-equal? (type-slots 3) 1)
+    (check-equal? (type-slots 1000000) 1)
+    (check-equal? (type-layout 3) (layout 4 4 '(0)))
+    (check-equal? (type-layout 1000000) (layout 4 4 '(0)))
+    (check-true (copyable-type? 3))
+    (check-false (word-type? 3))
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: make-big (⊸ 1000000))
+          (define (make-big) (values-at 999999))
+          (: box-big (⊸ (Box 1000000)))
+          (define (box-big) (put (ebox) (make-big)))))))
     (define wat
       (compile-datums
        '((define-type Tri 3)

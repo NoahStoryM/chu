@@ -45,7 +45,7 @@
 ;; Valid stack channel types (Word, 0, 1, ⊗, ⊕; excludes nominal aggregates).
 (define (channel-type? type [names '()])
   (match type
-    [(or '0 '1) #t]
+    [(? exact-nonnegative-integer?) #t]
     [`(⊗ ,parts ...) (andmap (λ (part) (channel-type? part names)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (arm) (channel-type? arm names)) arms)]
     [_ (word-type? type names)]))
@@ -65,7 +65,7 @@
 ;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
 (define (copyable-type? type)
   (match type
-    [(or 'i32 '0 '1 (rigid _ 'Copy)) #t]
+    [(or 'i32 (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(⊗ ,parts ...) (andmap copyable-type? parts)]
     [`(⊕ ,arms ...) (andmap copyable-type? arms)]
     [_ #f]))
@@ -93,6 +93,7 @@
     [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
     ['0 #f]
     ['1 (layout 4 4 '())]
+    [(? exact-nonnegative-integer?) (layout 4 4 '(0))]
     [`(⊗ ,_ ...)
      (and (stack-type? type names)
           (let ([slots (type-slots type names)])
@@ -111,6 +112,7 @@
 (define (type-slots type [names '()])
   (match type
     [(or '0 '1) 0]
+    [(? exact-nonnegative-integer?) 1]
     [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
     [`(⊕ ,arms ...)
      (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))]
@@ -131,10 +133,17 @@
     [(list single) single]
     [_ `(⊗ ,@parts)]))
 
+(define (sop-type? type)
+  (or (and (exact-nonnegative-integer? type) (>= type 2))
+      (match type
+        [`(⊕ (⊗ ,_ ...) ...) #t]
+        [_ #f])))
+
 (define (channel->sop type)
   (match type
     ['0 '(⊕)]
     ['1 '(⊕ (⊗))]
+    [(? exact-nonnegative-integer? n) n]
     [`(⊗ ,parts ...) `(⊕ (⊗ ,@parts))]
     [`(⊕ ,arms ...)
      `(⊕ ,@(map (λ (arm) `(⊗ ,@(unpack-channel-type arm))) arms))]
@@ -143,10 +152,13 @@
 (define (sop->channel-list sop)
   (match sop
     ['(⊕) '(0)]
+    [(? exact-nonnegative-integer? n) (list n)]
     [`(⊕ (⊗ ,parts ...)) parts]
     [`(⊕ (⊗ ,arm-parts ...) ...)
-     (list `(⊕ ,@(map pack-product arm-parts)))]
-    [_ (raise-argument-error 'sop->channel-list "(⊕ (⊗ ...) ...)" sop)]))
+     (list (if (andmap null? arm-parts)
+               (length arm-parts)
+               `(⊕ ,@(map pack-product arm-parts))))]
+    [_ (raise-argument-error 'sop->channel-list "(⊕ (⊗ ...) ...) or natural >= 2" sop)]))
 
 (define (make-signature in-sop out-sop)
   `(⊸ ,in-sop ,out-sop))
@@ -304,10 +316,7 @@
   (define (norm d [te type-env] [act active])
     (normalize-channel-datum d te kind-env nominals aliases source act))
   (match datum
-    ['0 '0]
-    ['1 '1]
-    [(? exact-nonnegative-integer? n)
-     `(⊕ ,@(make-list n '1))]
+    [(? exact-nonnegative-integer? n) n]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (define val (hash-ref type-env name))
      (unless (channel-type? val (map car kind-env))
@@ -331,7 +340,10 @@
     [`(⊕) '0]
     [`(⊕ ,single) (norm single)]
     [`(⊕ ,arms ...)
-     `(⊕ ,@(map norm arms))]
+     (define normalized-arms (map norm arms))
+     (if (andmap (λ (arm) (eq? arm '1)) normalized-arms)
+         (length normalized-arms)
+         `(⊕ ,@normalized-arms))]
     [_ (normalize-word-type datum type-env kind-env nominals aliases source active)]))
 
 (define (normalize-inst-datum datum type-env kind-env nominals aliases source [active '()])
@@ -418,9 +430,9 @@
 
 (define (signature-parts type)
   (match type
-    [`(⊸ ,(and in-sop `(⊕ (⊗ ,_ ...) ...)) ,(and out-sop `(⊕ (⊗ ,_ ...) ...)))
+    [`(⊸ ,(? sop-type? in-sop) ,(? sop-type? out-sop))
      (values (sop->channel-list in-sop) (sop->channel-list out-sop))]
-    [_ (raise-argument-error 'signature-parts "(⊸ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...))" type)]))
+    [_ (raise-argument-error 'signature-parts "(⊸ SOP SOP)" type)]))
 
 (define (scheme-parts scheme)
   (match scheme
@@ -432,7 +444,7 @@
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
-      [(or 'i32 '0 '1) type]
+      [(or 'i32 (? exact-nonnegative-integer?)) type]
       [(? symbol? name)
        (hash-ref substitutions name
                  (λ ()

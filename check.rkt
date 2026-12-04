@@ -85,7 +85,7 @@
       (hash-set! links variable type))
     (let unify ([left (walk expected)] [right (walk actual)])
       (match* (left right)
-        [(_ _) #:when (eq? left right) (void)]
+        [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
         [((? unknown? variable) _) (bind! variable right)]
         [(_ (? unknown? variable)) (bind! variable left)]
         [(`(,constructor ,left-elements ...) `(,other ,right-elements ...))
@@ -116,7 +116,7 @@
         (for ([e (in-list es)] [a (in-list as)])
           (let loop ([left (walk e)] [right (walk a)])
             (match* (left right)
-              [(_ _) #:when (eq? left right) (void)]
+              [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
               [(_ (? unknown? var))
                (unless (or (unknown? left) (hash-has-key? hints var))
                  (hash-set! hints var left))]
@@ -307,6 +307,45 @@
        (hash-set! dead expr #t)
        'dead]
       [(and (= (length scrutinee-types) 1)
+            (let ([t (resolve (car scrutinee-types))])
+              (and (exact-nonnegative-integer? t) (>= t 2) t)))
+       => (λ (count)
+            (define seen (mutable-seteqv))
+            (for ([arm (in-list arms)])
+              (match-define (variant-arm tag binders _ arm-source) arm)
+              (unless (< tag count)
+                (raise-syntax-error 'chu
+                                    (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
+                                            tag count count)
+                                    arm-source))
+              (when (set-member? seen tag)
+                (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
+              (set-add! seen tag)
+              (unless (null? binders)
+                (raise-syntax-error 'chu
+                                    (format "match/values-at tag ~a requires 0 field binding(s), got ~a"
+                                            tag (length binders))
+                                    arm-source)))
+            (unless (= (set-count seen) count)
+              (define missing
+                (for/list ([tag (in-range (min count 10))] #:unless (set-member? seen tag))
+                  (number->string tag)))
+              (define suffix (if (> (- count (set-count seen)) (length missing)) ", ..." ""))
+              (raise-syntax-error 'chu
+                                  (format "non-exhaustive match/values-at; missing tag(s): ~a~a"
+                                          (string-join missing ", ") suffix)
+                                  source))
+            (define merged
+              (for/fold ([branch-expected #f]) ([arm (in-list arms)])
+                (define arm-body (variant-arm-body arm))
+                (define target (combine-expected branch-expected expected))
+                (define actual (infer arm-body env target reachable?))
+                (define actual-live (if (dead-expr? arm-body) 'dead actual))
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/values-at branch result")))
+            (when (or (not merged) (eq? merged 'dead))
+              (hash-set! dead expr #t))
+            (or merged 'dead))]
+      [(and (= (length scrutinee-types) 1)
             (match (resolve (car scrutinee-types)) [`(⊕ ,sum-arms ...) sum-arms] [_ #f]))
        => (λ (sum-arms)
             (define count (length sum-arms))
@@ -449,6 +488,21 @@
                                 source)]
            [(and (= (length expected) 1) (eq? (resolve (car expected)) '0))
             (raise-syntax-error 'chu "cannot construct a value of uninhabited type 0" source)]
+           [(and (= (length expected) 1)
+                 (let ([t (resolve (car expected))])
+                   (and (exact-nonnegative-integer? t) (>= t 2) t)))
+            => (λ (n)
+                 (unless (< tag n)
+                   (raise-syntax-error 'chu
+                                       (format "values-at tag ~a out of range for ~a-arm sum ~s"
+                                               tag n n)
+                                       source))
+                 (unless (null? args)
+                   (raise-syntax-error 'chu
+                                       (format "values-at ~a: expected 0 payload value(s), got ~a"
+                                               tag (length args))
+                                       source))
+                 (list n))]
            [(and (= (length expected) 1)
                  (match (resolve (car expected)) [`(⊕ ,arms ...) arms] [_ #f]))
             => (λ (arms)
@@ -864,6 +918,7 @@
                     (define field-types
                       (match scrutinee-types
                         [`((⊕ ,sum-arms ...)) (unpack-channel-type (list-ref sum-arms tag))]
+                        [(list (? exact-nonnegative-integer?)) '()]
                         [ts ts]))
                     (define after-body (use body (available-add after-scrutinee binders field-types)))
                     (unless (dead? after-body)

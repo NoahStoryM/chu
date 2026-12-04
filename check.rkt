@@ -150,18 +150,24 @@
             primary fallback)]
       [else primary]))
 
-  (define (refine-from-expected! actual expected)
+  (define (collect-fallback-candidates! candidates actual expected)
     (when expected
-      (let loop ([a (walk actual)] [e (walk expected)])
+      (let loop ([a (walk actual)] [e (resolve expected)])
         (match* (a e)
           [(_ _) #:when (eq? a e) (void)]
           [((? unknown? var) _)
            (unless (or (unknown? e) (occurs? var e))
-             (hash-set! links var e))]
+             (cond
+               [(not (hash-has-key? candidates var))
+                (hash-set! candidates var e)]
+               [(equal? (hash-ref candidates var) e)
+                (void)]
+               [else
+                (hash-set! candidates var 'conflict)]))]
           [(`(,c1 ,as ...) `(,c2 ,es ...))
            #:when (and (eq? c1 c2) (= (length as) (length es)))
            (for ([a (in-list as)] [e (in-list es)])
-             (loop (walk a) (walk e)))]
+             (loop (walk a) e))]
           [(_ _) (void)]))))
 
   (define (merge-branch-types current actual source context)
@@ -663,9 +669,14 @@
   (define body-types (infer body env outputs #t))
   (unless (dead-expr? body)
     (unify-results! outputs body-types (expression-source body) (format "~a return" name)))
-  ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints.
+  ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints,
+  ;; leaving any hole with conflicting dead-path hints unresolved so an explicit annotation is required.
+  (define fallback-candidates (make-hasheq))
   (for ([fallback (in-list (reverse fallbacks))])
-    (refine-from-expected! (car fallback) (resolve (cdr fallback))))
+    (collect-fallback-candidates! fallback-candidates (car fallback) (cdr fallback)))
+  (for ([(var candidate) (in-hash fallback-candidates)]
+        #:unless (or (eq? candidate 'conflict) (occurs? var candidate)))
+    (hash-set! links var candidate))
   ;; Check producers before expressions that consume or forward their results.
   (for ([expr (in-list (reverse expressions))])
     (define raw (hash-ref results expr))

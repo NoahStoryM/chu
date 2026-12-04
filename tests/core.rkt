@@ -1241,4 +1241,43 @@
                    (debox d)
                    (put (ebox) (variant #:tag 0 n2)))]
                 [(0 z) (put eb (absurd z))]))))))))
+
+  (reject "Conflicting dead-put layout fallbacks (i32 before sum) require an explicit annotation"
+          #rx"ebox: cannot infer the element type and its static layout"
+          '((: f (⊸ (⊕ 0 0 i32) i32))
+            (define (f s)
+              (let ([eb (ebox)])
+                (match/variant s
+                  [(0 z) (ann (put eb (absurd z)) (Box i32))]
+                  [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
+                  [(2 n) (debox eb) n])))))
+
+  (reject "Conflicting dead-put layout fallbacks (sum before i32) require an explicit annotation"
+          #rx"ebox: cannot infer the element type and its static layout"
+          '((: f (⊸ (⊕ 0 0 i32) i32))
+            (define (f s)
+              (let ([eb (ebox)])
+                (match/variant s
+                  [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
+                  [(0 z) (ann (put eb (absurd z)) (Box i32))]
+                  [(2 n) (debox eb) n])))))
+
+  (test-case "Explicit ebox annotation resolves conflicting dead-put hints in both arm orders"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: f1 (⊸ (⊕ 0 0 i32) i32))
+          (define (f1 s)
+            (let ([eb (ann (ebox) (EBox i32))])
+              (match/variant s
+                [(0 z) (ann (put eb (absurd z)) (Box i32))]
+                [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
+                [(2 n) (debox eb) n])))
+          (: f2 (⊸ (⊕ 0 0 i32) i32))
+          (define (f2 s)
+            (let ([eb (ann (ebox) (EBox i32))])
+              (match/variant s
+                [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
+                [(0 z) (ann (put eb (absurd z)) (Box i32))]
+                [(2 n) (debox eb) n]))))))))
 )

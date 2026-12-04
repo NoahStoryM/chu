@@ -73,8 +73,10 @@
       (lower-function def names results)))
   (define exports
     (for/list ([def (in-list definitions)]
-               #:when (let-values ([(inputs outputs) (signature-parts (definition-signature def))])
-                        (andmap (lambda (type) (eq? type 'i32)) (append inputs outputs))))
+               #:do [(define-values (type-names arrow) (scheme-parts (definition-scheme def)))
+                     (define-values (inputs outputs) (signature-parts arrow))]
+               #:when (and (null? type-names)
+                           (andmap (lambda (type) (eq? type 'i32)) (append inputs outputs))))
       (define name (definition-name def))
       `(export ,(wat-name name) (func ,(hash-ref names name)))))
   (define out (open-output-string))
@@ -82,8 +84,9 @@
   (get-output-string out))
 
 (define (lower-function def names results)
-  (match-define (definition name params sig body _) def)
-  (define-values (_inputs outputs) (signature-parts sig))
+  (match-define (definition name params scheme body _) def)
+  (define-values (_names arrow) (scheme-parts scheme))
+  (define-values (_inputs outputs) (signature-parts arrow))
   (define next-local 0)
   (define (fresh-local!)
     (begin0 (string->symbol (format "$v~a" next-local))

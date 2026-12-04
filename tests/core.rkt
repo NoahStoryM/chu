@@ -15,11 +15,11 @@
         (define (pair x y) (⊗ x y))
         (: done (⊸ 1))
         (define (done) (⊗))))
-    (check-equal? (map definition-signature
+    (check-equal? (map definition-scheme
                        (parse-module (map (lambda (form) (datum->syntax #f form)) forms)))
-                  '((⊸ (⊗) (⊗ i32))
-                    (⊸ (⊗ i32 i32) (⊗ i32 i32))
-                    (⊸ (⊗) (⊗)))))
+                  '((∀ () (⊸ (⊗) (⊗ i32)))
+                    (∀ () (⊸ (⊗ i32 i32) (⊗ i32 i32)))
+                    (∀ () (⊸ (⊗) (⊗))))))
 
   (test-case "Scheme normalization expands shorthand and preserves canonical schemes"
     (define expected '(∀ ([t : Type] [u : Type]) (⊸ (⊗ (Dest t) u) (⊗ (Box t) u))))
@@ -35,6 +35,24 @@
                                     #'(∀ (t) (⊸ (Dest u)))
                                     #'(∀ (t) (⊸ (Dest t t)))))])
       (check-exn exn:fail:syntax? (lambda () (normalize-scheme malformed)))))
+
+  (test-case "Zero-input signatures accept 1, the empty tensor, or no inputs"
+    (for ([source (in-list (list #'(⊸ 1 (Dest i32))
+                                 #'(⊸ (⊗) (Dest i32))
+                                 #'(⊸ (Dest i32))))])
+      (check-equal? (normalize-signature source) '(⊸ (⊗) (⊗ (Dest i32))))))
+
+  (test-case "Different instantiations share one Wasm function per definition"
+    (match-define `(module ,fields ...) (read (open-input-string (compile-datums polymorphic-program))))
+    (define user-functions
+      (for/list ([field (in-list fields)]
+                 #:when (match field
+                          [`(func ,id ,_ ...) (regexp-match? #rx"^[$]f[0-9]+$" (symbol->string id))]
+                          [_ #f]))
+        (cadr field)))
+    (check-equal? user-functions '($f0 $f1 $f2 $f3 $f4))
+    (check-equal? (filter (lambda (field) (eq? (car field) 'export)) fields)
+                  '((export "polymorphic-demo" (func $f4)))))
 
   (test-case "Quantified signatures share each parameter within one fresh instance"
     (define scheme '(∀ ([a : Type] [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
@@ -128,6 +146,36 @@
       (check-exn (lambda (exn) (and (exn:fail:syntax? exn)
                                     (regexp-match? message (exn-message exn))))
                  (lambda () (compile-datums forms)))))
+
+  (reject "A polymorphic parameter must be consumed" #rx"unused linear binding: x"
+          '((: bad (∀ (t) (⊸ t 1)))
+            (define (bad x) (⊗))))
+  (reject "A polymorphic parameter cannot be duplicated" #rx"linear binding already consumed: x"
+          '((: bad (∀ (t) (⊸ t (⊗ t t))))
+            (define (bad x) (⊗ x x))))
+  (reject "An abstract type cannot be used in scalar arithmetic" #rx"expected i32, got t"
+          '((: bad (∀ (t) (⊸ t i32)))
+            (define (bad x) (+ x 1))))
+  (reject "An abstract type cannot serve as a condition" #rx"if condition: expected i32, got t"
+          '((: bad (∀ (t) (⊸ t i32)))
+            (define (bad x) (if x 1 0))))
+  (reject "An abstract payload cannot be copied out of a box" #rx"peek argument 1: expected [(]Box i32[)], got [(]Box t[)]"
+          '((: bad (∀ (t) (⊸ (Box t) (⊗ (Box t) t))))
+            (define (bad b) (peek b))))
+  (reject "An abstract type cannot be treated as a destination" #rx"free argument 1: expected [(]Dest [?][)], got t"
+          '((: bad (∀ (t) (⊸ t 1)))
+            (define (bad x) (free x))))
+  (reject "Distinct quantified parameters cannot be unified" #rx"bad return: expected b, got a"
+          '((: bad (∀ (a b) (⊸ a b)))
+            (define (bad x) x)))
+  (reject "Type parameter scope ends with its function" #rx"bound type variable"
+          '((: identity (∀ (t) (⊸ t t)))
+            (define (identity x) x)
+            (: bad (⊸ (Dest i32)))
+            (define (bad) (ann (alloc) (Dest t)))))
+  (reject "An allocation with a cyclic constraint has an infinite type" #rx"put argument 2: infinite type [(]occurs check failed"
+          '((: bad (⊸ (Box i32)))
+            (define (bad) (let ([d (alloc)]) (put d d)))))
 
   (reject "A Box cannot be freed" #rx"free argument 1: expected [(]Dest"
           '((: bad (⊸ (Box i32) 1))

@@ -1,5 +1,14 @@
 #lang chu
 
+(: box (∀ (t) (⊸ t (Box t))))
+(define (box v) (put (alloc) v))
+
+(: unbox (∀ (t) (⊸ (Box t) t)))
+(define (unbox b)
+  (let ([(⊗ d v) (take b)]
+        [(⊗) (free d)])
+    v))
+
 (: inc-box (⊸ (Box i32) (Box i32)))
 (define (inc-box b)
   (let ([(⊗ d v) (take b)])
@@ -31,22 +40,9 @@
 
 (: abs-demo (⊸ (⊗ i32 i32)))
 (define (abs-demo)
-  (let ([negative (put-abs (alloc) -7)]
-        [positive (put-abs (alloc) 5)]
-        [(⊗ d a) (take negative)]
-        [(⊗) (free d)]
-        [(⊗ d b) (take positive)]
-        [(⊗) (free d)])
-    (⊗ a b)))
+  (⊗ (unbox (put-abs (alloc) -7))
+     (unbox (put-abs (alloc) 5))))
 
 (: nested-demo (⊸ i32))
 (define (nested-demo)
-  (let ([old (put (alloc) 11)]
-        [outer (put (alloc) old)]
-        [new (put (alloc) 23)]
-        [outer (replace-inner outer new)]
-        [(⊗ d inner) (take outer)]
-        [(⊗) (free d)]
-        [(⊗ d result) (take inner)]
-        [(⊗) (free d)])
-    result))
+  (unbox (unbox (replace-inner (box (box 11)) (box 23)))))

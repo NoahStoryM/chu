@@ -9,7 +9,7 @@
          (struct-out binding)
          (struct-out expression))
 
-(struct definition (name params signature body source) #:transparent)
+(struct definition (name params scheme body source) #:transparent)
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
@@ -35,22 +35,22 @@
         (parse-binders names source)]
        [_ (raise-syntax-error 'chu "expected an identifier or (⊗ id ...)" source)])]))
 
-(define (parse-let clauses body scope source)
+(define (parse-let clauses body scope type-names source)
   (match clauses
-    ['() (parse-expression body scope)]
+    ['() (parse-expression body scope type-names)]
     [(cons clause rest)
      (match (syntax->list clause)
        [`(,pattern ,rhs)
         (define bindings (parse-pattern pattern))
         (expression
-         `(let ,bindings ,(parse-expression rhs scope)
-            ,(parse-let rest body (extend-scope scope bindings) source))
+         `(let ,bindings ,(parse-expression rhs scope type-names)
+            ,(parse-let rest body (extend-scope scope bindings) type-names source))
          clause)]
        [_ (raise-syntax-error 'chu "expected [pattern expression]" source clause)])]))
 
-(define (parse-expression source scope)
+(define (parse-expression source scope type-names)
   (define datum (syntax-e source))
-  (define (subexpression sub) (parse-expression sub scope))
+  (define (subexpression sub) (parse-expression sub scope type-names))
   (match (or (syntax->list source) datum)
     [(? exact-integer? n)
      (unless (<= (- (expt 2 31)) n (sub1 (expt 2 32)))
@@ -64,12 +64,12 @@
     [`(,head ,clauses ,body) #:when (eq? (syntax-e head) 'let)
      (define bindings (syntax->list clauses))
      (unless bindings (raise-syntax-error 'chu "expected a list of let bindings" clauses))
-     (parse-let bindings body scope source)]
+     (parse-let bindings body scope type-names source)]
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
-     (expression `(ann ,(subexpression value) ,(normalize-type type))
+     (expression `(ann ,(subexpression value) ,(normalize-type type type-names))
                  source)]
     [`(,head ,args ...) #:when (eq? (syntax-e head) '⊗)
      (expression `(tensor ,(map subexpression args)) source)]
@@ -89,7 +89,7 @@
          (define symbol (syntax-e name))
          (when (hash-has-key? signatures symbol)
            (raise-syntax-error 'chu "duplicate function signature" name))
-         (hash-set! signatures symbol (normalize-signature type))
+         (hash-set! signatures symbol (normalize-scheme type))
          (set! declarations (cons name declarations))
          pending]
         [`(,head ,header ,body) #:when (eq? (syntax-e head) 'define)
@@ -110,13 +110,14 @@
   (for/list ([entry (in-list (reverse pending))])
     (match-define (list name params body source) entry)
     (define symbol (syntax-e name))
-    (define sig
+    (define scheme
       (hash-ref signatures symbol
                 (lambda () (raise-syntax-error 'chu "function requires a signature" name))))
     (define bindings (parse-binders params source))
-    (define-values (inputs _) (signature-parts sig))
+    (define-values (type-names arrow) (scheme-parts scheme))
+    (define-values (inputs _) (signature-parts arrow))
     (unless (= (length bindings) (length inputs))
       (raise-syntax-error 'chu "parameter count does not match signature" source))
-    (definition symbol bindings sig
-      (parse-expression body (extend-scope (hasheq) bindings))
+    (definition symbol bindings scheme
+      (parse-expression body (extend-scope (hasheq) bindings) type-names)
       source)))

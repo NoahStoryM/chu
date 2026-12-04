@@ -97,6 +97,10 @@
                         "abs-demo() => i32:7, i32:5"
                         "nested-demo() => i32:23")))
 
+     (test-case "Polymorphic functions run with scalar, boxed, and destination arguments"
+       (check-exports (compile-and-run (compile-datums polymorphic-program))
+                      '("polymorphic-demo() => i32:17, i32:31, i32:23")))
+
      (test-case "Compound operands run left to right at capacity, and freed slots are reused"
        (check-exports (compile-and-run (compile-datums order-program))
                       '("order-demo() => i32:11, i32:22"

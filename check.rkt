@@ -160,7 +160,7 @@
   (define (dead-expr? expr)
     (hash-has-key? dead expr))
 
-  (define (call-signature name source reachable?)
+  (define (call-signature expr name source reachable?)
     (define scheme
       (hash-ref schemes name
                 (λ ()
@@ -169,7 +169,7 @@
      scheme
      (λ (kind)
        (define variable (unknown))
-       (set! instances (cons (list name source variable kind reachable?) instances))
+       (set! instances (cons (list expr name source variable kind reachable?) instances))
        variable)))
 
   (define (check-fixed-slot! callee payload source)
@@ -322,9 +322,11 @@
          (for/fold ([env env]) ([binder (in-list binders)] [type (in-list resolved-types)])
            (hash-set env binder type)))
        (define res (infer arm-body branch-env expected reachable?))
-       (when (dead-expr? arm-body)
-         (hash-set! dead expr #t))
-       res]))
+       (cond
+         [(dead-expr? arm-body)
+          (hash-set! dead expr #t)
+          'dead]
+         [else res])]))
 
   (define (infer expr env [expected #f] [reachable? #t])
     (match-define (expression form source) expr)
@@ -340,7 +342,7 @@
         [`(const ,_) '(i32)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(call ,name ,args)
-         (define-values (inputs outputs) (signature-parts (call-signature name source reachable?)))
+         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable?)))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'chu
                                (format "~a: expected ~a argument(s), got ~a"
@@ -353,7 +355,7 @@
              (define got (infer-single arg context (apply-hints want call-hints) (and reachable? (not dead?))))
              (unless (eq? got 'dead)
                (unify! want got (expression-source arg) context))
-             (when (= index 1)
+             (when (and (= index 1) (not (dead-expr? arg)))
                (cond
                  [(memq name fixed-slot-primitives)
                   (match-define `(,_ ,payload) want)
@@ -363,9 +365,11 @@
                   (unless (unknown? payload)
                     (check-copy! name payload (expression-source arg)))]))
              (or dead? (dead-expr? arg))))
-         (when any-dead?
-           (hash-set! dead expr #t))
-         outputs]
+         (cond
+           [any-dead?
+            (hash-set! dead expr #t)
+            'dead]
+           [else outputs])]
         [`(values ,args)
          (define wants (if (and (list? expected) (= (length expected) (length args)))
                            expected
@@ -377,7 +381,7 @@
          (define got-list (reverse got-rev))
          (when any-dead?
            (hash-set! dead expr #t))
-         (if (memq 'dead got-list) 'dead got-list)]
+         (if (or any-dead? (memq 'dead got-list)) 'dead got-list)]
         [`(variant ,tag ,args)
          (cond
            [(not expected)
@@ -414,9 +418,11 @@
                      (unless (eq? got 'dead)
                        (unify! want got (expression-source arg) context))
                      (or dead? (dead-expr? arg))))
-                 (when any-dead?
-                   (hash-set! dead expr #t))
-                 (list target))]
+                 (cond
+                   [any-dead?
+                    (hash-set! dead expr #t)
+                    'dead]
+                   [else (list target)]))]
            [else
             (define target-types (map resolve expected))
             (unless (zero? tag)
@@ -441,9 +447,11 @@
                 (unless (eq? got 'dead)
                   (unify! want got (expression-source arg) context))
                 (or dead? (dead-expr? arg))))
-            (when any-dead?
-              (hash-set! dead expr #t))
-            target-types])]
+            (cond
+              [any-dead?
+               (hash-set! dead expr #t)
+               'dead]
+              [else target-types])])]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
          (define want-types (unpack-channel-type annotated))
@@ -539,9 +547,10 @@
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
-    (match-define (list callee source variable kind inst-reachable?) instance)
+    (match-define (list call-expr callee source variable kind inst-reachable?) instance)
     (define type (resolve variable))
-    (unless (and (not inst-reachable?) (unknown? type))
+    (unless (and (or (not inst-reachable?) (dead-expr? call-expr))
+                 (unknown? type))
       (cond
         [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
         ;; Allocation and release quantify over objects with a static layout.

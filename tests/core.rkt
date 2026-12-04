@@ -1039,6 +1039,18 @@
          (: dead-let (⊸ 0 i32))
          (define (dead-let z)
            (let ([x (absurd z)]) x))
+         (: pair (⊸ i32 (⊗ i32 i32)))
+         (define (pair x) (values x x))
+         (: pick (⊸ (⊕ 0 i32) i32))
+         (define (pick s)
+           (match/variant s
+             [(0 z) (+ (pair (absurd z)) 1)]
+             [(1 x) x]))
+         (: unannotated-dead-copy (⊸ (⊕ 0 i32) i32))
+         (define (unannotated-dead-copy s)
+           (match/variant s
+             [(0 z) (copy-id (absurd z))]
+             [(1 n) n]))
          (: probe (⊸ i32))
          (define (probe) (unwrap-sum (variant #:tag 1 42))))))
     (check-regexp-match #rx"unreachable" wat)

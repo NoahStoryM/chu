@@ -312,10 +312,22 @@ SOURCE
              (match/variant s
                [(0 z) (copy-id (ann (absurd z) i32))]
                [(1 n) n]))
+           (: unwrap-dead-copy (⊸ (⊕ 0 i32) i32))
+           (define (unwrap-dead-copy s)
+             (match/variant s
+               [(0 z) (copy-id (absurd z))]
+               [(1 n) n]))
+           (: pair (⊸ i32 (⊗ i32 i32)))
+           (define (pair x) (values x x))
+           (: pick (⊸ (⊕ 0 i32) i32))
+           (define (pick s)
+             (match/variant s
+               [(0 z) (+ (pair (absurd z)) 1)]
+               [(1 x) x]))
            (: dead-let (⊸ 0 i32))
            (define (dead-let z) (let ([x (absurd z)]) x))
 
-           (: review-probe (⊸ (⊗ i32 i32 i32 i32)))
+           (: review-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
            (define (review-probe)
              (begin
                (unit-sig)
@@ -323,9 +335,11 @@ SOURCE
                  (values (in-pair a b)
                          (match/variant (choose-opt 0) [(0 x) x] [(1) 0])
                          (id (variant #:tag 0 7))
-                         (unwrap-dead-arg (variant #:tag 1 42))))))))
+                         (unwrap-dead-arg (variant #:tag 1 42))
+                         (unwrap-dead-copy (variant #:tag 1 42))
+                         (pick (variant #:tag 1 42))))))))
        (check-exports (compile-and-run (compile-datums review-program))
                       '("unit-sig() =>"
                         "pair-sig() => i32:20, i32:22"
-                        "review-probe() => i32:42, i32:42, i32:7, i32:42")))]
+                        "review-probe() => i32:42, i32:42, i32:7, i32:42, i32:42, i32:42")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

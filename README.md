@@ -51,10 +51,27 @@ inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)`. For zero input
 use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`. For zero outputs, use `1` or
 `(⊗)` in the result position.
 
-Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
-stores callable signatures as `∀` schemes with explicit kinds, for example
-`(∀ ([t : Type]) (⊸ (⊗) (⊗ (EBox t))))` for `ebox`. A monomorphic entry uses
-an empty binder list, as in `(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))` for `+`.
+Internally, every function signature normalizes to a unified **Sum of Products (SOP)**
+form `(⊸ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...))`:
+
+- `0` normalizes to `(⊕)` (0 arms, 0 slots),
+- `1` normalizes to `(⊕ (⊗))` (1 tagless arm, 0 slots),
+- a single-arm product `(⊗ T0 ... Tn-1)` normalizes to `(⊕ (⊗ T0 ... Tn-1))`,
+- a multi-arm sum `(⊕ Arm0 Arm1 ...)` (`n ≥ 2`) wraps each arm as `(⊗ ...)` without
+  flattening nested sums or exponentially distributing independent parameters (for
+  example, `(⊸ (⊕ i32 1) i32 (⊕ i32 1))` normalizes to
+  `(⊸ (⊕ (⊗ (⊕ i32 1) i32)) (⊕ (⊗ i32) (⊗)))`).
+
+When an input SOP has 1 arm `(⊕ (⊗ T ...))`, `(define (f x ...) ...)` binds one
+parameter per `T` (0 parameters for `(⊕ (⊗))`). When an input SOP has 0 arms `(⊕)`
+or `n ≥ 2` arms, `(define (f x) ...)` binds 1 parameter of type `0` or `(⊕ ...)`.
+Calls and returns follow the same convention.
+
+The checker stores callable signatures as `∀` schemes with explicit kinds, for example
+`(∀ ([t : Type]) (⊸ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀` schemes such as
+`(∀ (a) (∀ (b) (⊸ a b (⊗ b a))))` automatically flatten into a single binder list
+`(∀ ([a : Type] [b : Type]) ...)`. A monomorphic entry uses an empty binder list, as in
+`(∀ () (⊸ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `+`.
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
@@ -108,11 +125,18 @@ as hygienic `syntax-rules` prelude macros.
   branches must agree on Chu result types and incoming linear consumption
   (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
-  `(ann (ebox) (EBox i32))` or `(ann (variant #:tag 0 7) (⊕ i32 1))`).
-- `(variant #:tag k e ...)` constructs arm `k` of an unboxed sum against a
-  known expected type (from return signature, call argument, `ann`, or sibling
-  branch; unannotated `variant` is rejected rather than degrading to `values`).
-- `(match/variant expr [(k x ...) body ...+] ...)` eliminates an unboxed sum
+  `(ann (ebox) (EBox i32))` or `(ann (values-at 0 7) (⊕ i32 1))`).
+- `((inst-at callee k T) arg ...)` explicitly instantiates the `k`-th remaining
+  uninstantiated type parameter (0-based) of `callee` in call-head position,
+  and composes by nesting `((inst-at (inst-at f 0 i32) 0 (Box i32)) x y)`.
+  Works on user `∀` functions, `ebox`/`debox` (any static-layout object type),
+  `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
+  and polymorphic `struct`/`enum` operations (e.g. `((inst-at nil 0 i32))`).
+- `(values-at k e ...)` constructs arm `k` (a static non-negative integer literal)
+  of an unboxed sum against a known expected type (from return signature, call
+  argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
+  than degrading to `values`).
+- `(match/values expr [(k x ...) body ...+] ...)` eliminates an unboxed sum
   via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
   additive zero `0` with 0 branches (`unreachable`).
 - `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
@@ -126,17 +150,17 @@ as hygienic `syntax-rules` prelude macros.
   implicit `begin` body.
 - `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
   multi-value bindings in order with an implicit `begin` body.
-- `(absurd e)` expands to `(match/variant e)`, eliminating a value of type `0`.
+- `(absurd e)` expands to `(match/values e)`, eliminating a value of type `0`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
-`match/variant` bodies desugar like `begin`.
+`match/values` bodies desugar like `begin`.
 
 ### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
 
 - `0` (also written `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
   constructor, distinct from `1` / `(values)`). Eliminating `e : 0` via
-  `(match/variant e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
+  `(match/values e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
   vacuously satisfied on that path.
 - `(⊕ T)` normalizes to `T` (tagless 1-ary sum).
@@ -151,11 +175,24 @@ wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
 
 (: unwrap-or-zero (⊸ (⊕ 0 (⊗ i32 i32) i32) i32))
 (define (unwrap-or-zero s)
-  (match/variant s
+  (match/values s
     [(0 z)   (absurd z)]
     [(1 a b) (+ a b)]
     [(2 n)   n]))
 ```
+
+### Parameterized Type Aliases (`define-type`)
+
+Top-level `define-type` declarations introduce transparent nullary or
+parameterized type aliases usable anywhere a type appears (`:`, `ann`,
+`inst-at`, `Box`/`EBox`, `⊗`, `⊕`, `struct` fields, and `enum` variants):
+
+- Nullary: `(define-type Int i32)`
+- Parameterized: `(define-type (Option a) (⊕ a 1))`
+- Aliases may reference each other in any order and mutually reference nominal
+  `struct`/`enum` types (e.g., `(define-type (Listof a) (Box (List-Node a)))`
+  with `(enum (a) List-Node (nil) (cons a (Listof a)))`), while direct or
+  indirect alias-only cycles are rejected.
 
 ### Hygienic Macros (`define-syntax` / `syntax-rules`)
 
@@ -169,8 +206,8 @@ phase 1):
 - Macro-introduced binders are hygienically α-renamed so they never capture
   caller variables or collide across repeated invocations; free identifiers in a
   template cannot capture caller locals.
-- Expansion skips type positions (`:`, `ann` types, `struct`, and `enum`
-  declarations) and preserves source locations so type and linearity errors
+- Expansion skips type positions (`:`, `ann` and `inst-at` types, `define-type`,
+  `struct`, and `enum` declarations) and preserves source locations so type and linearity errors
   point to either the offending macro argument or the invoking macro call site.
 
 ```racket
@@ -246,7 +283,7 @@ variant's zero-based declaration index), with fields starting at offset 4 and
 block size four bytes times one plus the largest field count. Single-variant
 enums omit the tag—matching `struct` layout—with fields starting at offset 0
 and block size `(max 4 (* 4 arity))` so zero-field blocks still hold a free-list
-link. In `Listof`, both `null` and `cons` use 12-byte blocks. Bare enum types
+link. In `List-Node`, both `nil` and `cons` use 12-byte blocks. Bare enum types
 stay in memory, including four-byte single-variant or tag-only enums.
 
 A variant `v` generates an allocating constructor `v` and an in-place
@@ -254,7 +291,7 @@ constructor `v-put` that takes an empty box first. Both evaluate arguments
 left to right. The allocating constructor evaluates every field before
 allocating, so a field expression can make room by releasing a block. A
 nullary constructor infers its type arguments from context. For an ambiguous
-call, use an annotation such as `(ann (null) (Box (Listof i32)))`.
+call, use `(inst-at nil 0 i32)` or an annotation such as `(ann (nil) (Listof i32))`.
 
 `(match [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
 of an enum or struct and binds `eb` to the reclaimed `(EBox object)` across all
@@ -270,23 +307,25 @@ other branches on both outer linear consumption and result types.
 ```racket
 #lang chu
 
-(enum (a) Listof (null) (cons a (Box (Listof a))))
+(define-type (Listof a) (Box (List-Node a)))
+(enum (a) List-Node (nil) (cons a (Listof a)))
 
-(: rev-onto (∀ (a) (⊸ (Box (Listof a)) (Box (Listof a)) (Box (Listof a)))))
+(: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (match [eb xs]
-    [(null)           (debox eb) acc]
+    [(nil)            (debox eb) acc]
     [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
-(: free-list (∀ ([a : Copy]) (⊸ (Box (Listof a)) 1)))
+(: free-list (∀ ([a : Copy]) (⊸ (Listof a) 1)))
 (define (free-list xs)
   (match [eb xs]
-    [(null)           (debox eb)]
+    [(nil)            (debox eb)]
     [(cons head tail) (debox eb) (free-list tail)]))
 
 (: reverse-demo (⊸ 1))
 (define (reverse-demo)
-  (free-list (rev-onto (cons 2 (cons 5 (cons 9 (null)))) (cons 7 (null)))))
+  (free-list (rev-onto (cons 2 (cons 5 (cons 9 ((inst-at nil 0 i32)))))
+                       (cons 7 ((inst-at nil 0 i32))))))
 ```
 
 `rev-onto` turns `[2, 5, 9]` and `[7]` into `[9, 5, 2, 7]` by rewriting the

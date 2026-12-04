@@ -232,7 +232,7 @@ SOURCE
         '((define-syntax bad (λ (stx) stx))
           (: f (⊸ i32))
           (define (f) 0))))))
-  (test-case "Prelude absurd and hygienic macros wrapping match/variant work"
+  (test-case "Prelude absurd and hygienic macros wrapping match/values work"
     (define wat
       (compile-chu-source
        #<<SOURCE
@@ -240,22 +240,44 @@ SOURCE
 (define-syntax unwrap-or
   (syntax-rules ()
     [(_ expr fallback)
-     (match/variant expr
+     (match/values expr
        [(0 v) v]
        [(1) fallback])]))
 
 (: test-macros (⊸ i32 i32))
 (define (test-macros v)
-  (let ([s (ann (variant #:tag 1) (⊕ i32 1))])
+  (let ([s (ann (values-at 1) (⊕ i32 1))])
     (unwrap-or s (+ v 1))))
 
 (: test-absurd (⊸ (⊕ 0 i32) i32))
 (define (test-absurd s)
-  (match/variant s
+  (match/values s
     [(0 z) (absurd z)]
     [(1 x) x]))
 SOURCE
        ))
     (check-regexp-match #rx"test-macros" wat)
     (check-regexp-match #rx"br_table" wat))
+
+  (test-case "Hygienic macros can emit inst-at and coexist with define-type"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-type (Option a) (⊕ a 1))
+(define-syntax alloc-box
+  (syntax-rules ()
+    [(_ T) ((inst-at ebox 0 T))]))
+
+(: probe (⊸ i32))
+(define (probe)
+  (let*-values ([(eb) (alloc-box (Option i32))]
+                [(b) (put eb (values-at 0 42))]
+                [(eb2 s) (take b)])
+    (debox eb2)
+    (match/values s [(0 n) n] [(1) 0])))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat)
+    (check-regexp-match #rx"call \\$alloc-8" wat))
 )

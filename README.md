@@ -31,9 +31,15 @@ wasm-interp /tmp/chu-demo.wasm --run-all-exports
 ```
 
 Requiring a `#lang chu` module from Racket provides `wat` as a string. The
-generated Wasm exports monomorphic functions whose inputs and outputs are all
-`i32` scalars, including functions with zero inputs or multiple scalar outputs.
-The example exports `lifecycle`, `abs-demo`, and `nested-demo`.
+compiler pipeline runs hygienic expansion (`expand.rkt`), core AST parsing
+(`ast.rkt`), type/kind/linearity checking (`check.rkt`), a single lowering pass
+(`lower.rkt`) producing a shared structured `wasm-module` IR (`wasm-ir.rkt`),
+and pure WAT serialization (`wat.rkt`). Programmatic callers can use
+`compile-chu` for WAT text or `compile-chu-wasm` for the lowered `wasm-module`
+from `main.rkt`. The generated Wasm exports monomorphic functions whose inputs
+and outputs are all `i32` scalars, including functions with zero inputs or
+multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
+`nested-demo`.
 
 ## Core Model (v0)
 

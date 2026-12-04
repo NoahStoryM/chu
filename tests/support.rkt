@@ -5,22 +5,31 @@
          racket/runtime-path
          "../main.rkt")
 
-(provide compile-datums demo-wat polymorphic-program climb-program
+(provide compile-datums compile-datums-wasm demo-wat demo-wasm polymorphic-program climb-program
          copy-operations copy-kind-program structure-program struct-match-program)
 
 (define (compile-datums forms)
   (compile-chu (map (λ (form) (datum->syntax #f form)) forms)))
 
+(define (compile-datums-wasm forms)
+  (compile-chu-wasm (map (λ (form) (datum->syntax #f form)) forms)))
+
 (define-runtime-path demo "../examples/demo.rkt")
 
-;; Read the fixture independently of collection installation. Running the file
-;; with Racket exercises the #lang entry point as well.
-(define (demo-wat)
+(define (read-demo-forms)
   (call-with-input-file demo
     (λ (in)
       (port-count-lines! in)
       (read-line in)
-      (compile-chu (port->list (λ (in) (read-syntax demo in)) in)))))
+      (port->list (λ (in) (read-syntax demo in)) in))))
+
+;; Read the fixture independently of collection installation. Running the file
+;; with Racket exercises the #lang entry point as well.
+(define (demo-wat)
+  (compile-chu (read-demo-forms)))
+
+(define (demo-wasm)
+  (compile-chu-wasm (read-demo-forms)))
 
 (define polymorphic-program
   '((: box (∀ (t) (⊸ t (Box t))))

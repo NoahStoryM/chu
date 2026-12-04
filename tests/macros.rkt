@@ -231,4 +231,31 @@ SOURCE
        (compile-datums
         '((define-syntax bad (λ (stx) stx))
           (: f (⊸ i32))
-          (define (f) 0)))))))
+          (define (f) 0))))))
+  (test-case "Prelude absurd and hygienic macros wrapping match/variant work"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-syntax unwrap-or
+  (syntax-rules ()
+    [(_ expr fallback)
+     (match/variant expr
+       [(0 v) v]
+       [(1) fallback])]))
+
+(: test-macros (⊸ i32 i32))
+(define (test-macros v)
+  (let ([s (ann (variant #:tag 1) (⊕ i32 1))])
+    (unwrap-or s (+ v 1))))
+
+(: test-absurd (⊸ (⊕ 0 i32) i32))
+(define (test-absurd s)
+  (match/variant s
+    [(0 z) (absurd z)]
+    [(1 x) x]))
+SOURCE
+       ))
+    (check-regexp-match #rx"test-macros" wat)
+    (check-regexp-match #rx"br_table" wat))
+)

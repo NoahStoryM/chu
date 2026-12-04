@@ -10,6 +10,7 @@
          (struct-out definition)
          (struct-out binding)
          (struct-out match-arm)
+         (struct-out variant-arm)
          (struct-out expression))
 
 (struct definition (name params scheme body source) #:transparent)
@@ -18,6 +19,7 @@
 
 (struct program (definitions operations match-variants) #:transparent)
 (struct match-arm (name binders body source) #:transparent)
+(struct variant-arm (tag binders body source) #:transparent)
 
 (define (parse-binders names source)
   (unless (andmap identifier? names)
@@ -57,6 +59,20 @@
        [_ (raise-syntax-error 'chu "expected (variant field ...)" pattern)])]
     [_ (raise-syntax-error 'chu "expected [(variant field ...) body]" source)]))
 
+(define (parse-variant-arm source scope type-bindings nominals)
+  (match (syntax->list source)
+    [(list pattern body)
+     (match (syntax->list pattern)
+       [(cons tag-stx fields)
+        (define tag (syntax-e tag-stx))
+        (unless (exact-nonnegative-integer? tag)
+          (raise-syntax-error 'chu "match/variant tag must be a non-negative integer literal" tag-stx))
+        (define binders (parse-binders fields pattern))
+        (variant-arm tag binders
+                     (parse-expression body (extend-scope scope binders) type-bindings nominals) source)]
+       [_ (raise-syntax-error 'chu "expected (tag field ...)" pattern)])]
+    [_ (raise-syntax-error 'chu "expected [(tag field ...) body]" source)]))
+
 (define (parse-expression source scope type-bindings nominals)
   (define datum (syntax-e source))
   (define (subexpression sub) (parse-expression sub scope type-bindings nominals))
@@ -92,8 +108,25 @@
                     source)]
        [_ (raise-syntax-error 'chu "expected (match [eb expr] [(variant field ...) body ...+] ...)"
                               source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'variant)
+     (match parts
+       [(list* (app syntax-e '#:tag) tag-stx args)
+        (define tag (syntax-e tag-stx))
+        (unless (exact-nonnegative-integer? tag)
+          (raise-syntax-error 'chu "variant #:tag requires a non-negative integer literal" tag-stx))
+        (expression `(variant ,tag ,(map subexpression args)) source)]
+       [_ (raise-syntax-error 'chu "expected (variant #:tag k expr ...)" source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/variant)
+     (match parts
+       [(cons scrutinee arms)
+        (expression `(match/variant ,(subexpression scrutinee)
+                                    ,(for/list ([arm (in-list arms)])
+                                       (parse-variant-arm arm scope type-bindings nominals)))
+                    source)]
+       [_ (raise-syntax-error 'chu "expected (match/variant expr [(tag field ...) body ...+] ...)"
+                              source)])]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
-     (expression `(ann ,(subexpression value) ,(normalize-type type type-bindings nominals))
+     (expression `(ann ,(subexpression value) ,(normalize-stack-type type type-bindings nominals))
                  source)]
     [`(,head ,args ...) #:when (eq? (syntax-e head) 'values)
      (expression `(values ,(map subexpression args)) source)]

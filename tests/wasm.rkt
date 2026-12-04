@@ -205,5 +205,141 @@ SOURCE
                (dynamic-require ''anonymous-module 'wat)))
            (λ () (delete-file links-path))))
        (check-exports (compile-and-run wat)
-                      '("macro-probe() => i32:42")))]
+                      '("macro-probe() => i32:42")))
+
+     (test-case "Unboxed n-ary sums lower via br_table, preserve nested tags, and move linear payloads"
+       (define sum-program
+         '((: box (∀ (t) (⊸ t (Box t))))
+           (define (box v) (put (ebox) v))
+           (: unbox (∀ (t) (⊸ (Box t) t)))
+           (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
+
+           ;; Multi-branch sum with unit, 2-word tuple, and 1-word scalar (3 slots total).
+           (: dispatch-wide (⊸ (⊕ 1 (⊗ i32 i32) i32) (⊗ i32 i32)))
+           (define (dispatch-wide s)
+             (match/variant s
+               [(2 n) (values n (+ n 1))]
+               [(0) (values 10 20)]
+               [(1 a b) (values (+ a b) (- b a))]))
+
+           (: wide-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
+           (define (wide-probe)
+             (let*-values ([(a0 b0) (dispatch-wide (variant #:tag 0))]
+                           [(a1 b1) (dispatch-wide (variant #:tag 1 3 10))]
+                           [(a2 b2) (dispatch-wide (variant #:tag 2 7))])
+               (values a0 b0 a1 b1 a2 b2)))
+
+           ;; Nested non-flattening sum: (⊕ (⊕ i32 1) i32).
+           (: eval-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
+           (define (eval-nested s)
+             (match/variant s
+               [(0 inner)
+                (match/variant inner
+                  [(0 x) (+ x 100)]
+                  [(1) 200])]
+               [(1 y) (+ y 300)]))
+
+           (: nested-sum-probe (⊸ (⊗ i32 i32 i32)))
+           (define (nested-sum-probe)
+             (let* ([s0 (ann (variant #:tag 0 (variant #:tag 0 5)) (⊕ (⊕ i32 1) i32))]
+                    [s1 (ann (variant #:tag 0 (variant #:tag 1)) (⊕ (⊕ i32 1) i32))]
+                    [s2 (ann (variant #:tag 1 9) (⊕ (⊕ i32 1) i32))])
+               (values (eval-nested s0) (eval-nested s1) (eval-nested s2))))
+
+           ;; Linear Box i32 payload inside unboxed sum passed through let-values and function boundary.
+           (: consume-linear-sum (⊸ (⊕ (Box i32) i32) i32))
+           (define (consume-linear-sum s)
+             (let ([s2 s])
+               (match/variant s2
+                 [(0 b) (unbox b)]
+                 [(1 n) n])))
+
+           (: linear-sum-probe (⊸ (⊗ i32 i32)))
+           (define (linear-sum-probe)
+             (values (consume-linear-sum (variant #:tag 0 (box 41)))
+                     (consume-linear-sum (variant #:tag 1 59))))
+
+           ;; Dead arm + Live arm on (⊕ 0 i32) returning multi-value.
+           (: unwrap-nonempty (⊸ (⊕ 0 i32) (Box i32) (⊗ i32 i32)))
+           (define (unwrap-nonempty s b)
+             (match/variant s
+               [(0 z) (absurd z)]
+               [(1 x) (values x (unbox b))]))
+
+           (: dead-live-probe (⊸ (⊗ i32 i32)))
+           (define (dead-live-probe)
+             (unwrap-nonempty (variant #:tag 1 13) (box 29)))))
+       (check-exports (compile-and-run (compile-datums sum-program))
+                      '("wide-probe() => i32:10, i32:20, i32:13, i32:7, i32:7, i32:8"
+                        "nested-sum-probe() => i32:105, i32:200, i32:309"
+                        "linear-sum-probe() => i32:41, i32:59"
+                        "dead-live-probe() => i32:13, i32:29")))
+
+     (test-case "Dead operand truncation, strict dead propagation, unary channels, and contextual expected types assemble and run"
+       (define review-program
+         '((: dead-values (⊸ i32 0 i32))
+           (define (dead-values flag z)
+             (if flag (values (absurd z) 1 2) 42))
+           (: dead-call (⊸ i32 0 (⊗ i32 i32)))
+           (define (dead-call flag z)
+             (if flag (+ (absurd z) 1) (values 20 22)))
+           (: dead-ann (⊸ i32 0 (⊗ i32 i32)))
+           (define (dead-ann flag z)
+             (if flag (ann (absurd z) i32) (values 20 22)))
+           (: dead-if-test (⊸ i32 0 (⊗ i32 i32)))
+           (define (dead-if-test flag z)
+             (if flag (if (absurd z) 1 2) (values 20 22)))
+
+           (: unit-sig (⊸ (⊕ 1)))
+           (define (unit-sig) (variant #:tag 0))
+           (: pair-sig (⊸ (⊕ (⊗ i32 i32))))
+           (define (pair-sig) (variant #:tag 0 20 22))
+           (: in-pair (⊸ (⊕ (⊗ i32 i32)) i32))
+           (define (in-pair a b) (+ a b))
+
+           (: nothing (∀ (t) (⊸ (⊕ t 1))))
+           (define (nothing) (variant #:tag 1))
+           (: id (∀ (t) (⊸ t t)))
+           (define (id x) x)
+           (: choose-opt (⊸ i32 (⊕ i32 1)))
+           (define (choose-opt flag)
+             (if flag (nothing) (variant #:tag 0 (variant #:tag 0 42))))
+
+           (: copy-id (∀ ([t : Copy]) (⊸ t t)))
+           (define (copy-id x) x)
+           (: unwrap-dead-arg (⊸ (⊕ 0 i32) i32))
+           (define (unwrap-dead-arg s)
+             (match/variant s
+               [(0 z) (copy-id (ann (absurd z) i32))]
+               [(1 n) n]))
+           (: unwrap-dead-copy (⊸ (⊕ 0 i32) i32))
+           (define (unwrap-dead-copy s)
+             (match/variant s
+               [(0 z) (copy-id (absurd z))]
+               [(1 n) n]))
+           (: pair (⊸ i32 (⊗ i32 i32)))
+           (define (pair x) (values x x))
+           (: pick (⊸ (⊕ 0 i32) i32))
+           (define (pick s)
+             (match/variant s
+               [(0 z) (+ (pair (absurd z)) 1)]
+               [(1 x) x]))
+           (: dead-let (⊸ 0 i32))
+           (define (dead-let z) (let ([x (absurd z)]) x))
+
+           (: review-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
+           (define (review-probe)
+             (begin
+               (unit-sig)
+               (let-values ([(a b) (pair-sig)])
+                 (values (in-pair a b)
+                         (match/variant (choose-opt 0) [(0 x) x] [(1) 0])
+                         (id (variant #:tag 0 7))
+                         (unwrap-dead-arg (variant #:tag 1 42))
+                         (unwrap-dead-copy (variant #:tag 1 42))
+                         (pick (variant #:tag 1 42))))))))
+       (check-exports (compile-and-run (compile-datums review-program))
+                      '("unit-sig() =>"
+                        "pair-sig() => i32:20, i32:22"
+                        "review-probe() => i32:42, i32:42, i32:7, i32:42, i32:42, i32:42")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

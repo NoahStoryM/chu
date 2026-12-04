@@ -2,7 +2,9 @@
 
 (require racket/list racket/match)
 
-(provide normalize-type normalize-stack-type normalize-signature normalize-scheme normalize-binders
+(provide normalize-type normalize-stack-type normalize-inst-type normalize-signature normalize-scheme
+         normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
+         (struct-out type-alias)
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) reserved-forms reserved-name?
@@ -18,9 +20,12 @@
 ;; Keeping fields out of the descriptor makes recursive types finite terms.
 (struct nominal (name bindings layout))
 
+;; A transparent parameterized type alias (non-recursive across aliases).
+(struct type-alias (name params body source) #:transparent)
+
 (define reserved-forms
   '(let let* let-values let*-values values begin if ann ⊗ ⊕ : define define-syntax syntax-rules
-        struct enum match variant match/variant absurd))
+        define-type struct enum match values-at match/values absurd inst-at))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
@@ -120,11 +125,148 @@
     [`(⊗ ,parts ...) parts]
     [_ (list type)]))
 
-(define (make-signature inputs outputs)
-  `(⊸ (⊗ ,@inputs) (⊗ ,@outputs)))
+(define (pack-product parts)
+  (match parts
+    ['() '1]
+    [(list single) single]
+    [_ `(⊗ ,@parts)]))
 
-(define (normalize-value-type datum bindings nominals source)
-  (define (normalize datum) (normalize-value-type datum bindings nominals source))
+(define (channel->sop type)
+  (match type
+    ['0 '(⊕)]
+    ['1 '(⊕ (⊗))]
+    [`(⊗ ,parts ...) `(⊕ (⊗ ,@parts))]
+    [`(⊕ ,arms ...)
+     `(⊕ ,@(map (λ (arm) `(⊗ ,@(unpack-channel-type arm))) arms))]
+    [_ `(⊕ (⊗ ,type))]))
+
+(define (sop->channel-list sop)
+  (match sop
+    ['(⊕) '(0)]
+    [`(⊕ (⊗ ,parts ...)) parts]
+    [`(⊕ (⊗ ,arm-parts ...) ...)
+     (list `(⊕ ,@(map pack-product arm-parts)))]
+    [_ (raise-argument-error 'sop->channel-list "(⊕ (⊗ ...) ...)" sop)]))
+
+(define (make-signature in-sop out-sop)
+  `(⊸ ,in-sop ,out-sop))
+
+;; --- Parameterized define-type aliases ---
+
+(define (type-alias-declaration? source)
+  (match (syntax-e source)
+    [(cons head _) (eq? (syntax-e head) 'define-type)]
+    [_ #f]))
+
+(define (parse-type-aliases forms)
+  (define aliases (make-hasheq))
+  (for ([source (in-list forms)] #:when (type-alias-declaration? source))
+    (match (syntax->list source)
+      [(list _ header body)
+       (define-values (name-stx param-stxs)
+         (cond
+           [(identifier? header) (values header '())]
+           [(syntax->list header)
+            => (λ (parts)
+                 (match parts
+                   [(list* (? identifier? name) (? identifier? p0) ps)
+                    (values name (cons p0 ps))]
+                   [_ (raise-syntax-error
+                       'chu
+                       "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
+                       header)]))]
+           [else
+            (raise-syntax-error
+             'chu
+             "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
+             header)]))
+       (define name (syntax-e name-stx))
+       (when (reserved-name? name)
+         (raise-syntax-error 'chu (format "reserved type name: ~a" name) name-stx))
+       (when (hash-has-key? aliases name)
+         (raise-syntax-error 'chu (format "duplicate type alias: ~a" name) name-stx))
+       (define params (map syntax-e param-stxs))
+       (define dup (check-duplicates params))
+       (when dup
+         (raise-syntax-error 'chu (format "duplicate type variable: ~a" dup) header))
+       (for ([p (in-list params)] [p-stx (in-list param-stxs)] #:when (reserved-name? p))
+         (raise-syntax-error 'chu (format "reserved type name: ~a" p) p-stx))
+       (hash-set! aliases name (type-alias name params body source))]
+      [_ (raise-syntax-error
+          'chu
+          "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
+          source)]))
+  aliases)
+
+(define (substitute-alias-datum datum env)
+  (match datum
+    [(? symbol? name) (hash-ref env name (λ () name))]
+    [`(,head ,args ...)
+     (cons head (map (λ (arg) (substitute-alias-datum arg env)) args))]
+    [_ datum]))
+
+(define (expand-type-aliases datum aliases shadowed source [seen '()])
+  (define (expand d [shadow shadowed] [active seen])
+    (match d
+      [(? symbol? name)
+       (cond
+         [(memq name shadow) name]
+         [(hash-ref aliases name #f)
+          => (λ (alias)
+               (when (memq name active)
+                 (raise-syntax-error 'chu (format "cyclic type alias: ~a" name) source))
+               (define params (type-alias-params alias))
+               (unless (null? params)
+                 (raise-syntax-error 'chu
+                                     (format "type alias ~a expects ~a type argument(s), got 0"
+                                             name (length params))
+                                     source))
+               (expand (syntax->datum (type-alias-body alias)) '() (cons name active)))]
+         [else name])]
+      [`(,(? symbol? name) ,args ...)
+       (cond
+         [(and (not (memq name shadow)) (hash-ref aliases name #f))
+          => (λ (alias)
+               (when (memq name active)
+                 (raise-syntax-error 'chu (format "cyclic type alias: ~a" name) source))
+               (define params (type-alias-params alias))
+               (when (null? params)
+                 (raise-syntax-error 'chu
+                                     (format "write the nullary type alias ~a without parentheses" name)
+                                     source))
+               (unless (= (length params) (length args))
+                 (raise-syntax-error 'chu
+                                     (format "type alias ~a expects ~a type argument(s), got ~a"
+                                             name (length params) (length args))
+                                     source))
+               (define expanded-args (map (λ (arg) (expand arg shadow active)) args))
+               (define expanded-body
+                 (expand (syntax->datum (type-alias-body alias)) params (cons name active)))
+               (define env (for/hasheq ([p (in-list params)] [v (in-list expanded-args)])
+                             (values p v)))
+               (substitute-alias-datum expanded-body env))]
+         [else
+          (cons name (map (λ (arg) (expand arg shadow active)) args))])]
+      [_ d]))
+  (if (hash-empty? aliases) datum (expand datum)))
+
+(define (validate-type-aliases aliases nominals)
+  (for ([(name alias) (in-hash aliases)])
+    (when (hash-has-key? nominals name)
+      (raise-syntax-error 'chu (format "type alias conflicts with nominal type: ~a" name)
+                          (type-alias-source alias)))
+    (define bindings (for/list ([p (in-list (type-alias-params alias))]) `(,p : Copy)))
+    (define body-stx (type-alias-body alias))
+    (define expanded
+      (expand-type-aliases (syntax->datum body-stx) aliases (type-alias-params alias)
+                           (type-alias-source alias) (list name)))
+    (normalize-inst-datum expanded bindings nominals (hasheq) body-stx)))
+
+;; --- Normalization ---
+
+(define (normalize-value-type datum bindings nominals aliases source)
+  (define expanded (expand-type-aliases datum aliases (map car bindings) source))
+  (define (normalize datum) (normalize-value-type datum bindings nominals aliases source))
   (define (nominal-instance head args)
     (define parameters (nominal-bindings head))
     (unless (= (length parameters) (length args))
@@ -141,11 +283,11 @@
                                     (nominal-name head) (if (eq? kind 'Type) 'Word kind) (type-datum arg))
                             source)))
     (cons head args))
-  (match datum
+  (match expanded
     ['i32 'i32]
     [(? symbol? name) #:when (assq name bindings) name]
     [`(,constructor ,element) #:when (memq constructor '(Box EBox))
-     `(,constructor ,(normalize-object-datum element bindings nominals source))]
+     `(,constructor ,(normalize-object-datum element bindings nominals aliases source))]
     [(? symbol? name) #:when (hash-has-key? nominals name)
      (nominal-instance (hash-ref nominals name) '())]
     [`(,name ,args ...) #:when (hash-has-key? nominals name)
@@ -156,22 +298,25 @@
     [_ (raise-syntax-error 'chu "expected i32, (Box T), (EBox T), a declared structure type, or a bound type variable"
                            source)]))
 
-(define (normalize-word-type datum bindings nominals source)
-  (define type (normalize-value-type datum bindings nominals source))
+(define (normalize-word-type datum bindings nominals aliases source)
+  (define type (normalize-value-type datum bindings nominals aliases source))
   (unless (word-type? type (map car bindings))
     (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
                         source))
   type)
 
-(define (normalize-channel-datum datum bindings nominals source)
-  (match datum
+;; Canonical shallow Sum of Products (SOP) normalization for channel types:
+;; 0, 1, single Word, (⊗ T0 ... Tn-1), or non-flattening (⊕ Arm0 Arm1 ...).
+(define (normalize-channel-datum datum bindings nominals aliases source)
+  (define expanded (expand-type-aliases datum aliases (map car bindings) source))
+  (match expanded
     ['1 '1]
     [`(⊗) '1]
-    [`(⊗ ,single) (normalize-channel-datum single bindings nominals source)]
+    [`(⊗ ,single) (normalize-channel-datum single bindings nominals aliases source)]
     [`(⊗ ,parts ...)
      (define flat
        (append-map (λ (part)
-                     (unpack-channel-type (normalize-channel-datum part bindings nominals source)))
+                     (unpack-channel-type (normalize-channel-datum part bindings nominals aliases source)))
                    parts))
      (match flat
        ['() '1]
@@ -179,40 +324,51 @@
        [_ `(⊗ ,@flat)])]
     ['0 '0]
     [`(⊕) '0]
-    [`(⊕ ,single) (normalize-channel-datum single bindings nominals source)]
+    [`(⊕ ,single) (normalize-channel-datum single bindings nominals aliases source)]
     [`(⊕ ,arms ...)
-     `(⊕ ,@(map (λ (arm) (normalize-channel-datum arm bindings nominals source)) arms))]
-    [_ (normalize-word-type datum bindings nominals source)]))
+     `(⊕ ,@(map (λ (arm) (normalize-channel-datum arm bindings nominals aliases source)) arms))]
+    [_ (normalize-word-type expanded bindings nominals aliases source)]))
 
-(define (normalize-object-datum datum bindings nominals source)
-  (define normalized
-    (match datum
-      [(? symbol? name) #:when (hash-has-key? nominals name)
-       (normalize-value-type datum bindings nominals source)]
-      [`(,name ,_ ...) #:when (hash-has-key? nominals name)
-       (normalize-value-type datum bindings nominals source)]
-      [_ (normalize-channel-datum datum bindings nominals source)]))
+(define (normalize-inst-datum datum bindings nominals aliases source)
+  (define expanded (expand-type-aliases datum aliases (map car bindings) source))
+  (match expanded
+    [(? symbol? name) #:when (hash-has-key? nominals name)
+     (normalize-value-type expanded bindings nominals aliases source)]
+    [`(,name ,_ ...) #:when (hash-has-key? nominals name)
+     (normalize-value-type expanded bindings nominals aliases source)]
+    [_ (normalize-channel-datum expanded bindings nominals aliases source)]))
+
+(define (normalize-object-datum datum bindings nominals aliases source)
+  (define normalized (normalize-inst-datum datum bindings nominals aliases source))
   (when (zero-factor? normalized)
     (raise-syntax-error 'chu
                         (format "Box and EBox cannot contain uninhabited type ~s" (type-datum normalized))
                         source))
   normalized)
 
-(define (normalize-type source [bindings '()] [nominals (hasheq)])
-  (normalize-word-type (syntax->datum source) bindings nominals source))
+(define (normalize-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (normalize-word-type (syntax->datum source) bindings nominals aliases source))
 
-(define (normalize-stack-type source [bindings '()] [nominals (hasheq)])
-  (normalize-channel-datum (syntax->datum source) bindings nominals source))
+(define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (normalize-channel-datum (syntax->datum source) bindings nominals aliases source))
 
-(define (normalize-signature source [bindings '()] [nominals (hasheq)])
-  (define (normalize-channel datum) (normalize-channel-datum datum bindings nominals source))
+(define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (normalize-inst-datum (syntax->datum source) bindings nominals aliases source))
+
+(define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (define (normalize-channel datum) (normalize-channel-datum datum bindings nominals aliases source))
   (match (syntax->datum source)
     [`(⊸ ,args ... ,result)
-     (define inputs
-       (append-map (λ (arg) (unpack-channel-type (normalize-channel arg))) args))
-     (define outputs
-       (unpack-channel-type (normalize-channel result)))
-     (make-signature inputs outputs)]
+     (define in-sop
+       (match args
+         ['() '(⊕ (⊗))]
+         [(list single) (channel->sop (normalize-channel single))]
+         [_
+          (define flat
+            (append-map (λ (arg) (unpack-channel-type (normalize-channel arg))) args))
+          `(⊕ (⊗ ,@flat))]))
+     (define out-sop (channel->sop (normalize-channel result)))
+     (make-signature in-sop out-sop)]
     [_ (raise-syntax-error 'chu "expected (⊸ Arg ... Ret)" source)]))
 
 (define (normalize-binders parameters)
@@ -232,24 +388,31 @@
     (raise-syntax-error 'chu (format "reserved type name: ~a" name) parameters))
   bindings)
 
-(define (normalize-scheme source [nominals (hasheq)])
-  (match (syntax->list source)
-    [`(,head ,parameters ,arrow) #:when (eq? (syntax-e head) '∀)
-     (define bindings (normalize-binders parameters))
-     `(∀ ,bindings ,(normalize-signature arrow bindings nominals))]
-    [_ `(∀ () ,(normalize-signature source '() nominals))]))
+;; Auto-flatten nested (∀ (b1 ...) (∀ (b2 ...) body)) schemes into a single binder list.
+(define (normalize-scheme source [nominals (hasheq)] [aliases (hasheq)])
+  (let loop ([stx source] [acc '()])
+    (match (syntax->list stx)
+      [`(,head ,parameters ,body) #:when (eq? (syntax-e head) '∀)
+       (define more (normalize-binders parameters))
+       (define combined (append acc more))
+       (define duplicate (check-duplicates (map car combined)))
+       (when duplicate
+         (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
+       (loop body combined)]
+      [_ `(∀ ,acc ,(normalize-signature stx acc nominals aliases))])))
 
 (define (signature-parts type)
   (match type
-    [`(⊸ (⊗ ,inputs ...) (⊗ ,outputs ...)) (values inputs outputs)]
-    [_ (raise-argument-error 'signature-parts "(⊸ (⊗ ...) (⊗ ...))" type)]))
+    [`(⊸ ,(and in-sop `(⊕ (⊗ ,_ ...) ...)) ,(and out-sop `(⊕ (⊗ ,_ ...) ...)))
+     (values (sop->channel-list in-sop) (sop->channel-list out-sop))]
+    [_ (raise-argument-error 'signature-parts "(⊸ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...))" type)]))
 
 (define (scheme-parts scheme)
   (match scheme
     [`(∀ ,(and bindings (list `(,(? symbol?) : ,(? kind?)) ...)) ,arrow)
      (values bindings arrow)]
     [_ (raise-argument-error 'scheme-parts
-                             "(∀ ([variable : kind] ...) (⊸ (⊗ ...) (⊗ ...)))" scheme)]))
+                             "(∀ ([variable : kind] ...) (⊸ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...)))" scheme)]))
 
 (define (substitute-type type substitutions)
   (let substitute ([type type])

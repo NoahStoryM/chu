@@ -181,17 +181,47 @@
   (define (dead-expr? expr)
     (hash-has-key? dead expr))
 
-  (define (call-signature expr name source reachable?)
+  (define (call-signature expr name source reachable? [insts '()])
     (define scheme
       (hash-ref schemes name
                 (λ ()
                   (raise-syntax-error 'chu (format "unknown function: ~a" name) source))))
-    (instantiate-signature
-     scheme
-     (λ (kind)
-       (define variable (unknown))
-       (set! instances (cons (list expr name source variable kind reachable?) instances))
-       variable)))
+    (define-values (bindings arrow) (scheme-parts scheme))
+    (define-values (remaining explicit-subs)
+      (for/fold ([rem bindings] [subs (hasheq)]) ([inst (in-list insts)])
+        (match-define (list idx raw-type inst-source) inst)
+        (when (null? rem)
+          (raise-syntax-error 'chu (format "inst-at: ~a has no remaining type parameters" name) inst-source))
+        (unless (< idx (length rem))
+          (raise-syntax-error 'chu
+                              (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
+                                      idx name (length rem))
+                              inst-source))
+        (match-define `(,param-name : ,kind) (list-ref rem idx))
+        (define inst-type (substitute-type raw-type rigid-types))
+        (cond
+          [(memq name '(ebox debox))
+           (unless (type-layout inst-type)
+             (raise-syntax-error 'chu
+                                 (format "~a: expected an object with a static layout, got ~s"
+                                         name (type-datum inst-type))
+                                 inst-source))]
+          [(eq? kind 'Copy) (check-copy! name inst-type inst-source)]
+          [else
+           (unless (word-type? inst-type)
+             (raise-syntax-error 'chu
+                                 (format "~a: type parameter requires a Word, got ~s"
+                                         name (type-datum inst-type))
+                                 inst-source))])
+        (values (append (take rem idx) (drop rem (add1 idx)))
+                (hash-set subs param-name inst-type))))
+    (define all-subs
+      (for/fold ([subs explicit-subs]) ([binding (in-list remaining)])
+        (match-define `(,param-name : ,kind) binding)
+        (define variable (unknown))
+        (set! instances (cons (list expr name source variable kind reachable?) instances))
+        (hash-set subs param-name variable)))
+    (substitute-type arrow all-subs))
 
   (define (check-stack-payload! callee payload source)
     (define type (resolve payload))
@@ -270,10 +300,10 @@
        (hash-set! dead expr #t)
        'dead]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
-       (raise-syntax-error 'chu "match/variant: cannot infer scrutinee type; add a type annotation" source)]
+       (raise-syntax-error 'chu "match/values: cannot infer scrutinee type; add a type annotation" source)]
       [(and (= (length scrutinee-types) 1) (eq? (resolve (car scrutinee-types)) '0))
        (unless (null? arms)
-         (raise-syntax-error 'chu "match/variant on 0 requires 0 branches" source))
+         (raise-syntax-error 'chu "match/values on 0 requires 0 branches" source))
        (hash-set! dead expr #t)
        'dead]
       [(and (= (length scrutinee-types) 1)
@@ -286,16 +316,16 @@
                 (match-define (variant-arm tag binders _ arm-source) arm)
                 (unless (< tag count)
                   (raise-syntax-error 'chu
-                                      (format "match/variant tag ~a out of range for ~a-arm sum ~s"
+                                      (format "match/values tag ~a out of range for ~a-arm sum ~s"
                                               tag count (type-datum (resolve (car scrutinee-types))))
                                       arm-source))
                 (when (set-member? seen tag)
-                  (raise-syntax-error 'chu (format "duplicate match/variant tag: ~a" tag) arm-source))
+                  (raise-syntax-error 'chu (format "duplicate match/values tag: ~a" tag) arm-source))
                 (set-add! seen tag)
                 (define types (unpack-channel-type (list-ref sum-arms tag)))
                 (unless (= (length types) (length binders))
                   (raise-syntax-error 'chu
-                                      (format "match/variant tag ~a requires ~a field binding(s), got ~a"
+                                      (format "match/values tag ~a requires ~a field binding(s), got ~a"
                                               tag (length types) (length binders))
                                       arm-source))
                 types))
@@ -304,7 +334,7 @@
                 (number->string tag)))
             (unless (null? missing)
               (raise-syntax-error 'chu
-                                  (format "non-exhaustive match/variant; missing tag(s): ~a"
+                                  (format "non-exhaustive match/values; missing tag(s): ~a"
                                           (string-join missing ", "))
                                   source))
             (define merged
@@ -316,7 +346,7 @@
                 (define target (combine-expected branch-expected expected))
                 (define actual (infer arm-body branch-env target reachable?))
                 (define actual-live (if (dead-expr? arm-body) 'dead actual))
-                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/variant branch result")))
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/values branch result")))
             (when (or (not merged) (eq? merged 'dead))
               (hash-set! dead expr #t))
             (or merged 'dead))]
@@ -329,20 +359,20 @@
              [(list t) (type-datum t)]
              [ts `(⊗ ,@(map type-datum ts))]))
          (raise-syntax-error 'chu
-                             (format "match/variant with 0 branches requires a scrutinee of type 0, got ~s" got)
+                             (format "match/values with 0 branches requires a scrutinee of type 0, got ~s" got)
                              source))
        (unless (= (length arms) 1)
          (raise-syntax-error 'chu
-                             (format "match/variant on non-sum type requires exactly 1 branch, got ~a" (length arms))
+                             (format "match/values on non-sum type requires exactly 1 branch, got ~a" (length arms))
                              source))
        (match-define (variant-arm tag binders arm-body arm-source) (car arms))
        (unless (zero? tag)
          (raise-syntax-error 'chu
-                             (format "match/variant tag ~a out of range for 1-arm type" tag)
+                             (format "match/values tag ~a out of range for 1-arm type" tag)
                              arm-source))
        (unless (= (length binders) (length resolved-types))
          (raise-syntax-error 'chu
-                             (format "match/variant tag 0 requires ~a field binding(s), got ~a"
+                             (format "match/values tag 0 requires ~a field binding(s), got ~a"
                                      (length resolved-types) (length binders))
                              arm-source))
        (define branch-env
@@ -369,9 +399,12 @@
         [`(const ,_) '(i32)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(call ,name ,args) #:when (memq name '(put take swap peek))
-         (infer-heap-op expr name args env source expected reachable?)]
-        [`(call ,name ,args)
-         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable?)))
+         (infer-heap-op expr name args env source expected reachable? '())]
+        [`(inst-call ,name ,insts ,args) #:when (memq name '(put take swap peek))
+         (infer-heap-op expr name args env source expected reachable? insts)]
+        [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
+         (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
+         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? call-insts)))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'chu
                                (format "~a: expected ~a argument(s), got ~a"
@@ -402,16 +435,16 @@
          (when any-dead?
            (hash-set! dead expr #t))
          (if (or any-dead? (memq 'dead got-list)) 'dead got-list)]
-        [`(variant ,tag ,args)
+        [`(values-at ,tag ,args)
          (cond
            [(not expected)
             (raise-syntax-error 'chu
-                                (format "variant #:tag ~a: cannot infer sum type; use (ann (variant #:tag ~a ...) (⊕ ...))"
+                                (format "values-at ~a: cannot infer sum type; use (ann (values-at ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
            [(and (= (length expected) 1) (unknown? (resolve (car expected))))
             (raise-syntax-error 'chu
-                                (format "variant #:tag ~a: cannot infer sum type; use (ann (variant #:tag ~a ...) (⊕ ...))"
+                                (format "values-at ~a: cannot infer sum type; use (ann (values-at ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
            [(and (= (length expected) 1) (eq? (resolve (car expected)) '0))
@@ -422,18 +455,18 @@
                  (define target (resolve (car expected)))
                  (unless (< tag (length arms))
                    (raise-syntax-error 'chu
-                                       (format "variant tag ~a out of range for ~a-arm sum ~s"
+                                       (format "values-at tag ~a out of range for ~a-arm sum ~s"
                                                tag (length arms) (type-datum target))
                                        source))
                  (define arm-types (unpack-channel-type (list-ref arms tag)))
                  (unless (= (length args) (length arm-types))
                    (raise-syntax-error 'chu
-                                       (format "variant #:tag ~a: expected ~a payload value(s), got ~a"
+                                       (format "values-at ~a: expected ~a payload value(s), got ~a"
                                                tag (length arm-types) (length args))
                                        source))
                  (define any-dead?
                    (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list arm-types)] [index (in-naturals 1)])
-                     (define context (format "variant #:tag ~a payload ~a" tag index))
+                     (define context (format "values-at ~a payload ~a" tag index))
                      (define got (infer-single arg context want (and reachable? (not dead?))))
                      (unless (eq? got 'dead)
                        (unify! want got (expression-source arg) context))
@@ -452,17 +485,17 @@
                   [(list t) (type-datum t)]
                   [ts `(⊗ ,@(map type-datum ts))]))
               (raise-syntax-error 'chu
-                                  (format "variant tag ~a out of range for 1-arm type ~s"
+                                  (format "values-at tag ~a out of range for 1-arm type ~s"
                                           tag target-datum)
                                   source))
             (unless (= (length args) (length target-types))
               (raise-syntax-error 'chu
-                                  (format "variant #:tag 0: expected ~a payload value(s), got ~a"
+                                  (format "values-at 0: expected ~a payload value(s), got ~a"
                                           (length target-types) (length args))
                                   source))
             (define any-dead?
               (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list target-types)] [index (in-naturals 1)])
-                (define context (format "variant #:tag 0 payload ~a" index))
+                (define context (format "values-at 0 payload ~a" index))
                 (define got (infer-single arg context want (and reachable? (not dead?))))
                 (unless (eq? got 'dead)
                   (unify! want got (expression-source arg) context))
@@ -502,7 +535,7 @@
         [`(match ,ebox-binder ,scrutinee ,arms)
          (define scrutinee-type (infer-single scrutinee "match scrutinee" #f reachable?))
          (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
-        [`(match/variant ,scrutinee ,arms)
+        [`(match/values ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable?))
          (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)]
         [`(let-values ,bindings ,rhs ,body)
@@ -539,7 +572,7 @@
       (set! expressions (cons expr expressions)))
     types)
 
-  (define (infer-heap-op expr name args env source expected reachable?)
+  (define (infer-heap-op expr name args env source expected reachable? [insts '()])
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
       (match (infer arg env (and want (list want)) arg-reachable?)
         ['dead 'dead]
@@ -553,6 +586,22 @@
         [(list single) single]
         [_ `(⊗ ,@ts)]))
     (define elem-var (unknown))
+    (define remaining-params 1)
+    (for ([inst (in-list insts)])
+      (match-define (list idx raw-type inst-source) inst)
+      (when (zero? remaining-params)
+        (raise-syntax-error 'chu (format "inst-at: ~a has no remaining type parameters" name) inst-source))
+      (unless (< idx remaining-params)
+        (raise-syntax-error 'chu
+                            (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
+                                    idx name remaining-params)
+                            inst-source))
+      (define inst-type (substitute-type raw-type rigid-types))
+      (if (eq? name 'peek)
+          (check-peek-payload! inst-type inst-source)
+          (check-stack-payload! name inst-type inst-source))
+      (unify! elem-var inst-type inst-source (format "~a inst-at" name))
+      (set! remaining-params (sub1 remaining-params)))
     (define (record-heap-instance! kind)
       (set! instances (cons (list expr name source elem-var kind reachable?) instances)))
     (case name
@@ -685,14 +734,15 @@
       (when (and (not (dead-expr? expr)) (ormap unresolved? types))
         (define message
           (match (expression-form expr)
-            [`(call ebox ())
+            [(or `(call ebox ()) `(inst-call ebox ,_ ()))
              "ebox: cannot infer the element type and its static layout; use (ann (ebox) (EBox T))"]
-            [`(call ,name ()) #:when (let ([op (hash-ref operations name #f)])
-                                      (and op (eq? (nominal-operation-action op) 'construct)))
+            [(or `(call ,name ()) `(inst-call ,name ,_ ()))
+             #:when (let ([op (hash-ref operations name #f)])
+                      (and op (eq? (nominal-operation-action op) 'construct)))
              (match-define `((Box (,head ,args ...))) types)
              (format "~a: cannot infer enum type arguments; use an annotation such as ~s"
                      name `(ann (,name) (Box (,(nominal-name head) ,@(make-list (length args) 'i32)))))]
-            [`(call ,name ,_) (format "~a: cannot infer the result type" name)]
+            [(or `(call ,name ,_) `(inst-call ,name ,_ ,_)) (format "~a: cannot infer the result type" name)]
             [_ "cannot infer the expression type"]))
         (raise-syntax-error 'chu message (expression-source expr)))
       (hash-set! results expr types)))
@@ -762,7 +812,7 @@
                                     (format "linear binding already consumed: ~a" (binding-name binder))
                                     source)])]
             [`(ann ,value ,_) (use value state)]
-            [(or `(call ,_ ,args) `(values ,args) `(variant ,_ ,args))
+            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(values-at ,_ ,args))
              (for/fold ([state state]) ([arg (in-list args)])
                (use arg state))]
             [`(if ,test ,yes ,no)
@@ -801,7 +851,7 @@
                       (check-exit after-body branch-binders))
                     (cons after-body arm-source)))
                 (merge-arms arm-states "match branches consume different outer linear bindings")])]
-            [`(match/variant ,scrutinee ,arms)
+            [`(match/values ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (cond
                [(dead? after-scrutinee) 'dead]
@@ -819,7 +869,7 @@
                     (unless (dead? after-body)
                       (check-exit after-body binders))
                     (cons after-body arm-source)))
-                (merge-arms arm-states "match/variant branches consume different outer linear bindings")])]
+                (merge-arms arm-states "match/values branches consume different outer linear bindings")])]
             [`(let-values ,binders ,rhs ,body)
              (define after-rhs (use rhs state))
              (cond

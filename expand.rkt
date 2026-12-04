@@ -15,6 +15,8 @@
   (for ([form (in-list forms)])
     (match (syntax->datum form)
       [`(define (,(? symbol? name) ,_ ...) ,_ ...) (hash-set! names name #t)]
+      [`(define-type ,(? symbol? name) ,_) (hash-set! names name #t)]
+      [`(define-type (,(? symbol? name) ,_ ...) ,_) (hash-set! names name #t)]
       [`(struct ,_ ... ,(? symbol? ctor) (,_ ...)) (hash-set! names ctor #t)]
       [`(struct ,_ ... ,(? symbol? ctor) (,_ ...) #:type-name ,(? symbol? type-name))
        (hash-set! names ctor #t)
@@ -24,6 +26,12 @@
        (for ([v (in-list variants)]) (hash-set! names v #t))]
       [_ (void)]))
   names)
+
+(define (inst-at-head? stx)
+  (syntax-parse stx
+    #:datum-literals (inst-at)
+    [(inst-at . _) #t]
+    [_ #f]))
 
 (define (expand-definition def top-level-names)
   ;; Keep the actual source of each pattern argument through substitution.
@@ -88,6 +96,23 @@
     (define name (binding id ctx))
     (unless (symbol? name) (raise-syntax-error 'chu "unbound variable" site))
     (datum->syntax id name site))
+  (define (walk-inst-at form call)
+    (define site (or (syntax-property form source-key) call form))
+    (syntax-parse form
+      #:datum-literals (inst-at)
+      [(inst-at callee k type)
+       (define idx (syntax-e #'k))
+       (unless (exact-nonnegative-integer? idx)
+         (raise-syntax-error 'chu "inst-at requires a non-negative integer literal index"
+                             (or (syntax-property #'k source-key) call #'k)))
+       (define callee*
+         (cond
+           [(identifier? #'callee) #'callee]
+           [(inst-at-head? #'callee) (walk-inst-at #'callee call)]
+           [else (raise-syntax-error 'chu "expected (inst-at callee k Type)" site)]))
+       (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
+       (datum->syntax form (list #'inst-at callee* k* #'type) site)]
+      [_ (raise-syntax-error 'chu "expected (inst-at callee k Type)" site)]))
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
@@ -114,7 +139,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if ann match variant match/variant)
+            #:datum-literals (let-values values if ann match values-at match/values inst-at)
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
                [(([(x ...) rhs]) body)
@@ -137,18 +162,20 @@
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
              (rebuild (list #'ann (sub #'value) #'type))]
-            [(variant parts ...)
+            [(inst-at . _)
+             (raise-syntax-error 'chu "inst-at is only allowed in call-head position" site)]
+            [(values-at parts ...)
              (syntax-parse #'(parts ...)
-               [(#:tag k arg ...)
+               [(k arg ...)
                 (define tag (syntax-e #'k))
                 (unless (exact-nonnegative-integer? tag)
-                  (raise-syntax-error 'chu "variant #:tag requires a non-negative integer literal"
+                  (raise-syntax-error 'chu "values-at requires a non-negative integer literal tag"
                                       (or (syntax-property #'k source-key) call #'k)))
-                (rebuild (list* #'variant #'#:tag
+                (rebuild (list* #'values-at
                                 (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
                                 (map sub (syntax->list #'(arg ...)))))]
-               [_ (raise-syntax-error 'chu "expected (variant #:tag k expr ...)" site)])]
-            [(match/variant parts ...)
+               [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" site)])]
+            [(match/values parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
                 (define scrutinee* (sub #'scrutinee))
@@ -159,11 +186,11 @@
                       [((k field ...) body ...)
                        (define tag (syntax-e #'k))
                        (unless (exact-nonnegative-integer? tag)
-                         (raise-syntax-error 'chu "match/variant tag must be a non-negative integer literal"
+                         (raise-syntax-error 'chu "match/values tag must be a non-negative integer literal"
                                              (or (syntax-property #'k source-key) call #'k)))
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'chu "match/variant branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'chu "match/values branch requires at least one body expression" arm-site))
                        (define fields-raw (syntax->list #'(field ...)))
                        (define arm-ctx (syntax-local-make-definition-context ctx))
                        (define fields-in
@@ -180,8 +207,8 @@
                        (raise-syntax-error 'chu "expected (tag field ...)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
                       [_ (raise-syntax-error 'chu "expected [(tag field ...) body ...+]" arm-site)])))
-                (rebuild (list* #'match/variant scrutinee* arms*))]
-               [_ (raise-syntax-error 'chu "expected (match/variant expr [(tag field ...) body ...+] ...)"
+                (rebuild (list* #'match/values scrutinee* arms*))]
+               [_ (raise-syntax-error 'chu "expected (match/values expr [(tag field ...) body ...+] ...)"
                                       site)])]
             [(match parts ...)
              (syntax-parse #'(parts ...)
@@ -230,6 +257,8 @@
             [(_ arg ...)
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
             [_ (raise-syntax-error 'chu "invalid expression" site)])])]
+      [(head-form arg ...) #:when (inst-at-head? #'head-form)
+       (rebuild (cons (walk-inst-at #'head-form call) (map sub (syntax->list #'(arg ...)))))]
       [_ (raise-syntax-error 'chu "invalid expression" site)]))
   (define ctx (syntax-local-make-definition-context))
   (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))

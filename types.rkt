@@ -17,11 +17,11 @@
 ;; Keeping fields out of the descriptor makes recursive types finite terms.
 (struct nominal (name bindings layout))
 
-(define reserved-forms '(let let* begin if ann ⊗ : define struct enum match))
+(define reserved-forms '(let let* let-values let*-values values begin if ann ⊗ : define struct enum match))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Box Dest Struct ⊸ ∀ Type Word Copy alloc free put take swap peek + - <))))
+      (memq name '(i32 Box EBox Struct ⊸ ∀ Type Word Copy ebox debox put take swap peek + - <))))
 
 (define (kind? kind)
   (memq kind '(Type Word Copy)))
@@ -29,7 +29,7 @@
 ;; A handle's representation is independent of its pointee's layout.
 (define (word-type? type [names '()])
   (match type
-    [(or 'i32 `(Box ,_) `(Dest ,_) (? unknown?) (rigid _ (? kind?))) #t]
+    [(or 'i32 `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [_ #f]))
 
@@ -84,7 +84,7 @@
   (match datum
     ['i32 'i32]
     [(? symbol? name) #:when (assq name bindings) name]
-    [`(,constructor ,element) #:when (memq constructor '(Box Dest))
+    [`(,constructor ,element) #:when (memq constructor '(Box EBox))
      `(,constructor ,(normalize element))]
     [(? symbol? name) #:when (hash-has-key? nominals name)
      (nominal-instance (hash-ref nominals name) '())]
@@ -93,7 +93,7 @@
      (when (null? (nominal-bindings head))
        (raise-syntax-error 'chu (format "write the monomorphic type ~a without parentheses" name) source))
      (nominal-instance head (map normalize args))]
-    [_ (raise-syntax-error 'chu "expected i32, (Box T), (Dest T), a declared structure type, or a bound type variable"
+    [_ (raise-syntax-error 'chu "expected i32, (Box T), (EBox T), a declared structure type, or a bound type variable"
                            source)]))
 
 (define (normalize-word-type datum bindings nominals source)

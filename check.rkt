@@ -16,11 +16,11 @@
 (define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
-  (hasheq 'alloc (normalize-scheme #'(∀ (t) (⊸ (Dest t))))
-          'put   (normalize-scheme #'(∀ (t) (⊸ (Dest t) t (Box t))))
+  (hasheq 'ebox  (normalize-scheme #'(∀ (t) (⊸ (EBox t))))
+          'debox (normalize-scheme #'(∀ (t) (⊸ (EBox t) 1)))
+          'put   (normalize-scheme #'(∀ (t) (⊸ (EBox t) t (Box t))))
+          'take  (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (EBox t) t))))
           'swap  (normalize-scheme #'(∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
-          'take  (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (Dest t) t))))
-          'free  (normalize-scheme #'(∀ (t) (⊸ (Dest t) 1)))
           'peek  (normalize-scheme #'(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
           '+     (normalize-scheme #'(⊸ i32 i32 i32))
           '-     (normalize-scheme #'(⊸ i32 i32 i32))
@@ -129,7 +129,7 @@
                                       ""))
                           source)))
 
-  (define (infer-match type arms env source)
+  (define (infer-match ebox-binder type arms env source)
     (define checked-type (resolve type))
     (define-values (object alternatives)
       (match checked-type
@@ -148,10 +148,10 @@
         (when (set-member? seen name)
           (raise-syntax-error 'chu (format "duplicate match variant: ~a" name) arm-source))
         (set-add! seen name)
-        (define types (variant-binding-types object alternative))
+        (define types (variant-field-types object alternative))
         (unless (= (length types) (length binders))
-          (raise-syntax-error 'chu (format "variant ~a requires a destination and ~a field binding(s)"
-                                           name (sub1 (length types))) arm-source))
+          (raise-syntax-error 'chu (format "variant ~a requires ~a field binding(s)"
+                                           name (length types)) arm-source))
         types))
     (define missing
       (for/list ([alternative (in-list alternatives)] #:unless (set-member? seen (variant-name alternative)))
@@ -159,9 +159,10 @@
     (unless (null? missing)
       (raise-syntax-error 'chu (format "non-exhaustive match; missing variants: ~a" (string-join missing ", "))
                           source))
+    (define match-env (hash-set env ebox-binder `(EBox ,object)))
     (for/fold ([expected #f]) ([arm (in-list arms)] [types (in-list inputs)])
       (define branch-env
-        (for/fold ([env env]) ([binder (in-list (match-arm-binders arm))] [type (in-list types)])
+        (for/fold ([env match-env]) ([binder (in-list (match-arm-binders arm))] [type (in-list types)])
           (hash-set env binder type)))
       (define actual (infer (match-arm-body arm) branch-env))
       (when expected
@@ -200,8 +201,8 @@
                 (unless (unknown? payload)
                   (check-copy! name payload (expression-source arg)))])))
          outputs]
-        [`(tensor ,args)
-         (for/list ([arg (in-list args)]) (infer-single arg "tensor component"))]
+        [`(values ,args)
+         (for/list ([arg (in-list args)]) (infer-single arg "values component"))]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
          (unify! annotated (infer-single value "ann") source "ann")
@@ -211,13 +212,13 @@
          (define expected (infer yes env))
          (unify-results! expected (infer no env) source "if branch result")
          expected]
-        [`(match ,scrutinee ,arms)
-         (infer-match (infer-single scrutinee "match scrutinee") arms env source)]
-        [`(let ,bindings ,rhs ,body)
+        [`(match ,ebox-binder ,scrutinee ,arms)
+         (infer-match ebox-binder (infer-single scrutinee "match scrutinee") arms env source)]
+        [`(let-values ,bindings ,rhs ,body)
          (define values (infer rhs env))
          (unless (= (length bindings) (length values))
            (raise-syntax-error 'chu
-                               (format "let pattern: expected ~a value(s), got ~a"
+                               (format "let-values pattern: expected ~a value(s), got ~a"
                                        (length bindings) (length values))
                                source))
          (infer body
@@ -243,10 +244,10 @@
     (when (ormap unresolved? types)
       (define message
         (match (expression-form expr)
-          [`(call alloc ())
-           "alloc: cannot infer the element type and its static layout; use (ann (alloc) (Dest T))"]
+          [`(call ebox ())
+           "ebox: cannot infer the element type and its static layout; use (ann (ebox) (EBox T))"]
           [`(call ,name ()) #:when (let ([op (hash-ref operations name #f)])
-                                    (and op (nominal-operation-tag op)))
+                                    (and op (eq? (nominal-operation-action op) 'construct)))
            (match-define `((Box (,head ,args ...))) types)
            (format "~a: cannot infer enum type arguments; use an annotation such as ~s"
                    name `(ann (,name) (Box (,(nominal-name head) ,@(make-list (length args) 'i32)))))]
@@ -262,7 +263,7 @@
     (cond
       [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
       ;; Allocation and release quantify over objects with a static layout.
-      [(memq callee '(alloc free))
+      [(memq callee '(ebox debox))
        (unless (type-layout type)
          (raise-syntax-error 'chu (format "~a: expected an object with a static layout, got ~s"
                                           callee (type-datum type)) source))]
@@ -303,7 +304,7 @@
                               (format "linear binding already consumed: ~a" (binding-name binder))
                               source)])]
       [`(ann ,value ,_) (use value available)]
-      [(or `(call ,_ ,args) `(tensor ,args))
+      [(or `(call ,_ ,args) `(values ,args))
        (for/fold ([available available]) ([arg (in-list args)])
          (use arg available))]
       [`(if ,test ,yes ,no)
@@ -318,19 +319,21 @@
                   (show-bindings (set-subtract after-yes after-no)))
           source))
        after-yes]
-      [`(match ,scrutinee ,arms)
+      [`(match ,ebox-binder ,scrutinee ,arms)
        (define after-scrutinee (use scrutinee available))
        (match-define `((Box ,object)) (hash-ref results scrutinee))
        (define alternatives (hash-ref match-variants (car object)))
        (for/fold ([expected #f]) ([arm (in-list arms)])
          (match-define (match-arm name binders body arm-source) arm)
-         (define types (variant-binding-types object (variant-ref alternatives name)))
-         (define after-body (use body (available-add after-scrutinee binders types)))
-         (check-exit after-body binders)
+         (define branch-binders (cons ebox-binder binders))
+         (define branch-types
+           (cons `(EBox ,object) (variant-field-types object (variant-ref alternatives name))))
+         (define after-body (use body (available-add after-scrutinee branch-binders branch-types)))
+         (check-exit after-body branch-binders)
          (when (and expected (not (set=? expected after-body)))
            (raise-syntax-error 'chu "match branches consume different outer linear bindings" arm-source))
          (or expected after-body))]
-      [`(let ,binders ,rhs ,body)
+      [`(let-values ,binders ,rhs ,body)
        (define after-rhs (use rhs available))
        (define after-body
          (use body (available-add after-rhs binders (hash-ref results rhs))))

@@ -3,25 +3,26 @@
 (require racket/list racket/match "types.rkt")
 
 (provide nominal-declaration? parse-nominals (struct-out nominal-operation)
-         (struct-out variant) variant-ref variant-binding-types variant-field-offsets)
+         (struct-out variant) variant-ref variant-field-types variant-field-offsets)
 
 (struct nominal-operation (scheme action layout offset tag) #:transparent)
-;; A struct is a single alternative with no tag word.
+;; A struct or single-variant enum is a single alternative with no tag word.
 (struct variant (name tag fields) #:transparent)
 (struct declaration (ctor head members source))
 
 (define (variant-ref variants name)
   (findf (λ (variant) (eq? (variant-name variant) name)) variants))
 
-(define (variant-binding-types object alternative)
+(define (variant-field-types object alternative)
   (define substitutions
     (for/hasheq ([binder (in-list (nominal-bindings (car object)))] [type (in-list (cdr object))])
       (values (car binder) type)))
-  (cons `(Dest ,object)
-        (map (λ (field) (substitute-type field substitutions)) (variant-fields alternative))))
+  (map (λ (field) (substitute-type field substitutions)) (variant-fields alternative)))
 
-(define (variant-field-offsets arity)
-  (for/list ([index (in-range 1 (add1 arity))]) (* 4 index)))
+(define (variant-field-offsets arity [tagged? #t])
+  (if tagged?
+      (for/list ([index (in-range 1 (add1 arity))]) (* 4 index))
+      (for/list ([index (in-range arity)]) (* 4 index))))
 
 (define (nominal-declaration? source)
   (match (syntax-e source)
@@ -60,8 +61,12 @@
          (match (syntax->list raw)
            [(cons ctor fields) (cons (declaration-name ctor) fields)]
            [_ (raise-syntax-error 'chu "expected (variant Type ...)" raw)])))
+     (define tagged? (>= (length variants) 2))
      (define arity (apply max (map (λ (v) (length (cdr v))) variants)))
-     (define storage (layout (* 4 (add1 arity)) 4 (cons 0 (variant-field-offsets arity))))
+     (define storage
+       (if tagged?
+           (layout (* 4 (add1 arity)) 4 (cons 0 (variant-field-offsets arity #t)))
+           (layout (max 4 (* 4 arity)) 4 (variant-field-offsets arity #f))))
      (declaration #f (nominal (declaration-name name) bindings storage) variants source)]
     [_ (raise-syntax-error 'chu "expected (enum [parameters] Name (variant Type ...) ...)" source)]))
 
@@ -99,7 +104,7 @@
     (define storage (nominal-layout head))
     (define object (cons head (map car bindings)))
     (define box `(Box ,object))
-    (define dest `(Dest ,object))
+    (define ebox `(EBox ,object))
     (define (register! name action inputs outputs #:offset [offset #f]
                        #:bindings [parameters bindings] #:tag [tag #f])
       (when (or (reserved-name? name) (hash-has-key? operations name)
@@ -108,14 +113,16 @@
         (raise-syntax-error 'chu (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (⊸ (⊗ ,@inputs) (⊗ ,@outputs))))
       (hash-set! operations name (nominal-operation scheme action storage offset tag)))
+    (define tagged? (>= (length members) 2))
     (define alternatives
       (if ctor
-          (list (register-structure! decl box dest nominals register!))
-          (for/list ([member (in-list members)] [tag (in-naturals)])
+          (list (register-structure! decl box ebox nominals register!))
+          (for/list ([member (in-list members)] [index (in-naturals)])
+            (define tag (and tagged? index))
             (define name (car member))
             (define fields (map (λ (field) (normalize-type field bindings nominals)) (cdr member)))
             (register! name 'construct fields (list box) #:tag tag)
-            (register! (suffix-name name "put") 'put (cons dest fields) (list box) #:tag tag)
+            (register! (suffix-name name "put") 'put (cons ebox fields) (list box) #:tag tag)
             (variant name tag fields))))
     (hash-set! match-variants head alternatives))
   (values nominals operations match-variants))
@@ -123,7 +130,7 @@
 (define (suffix-name name suffix)
   (string->symbol (format "~a-~a" name suffix)))
 
-(define (register-structure! decl box dest nominals register!)
+(define (register-structure! decl box ebox nominals register!)
   (match-define (declaration ctor head raw-fields source) decl)
   (define bindings (nominal-bindings head))
   (define storage (nominal-layout head))
@@ -139,8 +146,8 @@
   (define field-types (map cdr fields))
   (define (operation-name suffix) (suffix-name ctor suffix))
   (register! ctor 'construct field-types (list box))
-  (register! (operation-name "put") 'put (cons dest field-types) (list box))
-  (register! (operation-name "take") 'take (list box) (cons dest field-types))
+  (register! (operation-name "put") 'put (cons ebox field-types) (list box))
+  (register! (operation-name "take") 'take (list box) (cons ebox field-types))
   (for ([field (in-list fields)] [offset (in-list (layout-offsets storage))])
     (define field-name (car field))
     (define type (cdr field))

@@ -28,45 +28,45 @@
 ;; At capacity, the allocator can service the RHS of put or swap only after
 ;; the LHS makes a slot available.
 (define order-program
-  `((: release-target (⊸ (Dest (Box i32)) (Dest i32) (Dest (Box i32))))
-    (define (release-target target spare) (begin (free spare) target))
+  `((: release-target (⊸ (EBox (Box i32)) (EBox i32) (EBox (Box i32))))
+    (define (release-target target spare) (begin (debox spare) target))
 
-    (: release-box (⊸ (Box (Box i32)) (Dest i32) (Box (Box i32))))
-    (define (release-box outer spare) (begin (free spare) outer))
+    (: release-box (⊸ (Box (Box i32)) (EBox i32) (Box (Box i32))))
+    (define (release-box outer spare) (begin (debox spare) outer))
 
-    (: at-capacity (⊸ (Dest (Box i32)) (Dest i32) (Dest i32) (⊗ i32 i32)))
+    (: at-capacity (⊸ (EBox (Box i32)) (EBox i32) (EBox i32) (⊗ i32 i32)))
     (define (at-capacity target spare-put spare-swap)
-      (let* ([outer (put (release-target target spare-put) (put (alloc) 11))]
-             [(⊗ outer old) (swap (release-box outer spare-swap) (put (alloc) 22))]
-             [(⊗ d a) (take old)]
-             [(⊗) (free d)]
-             [(⊗ d new) (take outer)]
-             [(⊗) (free d)]
-             [(⊗ d b) (take new)])
-        (free d)
-        (⊗ a b)))
+      (let*-values ([(outer) (put (release-target target spare-put) (put (ebox) 11))]
+                    [(outer old) (swap (release-box outer spare-swap) (put (ebox) 22))]
+                    [(eb a) (take old)]
+                    [() (debox eb)]
+                    [(eb new) (take outer)]
+                    [() (debox eb)]
+                    [(eb b) (take new)])
+        (debox eb)
+        (values a b)))
 
-    (: fill (⊸ i32 (Dest (Box i32)) (Dest i32) (Dest i32) (⊗ i32 i32)))
+    (: fill (⊸ i32 (EBox (Box i32)) (EBox i32) (EBox i32) (⊗ i32 i32)))
     (define (fill n target spare-put spare-swap)
       (if n
-          (let* (,@(for/list ([slot (in-list scratch-slots)])
-                     `(,slot (ann (alloc) (Dest i32))))
-                 [(⊗ a b) (fill (- n 1) target spare-put spare-swap)])
-            ,@(for/list ([slot (in-list scratch-slots)]) `(free ,slot))
-            (⊗ a b))
+          (let*-values (,@(for/list ([slot (in-list scratch-slots)])
+                            `((,slot) (ann (ebox) (EBox i32))))
+                        [(a b) (fill (- n 1) target spare-put spare-swap)])
+            ,@(for/list ([slot (in-list scratch-slots)]) `(debox ,slot))
+            (values a b))
           (at-capacity target spare-put spare-swap)))
 
     (: order-demo (⊸ (⊗ i32 i32)))
-    (define (order-demo) (fill ,frames (alloc) (alloc) (alloc)))
+    (define (order-demo) (fill ,frames (ebox) (ebox) (ebox)))
 
     (: repeat-demo (⊸ (⊗ i32 i32)))
     (define (repeat-demo) (order-demo))
 
     (: nonzero-demo (⊸ (⊗ i32 i32)))
-    (define (nonzero-demo) (if -1 (⊗ 1 2) (⊗ 3 4)))
+    (define (nonzero-demo) (if -1 (values 1 2) (values 3 4)))
 
     (: zero-demo (⊸ (⊗ i32 i32)))
-    (define (zero-demo) (if 0 (⊗ 1 2) (⊗ 3 4)))))
+    (define (zero-demo) (if 0 (values 1 2) (values 3 4)))))
 
 (module+ test
   (define wat2wasm (find-executable-path "wat2wasm"))
@@ -96,13 +96,13 @@
                       '("option-probe() => i32:0, i32:13, i32:29"
                         "once-probe() => i32:41")))
 
-     (test-case "Declaration tags and active-field snapshots survive shell reuse"
+     (test-case "Declaration tags and active-field snapshots survive empty-box reuse"
        (check-exports (compile-and-run (compile-datums snapshot-program))
                       '("tags-probe() => i32:1, i32:2, i32:3, i32:77"
                         "rewrite-probe() => i32:11, i32:12, i32:81, i32:82"
                         "recycle-probe() => i32:21, i32:22, i32:31, i32:32")))
 
-     (test-case "Struct field snapshots survive in-place writes and allocation of the freed shell"
+     (test-case "Struct field snapshots survive in-place writes and allocation of the freed box"
        (check-exports (compile-and-run (compile-datums struct-match-program))
                       '("point-match-probe() => i32:10, i32:20, i32:31, i32:42"
                         "pair-match-probe() => i32:7, i32:31, i32:9, i32:42"
@@ -125,11 +125,11 @@
                         "abs-demo() => i32:7, i32:5"
                         "nested-demo() => i32:23")))
 
-     (test-case "Polymorphic functions run with scalar, boxed, and destination arguments"
+     (test-case "Polymorphic functions run with scalar, boxed, and empty-box arguments"
        (check-exports (compile-and-run (compile-datums polymorphic-program))
                       '("polymorphic-demo() => i32:17, i32:31, i32:23")))
 
-     (test-case "Polymorphic recursion preserves the scalar and the destination ownership"
+     (test-case "Polymorphic recursion preserves the scalar and empty-box ownership"
        (check-exports (compile-and-run (compile-datums climb-program))
                       '("probe() => i32:11, i32:37")))
 
@@ -139,7 +139,7 @@
 
      (test-case "Structures support DPS, linear swaps, recursive fields, and mixed-size reuse"
        (check-exports (compile-and-run (compile-datums structure-program))
-                       '("bucket-probe() => i32:41, i32:72, i32:101, i32:102"
+                      '("bucket-probe() => i32:41, i32:72, i32:101, i32:102"
                         "point-probe() => i32:10, i32:14, i32:19, i32:39, i32:10"
                         "pair-probe() => i32:7, i32:31, i32:42"
                         "node-probe() => i32:77"

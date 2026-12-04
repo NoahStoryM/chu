@@ -13,13 +13,12 @@ This repository is the concrete implementation sandbox for the design discussion
 
 ## Run the prototype
 
-Run these commands from the repository root. The core suite needs only Racket
-and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
+Run these commands from the repository root. The core and macro suites need only
+Racket and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
 `wasm-interp` are on `PATH`.
 
 ```sh
-raco test tests/core.rkt
-raco test tests/wasm.rkt
+raco test tests/
 ```
 
 Link the package to use `#lang chu`, then run the example to emit its WAT.
@@ -44,11 +43,11 @@ Word types. `i32` is the only concrete type that allows implicit copying or
 dropping. Handles are linear even when they contain a copyable value.
 
 Types use linear logic notation (`⊸`, `⊗`, `1`, `∀`), while terms follow Racket
-multi-value conventions (`values`, `let-values`, `let*-values`, `let`, `let*`,
-`begin`). All v0 first-order functions and primitives use linear arrows
-`(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗` and multiple outputs
-use `(⊗ ...)`. For zero inputs, use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`.
-For zero outputs, use `1` or `(⊗)` in the result position.
+multi-value conventions (`values`, `let-values`, and prelude macros `let`,
+`let*`, `let*-values`, `begin`). All v0 first-order functions and primitives use
+linear arrows `(⊸ Arg ... Ret)`, where multiple inputs omit the outer `⊗` and
+multiple outputs use `(⊗ ...)`. For zero inputs, use `(⊸ Ret)`, `(⊸ 1 Ret)`, or
+`(⊸ (⊗) Ret)`. For zero outputs, use `1` or `(⊗)` in the result position.
 
 Internally, function types use `(⊸ (⊗ Arg ...) (⊗ Result ...))`. The checker
 stores callable signatures as `∀` schemes with explicit kinds, for example
@@ -82,32 +81,72 @@ When the primitive table is built, `(∀ (t) (⊸ (EBox t)))` expands to the
 | `swap` | `(∀ (t) (⊸ (Box t) t (⊗ (Box t) t)))` | Load old value, store new value, return `(ptr, old)` |
 | `peek` | `(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t)))` | Copy the payload and return it alongside the original box handle |
 
-Scalar arithmetic primitives (e.g., `+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`.
+Scalar arithmetic primitives (`+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`.
+Copy-payload mutation such as `set-box` is derivable directly from `swap` (see
+the examples below).
 
-- `(let-values ([(id ...) rhs]) body)` is the core binding form. It binds zero
-  or more results of one expression and evaluates one body.
-- `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
-  multi-value bindings in order, with each binding in scope for the rest. Its
-  body is an implicit `begin`.
+### Core Forms vs. Prelude Macros
+
+Chu keeps a small core AST and defines its surface binding and sequencing forms
+as hygienic `syntax-rules` prelude macros.
+
+**Core Forms**:
+- Integer literals, lexical variables, and first-order function/primitive calls.
+- `(values e ...)` returns zero or more values left to right; `(values)` produces `1`.
+- `(let-values ([(id ...) rhs]) body)` binds zero or more results of one
+  expression and evaluates a single body.
+- `(if test then else)` takes the then branch for any nonzero `i32`; both
+  branches must return the same Chu types and consume the same incoming linear
+  bindings.
+- `(ann expr type)` constrains a single-value expression to `type` (e.g.,
+  `(ann (ebox) (EBox i32))` when `(ebox)` has no constraining use).
+- `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
+  of a nominal `enum` or `struct` (see below).
+
+**Prelude Macros** (expanded to core `let-values` before type checking):
+- `(begin e ...+)` evaluates one or more expressions in order and returns the
+  final expression's results; every earlier expression must return `1`.
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
 - `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
   implicit `begin` body.
-- `(begin e ...+)` evaluates one or more expressions in order and returns the
-  final expression's results. Every earlier expression must return zero values
-  (`1`). A sequence expands to `(let-values ([() e]) ...)`, which checks that
-  no result is discarded.
+- `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
+  multi-value bindings in order with an implicit `begin` body.
 
-Function arguments and `values` components evaluate left to right. Expressions
-return multiple values with `(values e ...)` and zero values with `(values)`.
-In a result type, `1` also denotes zero values. Arithmetic wraps at 32 bits,
-`<` is signed, and `if` takes the then branch for any nonzero `i32`. Both
-branches must return the same Chu types and consume the same incoming linear
-bindings.
+Function arguments and `values` components evaluate left to right. Arithmetic
+wraps at 32 bits, and `<` is signed. Multi-expression `define` and `match`
+bodies desugar like `begin`.
 
-The element type of `(ebox)` is inferred from constraints within its
-function, including uses of a bound empty box. When those constraints
-leave the type undetermined, use a single-value annotation such as
-`(ann (ebox) (EBox i32))`.
+### Hygienic Macros (`define-syntax` / `syntax-rules`)
+
+Modules in `#lang chu` can define top-level hygienic macros with
+`(define-syntax name (syntax-rules (literal ...) clause ...))`, reusing Racket's
+`syntax-rules` transformer and lexical scope system (`...` and `_` are bound at
+phase 1):
+
+- Top-level macros may reference each other in any order (forward and mutual
+  references are supported).
+- Macro-introduced binders are hygienically α-renamed so they never capture
+  caller variables or collide across repeated invocations; free identifiers in a
+  template cannot capture caller locals.
+- Expansion skips type positions (`:`, `ann` types, `struct`, and `enum`
+  declarations) and preserves source locations so type and linearity errors
+  point to either the offending macro argument or the invoking macro call site.
+
+```racket
+#lang chu
+
+(define-syntax update-box
+  (syntax-rules ()
+    [(_ b val-var expr)
+     (let*-values ([(eb val-var) (take b)])
+       (put eb expr))]))
+
+(: inc-twice (⊸ (Box i32) (Box i32)))
+(define (inc-twice b)
+  (let* ([b (update-box b v (+ v 1))]
+         [b (update-box b v (+ v 1))])
+    b))
+```
 
 ### Stack representation and heap layout
 

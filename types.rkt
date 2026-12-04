@@ -17,7 +17,8 @@
 ;; Keeping fields out of the descriptor makes recursive types finite terms.
 (struct nominal (name bindings layout))
 
-(define reserved-forms '(let let* let-values let*-values values begin if ann ⊗ : define struct enum match))
+(define reserved-forms
+  '(let let* let-values let*-values values begin if ann ⊗ : define define-syntax syntax-rules struct enum match))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)

@@ -1,0 +1,184 @@
+#lang racket/base
+
+(require racket/match
+         syntax/parse
+         "types.rkt")
+
+(provide (struct-out chu-rule)
+         expand-module)
+
+;; Only prelude and user rules registered by the module front end are transformers here.
+(struct chu-rule (transform))
+
+(define (collect-top-level-names forms)
+  (define names (make-hasheq))
+  (for ([form (in-list forms)])
+    (match (syntax->datum form)
+      [`(define (,(? symbol? name) ,_ ...) ,_ ...) (hash-set! names name #t)]
+      [`(struct ,_ ... ,(? symbol? ctor) (,_ ...)) (hash-set! names ctor #t)]
+      [`(struct ,_ ... ,(? symbol? ctor) (,_ ...) #:type-name ,(? symbol? type-name))
+       (hash-set! names ctor #t)
+       (hash-set! names type-name #t)]
+      [`(enum ,_ ... ,(? symbol? name) (,(? symbol? variants) ,_ ...) ...)
+       (hash-set! names name #t)
+       (for ([v (in-list variants)]) (hash-set! names v #t))]
+      [_ (void)]))
+  names)
+
+(define (expand-definition def top-level-names)
+  ;; Keep the actual source of each pattern argument through substitution.
+  ;; A form constructed by a template inherits the nearest invoking site.
+  (define source-key (gensym 'source))
+  (define (mark-source stx)
+    (define items (syntax->list stx))
+    (syntax-property (if items (datum->syntax stx (map mark-source items) stx stx) stx)
+                     source-key stx))
+  (define used (make-hasheq))
+  (define (binding id ctx)
+    (syntax-local-value id (λ () #f) ctx))
+  (define (fresh-name! base)
+    (let loop ([i 0])
+      (define candidate (if (zero? i) base (string->symbol (format "~a.~a" base i))))
+      (cond
+        [(or (hash-has-key? used candidate)
+             (reserved-name? candidate)
+             (hash-has-key? top-level-names candidate))
+         (loop (add1 i))]
+        [else
+         (hash-set! used candidate #t)
+         candidate])))
+  ;; A lexical binding's transformer-phase value is its α-renamed symbol.
+  ;; Racket resolves scopes both for these lookups and for syntax-rules literals.
+  (define (bind-group! ids ctx [call #f])
+    (define seen '())
+    (for/list ([id (in-list ids)])
+      (unless (identifier? id)
+        (raise-syntax-error 'chu "expected binding identifiers" (or (syntax-property id source-key) call id)))
+      (define binder (syntax-local-identifier-as-binding id ctx))
+      (when (ormap (λ (prev) (bound-identifier=? prev binder)) seen)
+        (raise-syntax-error 'chu (format "duplicate binding: ~a" (syntax-e id))
+                            (or (syntax-property id source-key) call id)))
+      (set! seen (cons binder seen))
+      (define name (fresh-name! (syntax-e binder)))
+      (syntax-local-bind-syntaxes (list binder) #`(quote #,name) ctx)
+      (datum->syntax id name (or (syntax-property id source-key) call id))))
+  (define (reference id ctx [call #f])
+    (define site (or (syntax-property id source-key) call id))
+    (define name (binding id ctx))
+    (unless (symbol? name) (raise-syntax-error 'chu "unbound variable" site))
+    (datum->syntax id name site))
+  (define (walk-body bodies ctx call)
+    (match bodies
+      [(list last) (walk last ctx call)]
+      [(cons first rest)
+       (define site (or (syntax-property first source-key) call first))
+       (datum->syntax first
+                      (list #'let-values (list (list '() (walk first ctx call)))
+                            (walk-body rest ctx call))
+                      site)]))
+  (define (walk form ctx [call #f])
+    (define site (or (syntax-property form source-key) call form))
+    (define (rebuild items) (datum->syntax form items site))
+    (define (sub x) (walk x ctx call))
+    (syntax-parse form
+      [x:id (reference #'x ctx call)]
+      [n #:when (exact-integer? (syntax-e #'n))
+       (datum->syntax form (syntax-e form) site)]
+      [(head:id . args)
+       (define head-binding (binding #'head ctx))
+       (cond
+         [(chu-rule? head-binding)
+          (walk (syntax-local-apply-transformer (chu-rule-transform head-binding) #'head
+                                                'expression ctx form)
+                ctx site)]
+         [(and (symbol? head-binding) (memq (syntax-e #'head) '(let-values values if ann match)))
+          (raise-syntax-error 'chu (format "cannot shadow core form: ~a" (syntax-e #'head)) site)]
+         [else
+          (syntax-parse form
+            #:datum-literals (let-values values if ann match)
+            [(let-values parts ...)
+             (syntax-parse #'(parts ...)
+               [(([(x ...) rhs]) body)
+                (define rhs* (sub #'rhs))
+                (define child (syntax-local-make-definition-context ctx))
+                (define xs (map (λ (x) (internal-definition-context-add-scopes child x))
+                                (syntax->list #'(x ...))))
+                (define body-stx (internal-definition-context-add-scopes child #'body))
+                (define xs* (bind-group! xs child call))
+                (rebuild (list #'let-values (list (list xs* rhs*)) (walk body-stx child call)))]
+               [(([pattern rhs]) body)
+                (raise-syntax-error 'chu "expected (id ...)"
+                                    (or (syntax-property #'pattern source-key) call #'pattern))]
+               [_ (raise-syntax-error 'chu
+                                      "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
+                                      site)])]
+            [(values arg ...)
+             (rebuild (cons #'values (map sub (syntax->list #'(arg ...)))))]
+            [(if test yes no)
+             (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
+            [(ann value type)
+             (rebuild (list #'ann (sub #'value) #'type))]
+            [(match parts ...)
+             (syntax-parse #'(parts ...)
+               [([eb scrutinee] arm ...)
+                (unless (identifier? #'eb)
+                  (raise-syntax-error 'chu "expected binding identifiers"
+                                      (or (syntax-property #'eb source-key) call #'eb)))
+                (define scrutinee* (sub #'scrutinee))
+                (define match-ctx (syntax-local-make-definition-context ctx))
+                (define eb-in (internal-definition-context-add-scopes match-ctx #'eb))
+                (define eb* (car (bind-group! (list eb-in) match-ctx call)))
+                (define arms*
+                  (for/list ([arm (in-list (syntax->list #'(arm ...)))])
+                    (define arm-in (internal-definition-context-add-scopes match-ctx arm))
+                    (define arm-site (or (syntax-property arm source-key) call arm))
+                    (syntax-parse arm-in
+                      [((variant:id field ...) body ...)
+                       (define bodies (syntax->list #'(body ...)))
+                       (when (null? bodies)
+                         (raise-syntax-error 'chu "match branch requires at least one body expression" arm-site))
+                       (define fields-raw (syntax->list #'(field ...)))
+                       (for ([f (in-list fields-raw)])
+                         (unless (identifier? f)
+                           (raise-syntax-error 'chu "expected binding identifiers"
+                                               (or (syntax-property f source-key) call f)))
+                         (when (bound-identifier=? eb-in f)
+                           (raise-syntax-error 'chu (format "duplicate binding: ~a" (syntax-e f))
+                                               (or (syntax-property f source-key) call f))))
+                       (define arm-ctx (syntax-local-make-definition-context match-ctx))
+                       (define fields-in
+                         (map (λ (f) (internal-definition-context-add-scopes arm-ctx f)) fields-raw))
+                       (define bodies-in
+                         (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
+                       (define fields* (bind-group! fields-in arm-ctx call))
+                       (datum->syntax arm
+                                      (list (datum->syntax #'variant (cons #'variant fields*) arm-site)
+                                            (walk-body bodies-in arm-ctx call))
+                                      arm-site)]
+                      [(pattern body ...)
+                       (raise-syntax-error 'chu "expected (variant field ...)"
+                                           (or (syntax-property #'pattern source-key) call #'pattern))]
+                      [_ (raise-syntax-error 'chu "expected [(variant field ...) body ...+]" arm-site)])))
+                (rebuild (list* #'match (list eb* scrutinee*) arms*))]
+               [_ (raise-syntax-error 'chu "expected (match [eb expr] [(variant field ...) body ...+] ...)"
+                                      site)])]
+            [(_ arg ...)
+             (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
+            [_ (raise-syntax-error 'chu "invalid expression" site)])])]
+      [_ (raise-syntax-error 'chu "invalid expression" site)]))
+  (define ctx (syntax-local-make-definition-context))
+  (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))
+    [((~datum define) (name:id param ...) body ...+)
+     (define params* (bind-group! (syntax->list #'(param ...)) ctx))
+     (datum->syntax def
+                    (list #'define (datum->syntax #'name (cons #'name params*) def)
+                          (walk-body (syntax->list #'(body ...)) ctx #f))
+                    def)]
+    [_ def]))
+
+(define (expand-module forms)
+  (define top-level-names (collect-top-level-names forms))
+  (for/list ([form (in-list forms)])
+    (syntax-parse form
+      [((~datum define) . _) (expand-definition form top-level-names)]
+      [_ form])))

@@ -155,5 +155,42 @@
                       '("order-demo() => i32:11, i32:22"
                         "repeat-demo() => i32:11, i32:22"
                         "nonzero-demo() => i32:1, i32:2"
-                        "zero-demo() => i32:3, i32:4")))]
+                        "zero-demo() => i32:3, i32:4")))
+
+     (test-case "Hygienic syntax-rules macros compile and run end-to-end via #lang chu"
+       (define macro-source
+         #<<SOURCE
+#lang chu
+(define-syntax update-box
+  (syntax-rules ()
+    [(_ b val-var expr)
+     (let*-values ([(eb val-var) (take b)])
+       (put eb expr))]))
+
+(define-syntax unbox-add
+  (syntax-rules (plus)
+    [(_ plus a b)
+     (let*-values ([(eb x) (take a)]
+                   [(eb2 y) (take b)])
+       (debox eb)
+       (debox eb2)
+       (+ x y))]))
+
+(: macro-probe (⊸ i32))
+(define (macro-probe)
+  (let* ([eb (put (ebox) 10)]
+         [eb (update-box eb v (+ v 5))]
+         [other (put (ebox) 27)])
+    (unbox-add plus eb other)))
+SOURCE
+         )
+       (define wat
+         (parameterize ([current-namespace (make-base-namespace)]
+                        [read-accept-reader #t])
+           (define in (open-input-string macro-source))
+           (port-count-lines! in)
+           (eval (read-syntax 'macro-wasm in))
+           (dynamic-require ''anonymous-module 'wat)))
+       (check-exports (compile-and-run wat)
+                      '("macro-probe() => i32:42")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

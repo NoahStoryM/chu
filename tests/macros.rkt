@@ -1,0 +1,199 @@
+#lang racket/base
+
+(require racket/port
+         racket/runtime-path
+         racket/string
+         rackunit
+         "../main.rkt"
+         "support.rkt")
+
+(define-runtime-path language-path "../language.rkt")
+
+;; Expand and compile a #lang chu source string with reader source locations.
+(define (compile-chu-source source [source-name 'macro-example])
+  (define in (open-input-string source))
+  (port-count-lines! in)
+  (define first-line (read-line in))
+  (unless (equal? (string-trim first-line) "#lang chu")
+    (raise-argument-error 'compile-chu-source "#lang chu header" first-line))
+  (compile-chu (port->list (λ (p) (read-syntax source-name p)) in)))
+
+(module+ test
+  (test-case "Built-in prelude macros handle linear resources and multi-expression bodies"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(: box (∀ (t) (⊸ t (Box t))))
+(define (box v) (put (ebox) v))
+
+(: unbox (∀ (t) (⊸ (Box t) t)))
+(define (unbox b)
+  (let*-values ([(eb v) (take b)])
+    (debox eb)
+    v))
+
+(: multi-body (⊸ (Box i32) i32))
+(define (multi-body b)
+  (let-values ([(eb v) (take b)])
+    (begin
+      (debox eb)
+      (+ v 1))))
+
+(: prelude-demo (⊸ i32))
+(define (prelude-demo)
+  (let* ([a (box 10)]
+         [b (let ([c (box 20)]) c)])
+    (debox (ann (ebox) (EBox i32)))
+    (+ (multi-body a) (unbox b))))
+SOURCE
+       ))
+    (check-regexp-match #rx"prelude-demo" wat))
+
+  (test-case "Macro hygiene prevents variable capture and separates repeated invocations"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-syntax with-box
+  (syntax-rules ()
+    [(_ val body)
+     (let ([tmp (put (ebox) val)])
+       (let*-values ([(eb v) (take tmp)])
+         (debox eb)
+         (+ v body)))]))
+
+(: box (∀ (t) (⊸ t (Box t))))
+(define (box v) (put (ebox) v))
+
+(: unbox (∀ (t) (⊸ (Box t) t)))
+(define (unbox b)
+  (let*-values ([(eb v) (take b)])
+    (debox eb)
+    v))
+
+(: hygiene-demo (⊸ i32))
+(define (hygiene-demo)
+  (let ([tmp (box 100)]
+        )
+    (let ([a (with-box 10 (with-box 20 (unbox tmp)))])
+      a)))
+SOURCE
+       ))
+    (check-regexp-match #rx"hygiene-demo" wat))
+
+  (test-case "Nested macros, forward references, ellipses, repeated wildcards, and literals work"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-syntax step
+  (syntax-rules ()
+    [(_ id rhs) (let ([id rhs]) id)]))
+
+(define-syntax pipeline
+  (syntax-rules ()
+    [(_ a b extra ...)
+     (begin
+       extra ...
+       (choose keep a b))]))
+
+(define-syntax ignore-two
+  (syntax-rules ()
+    [(_ _ _ result) result]))
+
+(: combined (⊸ i32 i32 i32))
+(define (combined x y)
+  (ignore-two (ignored 1) (ignored 2)
+    (step z (pipeline x y (debox (ann (ebox) (EBox i32)))))))
+
+;; Forward-referenced by pipeline above.
+(define-syntax choose
+  (syntax-rules (keep)
+    [(_ keep a b) a]
+    [(_ other a b) b]))
+SOURCE
+       ))
+    (check-regexp-match #rx"combined" wat))
+
+  (test-case "Local bindings shadow syntax-rules literals hygienically"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-syntax pick
+  (syntax-rules (yes)
+    [(_ yes a b) a]
+    [(_ other a b) b]))
+
+;; Here 'yes' is bound as a parameter, so the literal clause must NOT match.
+(: shadowed-literal (⊸ i32 (Box i32) i32))
+(define (shadowed-literal yes linear-box)
+  (let*-values ([(eb v) (take linear-box)])
+    (debox eb)
+    (pick yes (values 1 2) (+ v yes))))
+SOURCE
+       ))
+    (check-regexp-match #rx"i32[.]add" wat))
+
+  (test-case "A free identifier in a macro template cannot capture a caller binding"
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound variable" (exn-message e))))
+     (λ ()
+       (compile-chu-source
+        #<<SOURCE
+#lang chu
+(define-syntax leak-ref
+  (syntax-rules ()
+    [(_) x]))
+
+(: bad (⊸ i32 i32))
+(define (bad x) (leak-ref))
+SOURCE
+        ))))
+
+  (test-case "Errors in macro arguments vs macro templates preserve source locations"
+    (define (check-location source expected-line expected-col expected-msg)
+      (check-exn
+       (λ (e)
+         (and (exn:fail:syntax? e)
+              (regexp-match? expected-msg (exn-message e))
+              (pair? (exn:fail:syntax-exprs e))
+              (let ([site (car (exn:fail:syntax-exprs e))])
+                (and (eq? (syntax-source site) 'macro-example)
+                     (= (syntax-line site) expected-line)
+                     (= (syntax-column site) expected-col)))))
+       (λ () (compile-chu-source source))))
+    ;; Error inside a macro argument: (+ x y) at line 5, column 8 (arg y is Box i32 at col 13).
+    (check-location
+     (string-append "#lang chu\n"
+                    "(define-syntax wrap (syntax-rules () [(_ e) (let ([t e]) t)]))\n"
+                    "(: bad (⊸ i32 (Box i32) i32))\n"
+                    "(define (bad x y)\n"
+                    "  (wrap (+ x y)))")
+     5 13 #rx"[+] argument 2: expected i32, got [(]Box i32[)]")
+    ;; Error inside a macro template: leaked EBox introduced by template points to call site (line 5, col 2).
+    (check-location
+     (string-append "#lang chu\n"
+                    "(define-syntax leak-slot (syntax-rules () [(_ v) (let ([eb (ann (ebox) (EBox i32))]) v)]))\n"
+                    "(: bad (⊸ i32 i32))\n"
+                    "(define (bad x)\n"
+                    "  (leak-slot x))")
+     5 2 #rx"unused linear binding: eb"))
+
+  (test-case "Reserved macro names and malformed define-syntax forms are rejected"
+    (for ([name (in-list '(if let begin ebox match define-syntax))])
+      (check-exn
+       (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"reserved macro name" (exn-message e))))
+       (λ ()
+         (compile-datums
+          `((define-syntax ,name (syntax-rules () [(_) 0]))
+            (: f (⊸ i32))
+            (define (f) 0))))))
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"expected [(]define-syntax" (exn-message e))))
+     (λ ()
+       (compile-datums
+        '((define-syntax bad (λ (stx) stx))
+          (: f (⊸ i32))
+          (define (f) 0)))))))

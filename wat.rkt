@@ -347,6 +347,51 @@
     (match-define `((EBox ,payload)) (hash-ref results expr))
     (layout-size (type-layout payload)))
 
+  (define (slot-offsets payload)
+    (define count (type-slots payload type-names))
+    (cond
+      [(zero? count) '()]
+      [(= count 1) '(#f)]
+      [else (for/list ([i (in-range count)]) (* 4 i))]))
+
+  (define (put-slots offsets)
+    (cond
+      [(null? offsets) '()]
+      [else
+       (define vals (map (λ (_) (new-local!)) offsets))
+       (define ptr (new-local!))
+       `(,@(local-sets vals)
+         (local.set ,ptr)
+         ,@(append*
+            (for/list ([offset (in-list offsets)] [val (in-list vals)])
+              `((local.get ,ptr) (local.get ,val) ,(memory-instruction 'i32.store offset))))
+         (local.get ,ptr))]))
+
+  (define (take-slots offsets)
+    (if (null? offsets) '() (load-fields offsets)))
+
+  (define (swap-slots offsets)
+    (cond
+      [(null? offsets) '()]
+      [else
+       (define new-vals (map (λ (_) (new-local!)) offsets))
+       (define ptr (new-local!))
+       (define old-vals (map (λ (_) (new-local!)) offsets))
+       `(,@(local-sets new-vals)
+         (local.set ,ptr)
+         ,@(append*
+            (for/list ([offset (in-list offsets)] [old (in-list old-vals)])
+              `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,old))))
+         ,@(append*
+            (for/list ([offset (in-list offsets)] [val (in-list new-vals)])
+              `((local.get ,ptr) (local.get ,val) ,(memory-instruction 'i32.store offset))))
+         (local.get ,ptr)
+         ,@(map (λ (old) `(local.get ,old)) old-vals))]))
+
+  (define (box-payload expr)
+    (match-define `((Box ,payload) ,_ ...) (hash-ref results expr))
+    payload)
+
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
       [(nominal-operation _ action storage offset tag)
@@ -365,9 +410,9 @@
        (case callee
          [(ebox) (list (allocator-call 'alloc (ebox-size expr)))]
          [(debox) (list (allocator-call 'free (ebox-size (car args))))]
-         [(take peek) (load-fields '(#f))]
-         [(put) (update-field #f #f)]
-         [(swap) (update-field #f #t)]
+         [(take peek) (take-slots (slot-offsets (box-payload (car args))))]
+         [(put) (put-slots (slot-offsets (box-payload expr)))]
+         [(swap) (swap-slots (slot-offsets (box-payload (car args))))]
          [(+ - <) `((,(cdr (assq callee scalar-ops))))]
          [else `((call ,(hash-ref names callee)))])]))
 

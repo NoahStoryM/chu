@@ -172,21 +172,27 @@
        (set! instances (cons (list expr name source variable kind reachable?) instances))
        variable)))
 
-  (define (check-fixed-slot! callee payload source)
+  (define (check-stack-payload! callee payload source)
     (define type (resolve payload))
-    (unless (and (word-type? type) (fixed-slot-layout? type))
+    (unless (stack-type? type)
       (raise-syntax-error 'chu
-                          (format "~a: requires a Word payload with a known 4-byte fixed-slot layout, got ~s; use a generated structure operation for aggregates"
+                          (format "~a: requires a Word, 1, ⊗, or ⊕ payload, got ~s; use a generated structure operation for aggregates"
                                   callee (type-datum type))
+                          source)))
+
+  (define (check-peek-payload! type source)
+    (unless (and (stack-type? type) (copyable-type? type))
+      (raise-syntax-error 'chu
+                          (format "peek: type parameter requires a Copy type, got ~s~a" (type-datum type)
+                                  (if (and (not (word-type? type)) (not (stack-type? type)) (type-layout type))
+                                      "; use a generated structure field operation"
+                                      ""))
                           source)))
 
   (define (check-copy! callee type source)
     (unless (kind-allows? 'Copy type)
       (raise-syntax-error 'chu
-                          (format "~a: type parameter requires a Copy type, got ~s~a" callee (type-datum type)
-                                  (if (and (eq? callee 'peek) (not (word-type? type)) (type-layout type))
-                                      "; use a generated structure field operation"
-                                      ""))
+                          (format "~a: type parameter requires a Copy type, got ~s" callee (type-datum type))
                           source)))
 
   (define (infer-match expr ebox-binder scrutinee type arms env source expected reachable?)
@@ -341,6 +347,8 @@
       (match form
         [`(const ,_) '(i32)]
         [`(var ,binder) (list (hash-ref env binder))]
+        [`(call ,name ,args) #:when (memq name '(put take swap peek))
+         (infer-heap-op expr name args env source expected reachable?)]
         [`(call ,name ,args)
          (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable?)))
          (unless (= (length inputs) (length args))
@@ -355,15 +363,6 @@
              (define got (infer-single arg context (apply-hints want call-hints) (and reachable? (not dead?))))
              (unless (eq? got 'dead)
                (unify! want got (expression-source arg) context))
-             (when (and (= index 1) (not (dead-expr? arg)))
-               (cond
-                 [(memq name fixed-slot-primitives)
-                  (match-define `(,_ ,payload) want)
-                  (check-fixed-slot! name payload source)]
-                 [(eq? name 'peek)
-                  (match-define `(Box ,payload) (resolve want))
-                  (unless (unknown? payload)
-                    (check-copy! name payload (expression-source arg)))]))
              (or dead? (dead-expr? arg))))
          (cond
            [any-dead?
@@ -519,6 +518,119 @@
       (set! expressions (cons expr expressions)))
     types)
 
+  (define (infer-heap-op expr name args env source expected reachable?)
+    (define (infer-single arg context [want #f] [arg-reachable? reachable?])
+      (match (infer arg env (and want (list want)) arg-reachable?)
+        ['dead 'dead]
+        [(list type) type]
+        [types (raise-syntax-error 'chu
+                                   (format "~a: expected 1 value, got ~a" context (length types))
+                                   (expression-source arg))]))
+    (define (channel-from-list ts)
+      (match ts
+        ['() '1]
+        [(list single) single]
+        [_ `(⊗ ,@ts)]))
+    (define elem-var (unknown))
+    (define (record-heap-instance! kind)
+      (set! instances (cons (list expr name source elem-var kind reachable?) instances)))
+    (case name
+      [(put swap)
+       (define handle-ctor (if (eq? name 'put) 'EBox 'Box))
+       (when (null? args)
+         (raise-syntax-error 'chu (format "~a: expected at least 1 argument, got 0" name) source))
+       (define expected-elem
+         (match expected
+           [(cons `(Box ,t) _) (resolve t)]
+           [_ #f]))
+       (define handle-arg (car args))
+       (define handle-hint (and expected-elem `(,handle-ctor ,expected-elem)))
+       (define handle-type (infer-single handle-arg (format "~a argument 1" name) handle-hint reachable?))
+       (define handle-dead? (dead-expr? handle-arg))
+       (unless (eq? handle-type 'dead)
+         (unify! `(,handle-ctor ,elem-var) handle-type (expression-source handle-arg)
+                 (format "~a argument 1" name)))
+       (define resolved-elem (resolve elem-var))
+       (when (and (not handle-dead?) (not (unknown? resolved-elem)))
+         (check-stack-payload! name resolved-elem source))
+       (define payload-args (cdr args))
+       (define any-dead?
+         (cond
+           [(not (unknown? resolved-elem))
+            (define want-payloads (unpack-channel-type resolved-elem))
+            (unless (= (length payload-args) (length want-payloads))
+              (raise-syntax-error 'chu
+                                  (format "~a: expected ~a argument(s), got ~a"
+                                          name (add1 (length want-payloads)) (length args))
+                                  source))
+            (for/fold ([d handle-dead?]) ([arg (in-list payload-args)]
+                                          [want (in-list want-payloads)]
+                                          [index (in-naturals 2)])
+              (define context (format "~a argument ~a" name index))
+              (define got (infer-single arg context want (and reachable? (not d))))
+              (unless (eq? got 'dead)
+                (unify! want got (expression-source arg) context))
+              (or d (dead-expr? arg)))]
+           [else
+            (define hint-payloads
+              (if (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem))
+                  (let ([ps (unpack-channel-type expected-elem)])
+                    (if (= (length ps) (length payload-args))
+                        ps
+                        (make-list (length payload-args) #f)))
+                  (make-list (length payload-args) #f)))
+            (define-values (got-rev dead?)
+              (for/fold ([acc '()] [d handle-dead?])
+                        ([arg (in-list payload-args)]
+                         [hint (in-list hint-payloads)]
+                         [index (in-naturals 2)])
+                (define context (format "~a argument ~a" name index))
+                (define got (infer-single arg context hint (and reachable? (not d))))
+                (values (cons got acc) (or d (dead-expr? arg)))))
+            (unless (memq 'dead got-rev)
+              (define inferred (channel-from-list (reverse got-rev)))
+              (unify! elem-var inferred
+                      (if (pair? payload-args) (expression-source (car payload-args)) source)
+                      (format "~a argument 2" name)))
+            dead?]))
+       (record-heap-instance! 'Stack)
+       (cond
+         [any-dead?
+          (hash-set! dead expr #t)
+          'dead]
+         [(eq? name 'put)
+          (list `(Box ,elem-var))]
+         [else
+          (cons `(Box ,elem-var) (unpack-channel-type (resolve elem-var)))])]
+      [(take peek)
+       (unless (= (length args) 1)
+         (raise-syntax-error 'chu (format "~a: expected 1 argument(s), got ~a" name (length args)) source))
+       (define handle-arg (car args))
+       (define expected-elem
+         (match expected
+           [(cons `(,(? (λ (c) (eq? c (if (eq? name 'take) 'EBox 'Box)))) ,t) _) (resolve t)]
+           [_ #f]))
+       (define handle-type
+         (infer-single handle-arg (format "~a argument 1" name)
+                       (and expected-elem `(Box ,expected-elem)) reachable?))
+       (define handle-dead? (dead-expr? handle-arg))
+       (unless (eq? handle-type 'dead)
+         (unify! `(Box ,elem-var) handle-type (expression-source handle-arg)
+                 (format "~a argument 1" name)))
+       (define resolved-elem (resolve elem-var))
+       (when (and (not handle-dead?) (not (unknown? resolved-elem)))
+         (if (eq? name 'peek)
+             (check-peek-payload! resolved-elem (expression-source handle-arg))
+             (check-stack-payload! name resolved-elem source)))
+       (record-heap-instance! (if (eq? name 'peek) 'Peek 'Stack))
+       (cond
+         [handle-dead?
+          (hash-set! dead expr #t)
+          'dead]
+         [else
+          (define out-handle (if (eq? name 'take) `(EBox ,elem-var) `(Box ,elem-var)))
+          (cons out-handle (unpack-channel-type resolved-elem))])]))
+
   (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
                 (values param type)))
@@ -552,7 +664,8 @@
     (unless (and (or (not inst-reachable?) (dead-expr? call-expr))
                  (unknown? type))
       (cond
-        [(memq callee fixed-slot-primitives) (check-fixed-slot! callee variable source)]
+        [(eq? kind 'Stack) (check-stack-payload! callee variable source)]
+        [(eq? kind 'Peek) (check-peek-payload! type source)]
         ;; Allocation and release quantify over objects with a static layout.
         [(memq callee '(ebox debox))
          (unless (type-layout type)

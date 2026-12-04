@@ -679,12 +679,12 @@
     (check-equal? (length (regexp-match* #rx"[(]call [$]alloc-8[)]" wat)) 2)
     (check-equal? (length (regexp-match* #rx"[(]call [$]free-8[)]" wat)) 2)
     (check-false (regexp-match? #rx"[$]free-head-4" wat)))
-  (reject-aggregate "Put rejects an aggregate empty box" #rx"put: requires.*4-byte fixed-slot layout"
+  (reject-aggregate "Put rejects an aggregate empty box" #rx"put: requires a Word, 1, ⊗, or ⊕ payload"
           `((: bad (⊸ (EBox ,aggregate) (Box ,aggregate))) (define (bad eb) (put eb 0))))
-  (reject-aggregate "Take rejects an aggregate box" #rx"take: requires.*4-byte fixed-slot layout"
+  (reject-aggregate "Take rejects an aggregate box" #rx"take: requires a Word, 1, ⊗, or ⊕ payload"
           `((: bad (⊸ (Box ,aggregate) (EBox ,aggregate)))
             (define (bad b) (let-values ([(eb payload) (take b)]) eb))))
-  (reject-aggregate "Swap rejects an aggregate box" #rx"swap: requires.*4-byte fixed-slot layout"
+  (reject-aggregate "Swap rejects an aggregate box" #rx"swap: requires a Word, 1, ⊗, or ⊕ payload"
           `((: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
             (define (bad b) (let-values ([(next payload) (swap b 0)]) next))))
 
@@ -1065,4 +1065,100 @@
               (match/variant s
                 [(0 z) (copy-id (ann (absurd z) (Box i32)))]
                 [(1 n) n]))))
+
+  ;; --- Slice 2a: Generalized Box/EBox & heap primitives for 1, ⊗, ⊕ ---
+
+  (test-case "Heap layouts for 1, ⊗, ⊕, and rejection of 0"
+    (check-equal? (type-layout '1) (layout 4 4 '()))
+    (check-equal? (type-layout '(⊗ i32 i32)) (layout 8 4 '(0 4)))
+    (check-equal? (type-layout '(⊕ 1 1)) (layout 4 4 '(0)))
+    (check-equal? (type-layout '(⊕ 0 i32)) (layout 8 4 '(0 4)))
+    (check-equal? (type-layout '(⊕ 1 (⊗ i32 i32) i32)) (layout 12 4 '(0 4 8)))
+    (check-equal? (type-layout '(⊕ (⊕ i32 1) i32)) (layout 12 4 '(0 4 8)))
+    (check-false (type-layout '0))
+    (check-false (type-layout '(⊗ 0 i32))))
+
+  (test-case "Box 1 / EBox 1 allocates 4-byte bucket and supports put/take/swap/peek with 0 payload args"
+    (define wat
+      (compile-datums
+       '((: unit-cycle (⊸ 1))
+         (define (unit-cycle)
+           (let* ([eb (ann (ebox) (EBox 1))]
+                  [b (put eb)]
+                  [b (peek b)]
+                  [b (swap b)]
+                  [eb (take b)])
+             (debox eb))))))
+    (check-regexp-match #rx"[(]call [$]alloc-4[)]" wat)
+    (check-regexp-match #rx"[(]call [$]free-4[)]" wat)
+    (check-false (regexp-match? #rx"[$]alloc-0" wat)))
+
+  (test-case "Box (⊗ ...) and Box (⊕ ...) support bidirectional put/swap, multi-word take, and copyable peek"
+    (define wat
+      (compile-datums
+       '((: pair-ops (⊸ (⊗ i32 i32)))
+         (define (pair-ops)
+           (let*-values ([(eb) (ann (ebox) (EBox (⊗ i32 i32)))]
+                         [(b) (put eb 10 20)]
+                         [(b p1 p2) (peek b)]
+                         [(b o1 o2) (swap b 30 40)]
+                         [(eb n1 n2) (take b)])
+             (debox eb)
+             (values (+ p1 o1) (+ n1 n2))))
+         (: sum-ops (⊸ i32))
+         (define (sum-ops)
+           (let*-values ([(eb) (ann (ebox) (EBox (⊕ 1 (⊗ i32 i32) i32)))]
+                         [(b) (put eb (variant #:tag 1 3 4))]
+                         [(b s1) (peek b)]
+                         [(b s2) (swap b (variant #:tag 0))]
+                         [(eb s3) (take b)])
+             (debox eb)
+             (+ (match/variant s1 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
+                (+ (match/variant s2 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
+                   (match/variant s3 [(0) 100] [(1 a b) 0] [(2 x) x])))))
+         (: inferred-box-sum (⊸ (Box (⊕ i32 1))))
+         (define (inferred-box-sum)
+           (put (ebox) (variant #:tag 0 42)))
+         (: inhabited-zero-arm (⊸ (Box (⊕ 0 i32)) i32))
+         (define (inhabited-zero-arm b)
+           (let*-values ([(eb s) (take b)])
+             (debox eb)
+             (match/variant s
+               [(0 z) (absurd z)]
+               [(1 n) n]))))))
+    (check-regexp-match #rx"[(]call [$]alloc-8[)]" wat)
+    (check-regexp-match #rx"[(]call [$]alloc-12[)]" wat)
+    (check-regexp-match #rx"i32[.]store offset=8" wat))
+
+  (reject "Box 0 is rejected" #rx"Box and EBox cannot contain uninhabited type 0"
+          '((: bad (⊸ (Box 0) i32)) (define (bad b) 0)))
+  (reject "EBox 0 is rejected" #rx"Box and EBox cannot contain uninhabited type 0"
+          '((: bad (⊸ (EBox 0) 1)) (define (bad eb) (debox eb))))
+  (reject "Box (⊕) is rejected" #rx"Box and EBox cannot contain uninhabited type 0"
+          '((: bad (⊸ (Box (⊕)) i32)) (define (bad b) 0)))
+  (reject "Box (⊗ 0 i32) is rejected" #rx"Box and EBox cannot contain uninhabited type"
+          '((: bad (⊸ (Box (⊗ 0 i32)) i32)) (define (bad b) 0)))
+
+  (reject "peek rejects Box (⊗ (Box i32) i32)"
+          #rx"peek: type parameter requires a Copy type, got [(]⊗ [(]Box i32[)] i32[)]"
+          '((: bad (⊸ (Box (⊗ (Box i32) i32)) (Box (⊗ (Box i32) i32))))
+            (define (bad b) (let-values ([(b2 x y) (peek b)]) b2))))
+  (reject "peek rejects Box (⊕ (Box i32) i32)"
+          #rx"peek: type parameter requires a Copy type, got [(]⊕ [(]Box i32[)] i32[)]"
+          '((: bad (⊸ (Box (⊕ (Box i32) i32)) (Box (⊕ (Box i32) i32))))
+            (define (bad b) (let-values ([(b2 s) (peek b)]) b2))))
+
+  (reject "Polymorphic box : ∀(t) still rejects non-Word (⊕ i32 1)"
+          #rx"box: type parameter requires a Word"
+          '((: box (∀ (t) (⊸ t (Box t))))
+            (define (box v) (put (ebox) v))
+            (: bad (⊸ (⊕ i32 1) (Box (⊕ i32 1))))
+            (define (bad x) (box x))))
+  (for ([non-word (in-list '(1 (⊗ i32 i32) (⊕ i32 1)))])
+    (reject (format "Polymorphic keep : ∀(t) rejects non-Word ~s under Box" non-word)
+            #rx"keep: type parameter requires a Word"
+            `((: keep (∀ (t) (⊸ (Box t) (Box t))))
+              (define (keep b) b)
+              (: bad (⊸ (Box ,non-word) (Box ,non-word)))
+              (define (bad b) (keep b)))))
 )

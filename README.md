@@ -83,12 +83,12 @@ When the primitive table is built, `(∀ (t) (⊸ (EBox t)))` expands to the
 
 | Primitive | Linear Type | Wasm Lowering |
 | :--- | :--- | :--- |
-| `ebox` | `(∀ (t) (⊸ (EBox t)))` | Reserve an empty block of the inferred object's static size |
-| `debox` | `(∀ (t) (⊸ (EBox t) 1))` | Return an empty block to its size class |
-| `put` | `(∀ (t) (⊸ (EBox t) t (Box t)))` | Store `t` at address; transition empty box to live box |
-| `take` | `(∀ (t) (⊸ (Box t) (⊗ (EBox t) t)))` | Load value; transition live box back to empty box |
-| `swap` | `(∀ (t) (⊸ (Box t) t (⊗ (Box t) t)))` | Load old value, store new value, return `(ptr, old)` |
-| `peek` | `(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t)))` | Copy the payload and return it alongside the original box handle |
+| `ebox` | `(EBox T)` (statically known layout) | Reserve an empty block of `T`'s static size (`≥ 4` bytes) |
+| `debox` | `(⊸ (EBox T) 1)` | Return an empty block to its size class |
+| `put` | `(⊸ (EBox T) T ... (Box T))` | Store all canonical slots of stack-passable `T` at offsets `0, 4, ...` |
+| `take` | `(⊸ (Box T) (⊗ (EBox T) T))` | Load all slots of stack-passable `T`, returning `(EBox T)` and unpacked `T` |
+| `swap` | `(⊸ (Box T) T ... (⊗ (Box T) T))` | Load old slots, overwrite all canonical slots with new value, return `(ptr, old ...)` |
+| `peek` | `(⊸ (Box T) (⊗ (Box T) T))` (copyable `T`) | Copy a concrete `copyable-type?` payload alongside the original box handle |
 
 Scalar arithmetic primitives (`+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`.
 Copy-payload mutation such as `set-box` is derivable directly from `swap` (see
@@ -217,9 +217,18 @@ parameter fields. For a parameter field, those operations require `Copy` for
 the corresponding parameter. Concrete linear handle fields support swaps and
 whole-block moves. Calls evaluate arguments left to right before writing.
 
-`ebox` and `debox` accept objects with a statically known layout, including
-nominal structures and enums. The standalone `put`, `take`, `swap`, and `peek`
-operations work on Word payloads. The allocator shares one bump pointer in a
+`ebox` and `debox` accept any valid heap object with a statically known layout:
+Word types, `1` (unit, allocated in the 4-byte minimum bucket so freed cells can
+hold a free-list link), `(⊗ ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
+bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`),
+and nominal structures and enums. `Box 0` and `EBox 0` (and `⊗` containing `0`)
+are disallowed in v0, while inhabited sums like `(Box (⊕ 0 i32))` are valid.
+`put`, `take`, `swap`, and `peek` work on any stack-passable payload (`Word`,
+`1`, `⊗`, `⊕`), unpacking `1` and `⊗` into 0 or multiple logical arguments and
+results; `peek` requires concrete `copyable-type?` (rejecting linear handles
+inside `⊗` or `⊕`). User polymorphism `∀ (t)` remains single-Word. Nominal
+structures and enums continue to use their generated operations and `match`.
+The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
 module. A free block stores its next pointer in its first word. Live blocks
 hold fields and, for multi-variant enums, the variant tag.

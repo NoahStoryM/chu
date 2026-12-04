@@ -341,5 +341,95 @@ SOURCE
        (check-exports (compile-and-run (compile-datums review-program))
                       '("unit-sig() =>"
                         "pair-sig() => i32:20, i32:22"
-                        "review-probe() => i32:42, i32:42, i32:7, i32:42, i32:42, i32:42")))]
+                        "review-probe() => i32:42, i32:42, i32:7, i32:42, i32:42, i32:42")))
+
+     (test-case "Generalized Box/EBox heap primitives support 1, ⊗, and ⊕ with canonical zero-padded overwrites"
+       (define heap-sum-program
+         '((: box (∀ (t) (⊸ t (Box t))))
+           (define (box v) (put (ebox) v))
+           (: unbox (∀ (t) (⊸ (Box t) t)))
+           (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
+
+           ;; 1. Box 1 / EBox 1 cycle (4B bucket)
+           (: unit-box-probe (⊸ i32))
+           (define (unit-box-probe)
+             (let* ([eb (ann (ebox) (EBox 1))]
+                    [b (put eb)]
+                    [b (peek b)]
+                    [b (swap b)]
+                    [eb (take b)])
+               (debox eb)
+               77))
+
+           ;; 2. Box (⊗ i32 i32) & Box (⊗ (Box i32) i32)
+           (: tuple-box-probe (⊸ (⊗ i32 i32 i32 i32)))
+           (define (tuple-box-probe)
+             (let*-values ([(eb) (ann (ebox) (EBox (⊗ i32 i32)))]
+                           [(b) (put eb 10 20)]
+                           [(b p1 p2) (peek b)]
+                           [(b o1 o2) (swap b 30 40)]
+                           [(eb n1 n2) (take b)]
+                           [() (debox eb)]
+                           [(leb) (ann (ebox) (EBox (⊗ (Box i32) i32)))]
+                           [(lb) (put leb (box 5) 6)]
+                           [(lb old-b old-n) (swap lb (box 7) 8)]
+                           [(leb new-b new-n) (take lb)])
+               (debox leb)
+               (values (+ p1 p2) (+ o1 n1) (+ (unbox old-b) old-n) (+ (unbox new-b) new-n))))
+
+           ;; 3. Short-arm overwrite regression (swap & take+put) on Box (⊕ 1 (⊗ i32 i32) i32)
+           (: eval-wide (⊸ (⊕ 1 (⊗ i32 i32) i32) i32))
+           (define (eval-wide s)
+             (match/variant s
+               [(0) 1000]
+               [(1 a b) (+ a b)]
+               [(2 n) n]))
+
+           (: sum-overwrite-probe (⊸ (⊗ i32 i32 i32 i32)))
+           (define (sum-overwrite-probe)
+             (let*-values ([(eb) (ann (ebox) (EBox (⊕ 1 (⊗ i32 i32) i32)))]
+                           [(b) (put eb (variant #:tag 1 111 222))]
+                           [(b old1) (swap b (variant #:tag 0))]
+                           [(b peeked) (peek b)]
+                           [(eb short1) (take b)]
+                           [(b2) (put eb (variant #:tag 1 300 400))]
+                           [(eb2 old2) (take b2)]
+                           [(b3) (put eb2 (variant #:tag 2 55))]
+                           [(eb3 final) (take b3)])
+               (debox eb3)
+               (values (eval-wide old1)
+                       (eval-wide peeked)
+                       (+ (eval-wide short1) (eval-wide old2))
+                       (eval-wide final))))
+
+           ;; 4. Nested sum inside Box + linear sum inside Box + inhabited (⊕ 0 i32) inside Box
+           (: eval-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
+           (define (eval-nested s)
+             (match/variant s
+               [(0 inner) (match/variant inner [(0 x) (+ x 10)] [(1) 20])]
+               [(1 y) (+ y 30)]))
+
+           (: nested-and-linear-box-probe (⊸ (⊗ i32 i32 i32 i32)))
+           (define (nested-and-linear-box-probe)
+             (let*-values ([(nb) (put (ann (ebox) (EBox (⊕ (⊕ i32 1) i32)))
+                                      (variant #:tag 0 (variant #:tag 0 5)))]
+                           [(nb old-n) (swap nb (variant #:tag 0 (variant #:tag 1)))]
+                           [(neb new-n) (take nb)]
+                           [() (debox neb)]
+                           [(lb) (put (ann (ebox) (EBox (⊕ (Box i32) i32)))
+                                      (variant #:tag 0 (box 91)))]
+                           [(leb ls) (take lb)]
+                           [() (debox leb)]
+                           [(zb) (put (ann (ebox) (EBox (⊕ 0 i32))) (variant #:tag 1 64))]
+                           [(zeb zs) (take zb)]
+                           [() (debox zeb)])
+               (values (eval-nested old-n)
+                       (eval-nested new-n)
+                       (match/variant ls [(0 inner) (unbox inner)] [(1 n) n])
+                       (match/variant zs [(0 z) (absurd z)] [(1 n) n]))))))
+       (check-exports (compile-and-run (compile-datums heap-sum-program))
+                      '("unit-box-probe() => i32:77"
+                        "tuple-box-probe() => i32:30, i32:40, i32:11, i32:15"
+                        "sum-overwrite-probe() => i32:333, i32:1000, i32:1700, i32:55"
+                        "nested-and-linear-box-probe() => i32:15, i32:20, i32:91, i32:64")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

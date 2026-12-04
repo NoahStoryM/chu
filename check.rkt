@@ -11,7 +11,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations match-variants results) #:transparent)
+(struct checked-module (definitions operations match-variants results dead) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -38,12 +38,13 @@
         (raise-syntax-error 'chu "cannot redefine a primitive" (definition-source def)))
       (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
+  (define dead (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations match-variants results))
+    (define inputs (check-types def schemes operations match-variants results dead))
     (check-linearity def inputs match-variants results))
-  (checked-module definitions operations match-variants results))
+  (checked-module definitions operations match-variants results dead))
 
-(define (check-types def schemes operations match-variants results)
+(define (check-types def schemes operations match-variants results dead)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
@@ -107,6 +108,47 @@
       (for ([want (in-list expected)] [got (in-list actual)])
         (unify! want got source context))))
 
+  (define (collect-hints expected actual)
+    (define hints (make-hasheq))
+    (when (and (list? expected) (list? actual) (= (length expected) (length actual)))
+      (let loop-list ([es expected] [as actual])
+        (for ([e (in-list es)] [a (in-list as)])
+          (let loop ([left (walk e)] [right (walk a)])
+            (match* (left right)
+              [(_ _) #:when (eq? left right) (void)]
+              [(_ (? unknown? var))
+               (unless (or (unknown? left) (hash-has-key? hints var))
+                 (hash-set! hints var left))]
+              [(`(,c1 ,ls ...) `(,c2 ,rs ...))
+               #:when (and (eq? c1 c2) (= (length ls) (length rs)))
+               (loop-list ls rs)]
+              [(_ _) (void)])))))
+    hints)
+
+  (define (apply-hints type hints)
+    (if (hash-empty? hints)
+        type
+        (let subst ([t (walk type)])
+          (match t
+            [(? unknown? var) (hash-ref hints var t)]
+            [`(,c ,elems ...) `(,c ,@(map subst elems))]
+            [_ t]))))
+
+  (define (combine-expected primary fallback)
+    (cond
+      [(or (not primary) (eq? primary 'dead)) fallback]
+      [(or (not fallback) (eq? fallback 'dead)) primary]
+      [(= (length primary) (length fallback))
+       (map (λ (p f)
+              (let combine ([p (walk p)] [f (walk f)])
+                (cond
+                  [(unknown? p) f]
+                  [(and (pair? p) (pair? f) (eq? (car p) (car f)) (= (length p) (length f)))
+                   (cons (car p) (map combine (cdr p) (cdr f)))]
+                  [else p])))
+            primary fallback)]
+      [else primary]))
+
   (define (merge-branch-types current actual source context)
     (cond
       [(or (not current) (eq? current 'dead)) actual]
@@ -145,8 +187,9 @@
                           source)))
 
   (define (infer-match ebox-binder type arms env source expected)
-    (when (eq? type 'dead)
-      (raise-syntax-error 'chu "match scrutinee is unreachable" source))
+    (if (eq? type 'dead)
+        'dead
+        (let ()
     (define checked-type (resolve type))
     (define-values (object alternatives)
       (match checked-type
@@ -182,12 +225,10 @@
         (define branch-env
           (for/fold ([env match-env]) ([binder (in-list (match-arm-binders arm))] [type (in-list types)])
             (hash-set env binder type)))
-        (define target (if (and branch-expected (not (eq? branch-expected 'dead)))
-                           branch-expected
-                           expected))
+        (define target (combine-expected branch-expected expected))
         (define actual (infer (match-arm-body arm) branch-env target))
         (merge-branch-types branch-expected actual (match-arm-source arm) "match branch result")))
-    (or merged 'dead))
+    (or merged 'dead))))
 
   (define (infer-match-variant scrutinee-types arms env source expected)
     (cond
@@ -234,9 +275,7 @@
                 (define branch-env
                   (for/fold ([env env]) ([binder (in-list (variant-arm-binders arm))] [type (in-list types)])
                     (hash-set env binder type)))
-                (define target (if (and branch-expected (not (eq? branch-expected 'dead)))
-                                   branch-expected
-                                   expected))
+                (define target (combine-expected branch-expected expected))
                 (define actual (infer (variant-arm-body arm) branch-env target))
                 (merge-branch-types branch-expected actual (variant-arm-source arm) "match/variant branch result")))
             (or merged 'dead))]
@@ -290,21 +329,24 @@
                                (format "~a: expected ~a argument(s), got ~a"
                                        name (length inputs) (length args))
                                source))
-         (for ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
-           (define context (format "~a argument ~a" name index))
-           (define got (infer-single arg context want))
-           (unless (eq? got 'dead)
-             (unify! want got (expression-source arg) context))
-           (when (= index 1)
-             (cond
-               [(memq name fixed-slot-primitives)
-                (match-define `(,_ ,payload) want)
-                (check-fixed-slot! name payload source)]
-               [(eq? name 'peek)
-                (match-define `(Box ,payload) (resolve want))
-                (unless (unknown? payload)
-                  (check-copy! name payload (expression-source arg)))])))
-         outputs]
+         (define call-hints (collect-hints expected outputs))
+         (define any-dead?
+           (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
+             (define context (format "~a argument ~a" name index))
+             (define got (infer-single arg context (apply-hints want call-hints)))
+             (unless (eq? got 'dead)
+               (unify! want got (expression-source arg) context))
+             (when (= index 1)
+               (cond
+                 [(memq name fixed-slot-primitives)
+                  (match-define `(,_ ,payload) want)
+                  (check-fixed-slot! name payload source)]
+                 [(eq? name 'peek)
+                  (match-define `(Box ,payload) (resolve want))
+                  (unless (unknown? payload)
+                    (check-copy! name payload (expression-source arg)))]))
+             (or dead? (eq? got 'dead))))
+         (if any-dead? 'dead outputs)]
         [`(values ,args)
          (define wants (if (and (list? expected) (= (length expected) (length args)))
                            expected
@@ -314,20 +356,23 @@
              (infer-single arg "values component" want)))
          (if (memq 'dead got-list) 'dead got-list)]
         [`(variant ,tag ,args)
-         (define target
-           (match expected
-             [(list t) (resolve t)]
-             [_ #f]))
          (cond
-           [(or (not target) (unknown? target))
+           [(not expected)
             (raise-syntax-error 'chu
                                 (format "variant #:tag ~a: cannot infer sum type; use (ann (variant #:tag ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
-           [(eq? target '0)
+           [(and (= (length expected) 1) (unknown? (resolve (car expected))))
+            (raise-syntax-error 'chu
+                                (format "variant #:tag ~a: cannot infer sum type; use (ann (variant #:tag ~a ...) (⊕ ...))"
+                                        tag tag)
+                                source)]
+           [(and (= (length expected) 1) (eq? (resolve (car expected)) '0))
             (raise-syntax-error 'chu "cannot construct a value of uninhabited type 0" source)]
-           [(match target [`(⊕ ,arms ...) arms] [_ #f])
+           [(and (= (length expected) 1)
+                 (match (resolve (car expected)) [`(⊕ ,arms ...) arms] [_ #f]))
             => (λ (arms)
+                 (define target (resolve (car expected)))
                  (unless (< tag (length arms))
                    (raise-syntax-error 'chu
                                        (format "variant tag ~a out of range for ~a-arm sum ~s"
@@ -339,44 +384,58 @@
                                        (format "variant #:tag ~a: expected ~a payload value(s), got ~a"
                                                tag (length arm-types) (length args))
                                        source))
-                 (for ([arg (in-list args)] [want (in-list arm-types)] [index (in-naturals 1)])
-                   (define context (format "variant #:tag ~a payload ~a" tag index))
-                   (define got (infer-single arg context want))
-                   (unless (eq? got 'dead)
-                     (unify! want got (expression-source arg) context)))
-                 (list target))]
+                 (define any-dead?
+                   (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list arm-types)] [index (in-naturals 1)])
+                     (define context (format "variant #:tag ~a payload ~a" tag index))
+                     (define got (infer-single arg context want))
+                     (unless (eq? got 'dead)
+                       (unify! want got (expression-source arg) context))
+                     (or dead? (eq? got 'dead))))
+                 (if any-dead? 'dead (list target)))]
            [else
+            (define target-types (map resolve expected))
             (unless (zero? tag)
+              (define target-datum
+                (match target-types
+                  ['() '1]
+                  [(list t) (type-datum t)]
+                  [ts `(⊗ ,@(map type-datum ts))]))
               (raise-syntax-error 'chu
                                   (format "variant tag ~a out of range for 1-arm type ~s"
-                                          tag (type-datum target))
+                                          tag target-datum)
                                   source))
-            (define arm-types (unpack-channel-type target))
-            (unless (= (length args) (length arm-types))
+            (unless (= (length args) (length target-types))
               (raise-syntax-error 'chu
                                   (format "variant #:tag 0: expected ~a payload value(s), got ~a"
-                                          (length arm-types) (length args))
+                                          (length target-types) (length args))
                                   source))
-            (for ([arg (in-list args)] [want (in-list arm-types)] [index (in-naturals 1)])
-              (define context (format "variant #:tag 0 payload ~a" index))
-              (define got (infer-single arg context want))
-              (unless (eq? got 'dead)
-                (unify! want got (expression-source arg) context)))
-            (list target)])]
+            (define any-dead?
+              (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list target-types)] [index (in-naturals 1)])
+                (define context (format "variant #:tag 0 payload ~a" index))
+                (define got (infer-single arg context want))
+                (unless (eq? got 'dead)
+                  (unify! want got (expression-source arg) context))
+                (or dead? (eq? got 'dead))))
+            (if any-dead? 'dead target-types)])]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
-         (define got (infer-single value "ann" annotated))
-         (unless (eq? got 'dead)
-           (unify! annotated got source "ann"))
-         (list annotated)]
+         (define want-types (unpack-channel-type annotated))
+         (define got-types (infer value env want-types))
+         (cond
+           [(eq? got-types 'dead) 'dead]
+           [else
+            (unify-results! want-types got-types source "ann")
+            want-types])]
         [`(if ,test ,yes ,no)
          (define cond-type (infer-single test "if condition" 'i32))
          (unless (eq? cond-type 'dead)
            (unify! 'i32 cond-type (expression-source test) "if condition"))
          (define yes-types (infer yes env expected))
-         (define no-expected (if (eq? yes-types 'dead) expected yes-types))
+         (define no-expected (combine-expected yes-types expected))
          (define no-types (infer no env no-expected))
-         (merge-branch-types yes-types no-types source "if branch result")]
+         (if (eq? cond-type 'dead)
+             'dead
+             (merge-branch-types yes-types no-types source "if branch result"))]
         [`(match ,ebox-binder ,scrutinee ,arms)
          (infer-match ebox-binder (infer-single scrutinee "match scrutinee") arms env source expected)]
         [`(match/variant ,scrutinee ,arms)
@@ -400,6 +459,8 @@
                    (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list rhs-values)])
                      (hash-set env binder type))
                    expected)])]))
+    (when (eq? types 'dead)
+      (hash-set! dead expr #t))
     (hash-set! results expr (if (and (eq? types 'dead) expected) expected types))
     (set! expressions (cons expr expressions))
     types)

@@ -78,7 +78,7 @@
     (write-char #\" out)))
 
 (define (emit-wat checked)
-  (match-define (checked-module definitions operations match-variants results) checked)
+  (match-define (checked-module definitions operations match-variants results dead) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
@@ -88,7 +88,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations match-variants results allocator-call)))
+      (lower-function def names operations match-variants results dead allocator-call)))
   ;; Automatic Wasm host exports are restricted to monomorphic scalar (i32) signatures.
   (define exports
     (for/list ([def (in-list definitions)]
@@ -104,7 +104,7 @@
                    ,@buckets ,@functions ,@exports) out)
   (get-output-string out))
 
-(define (lower-function def names operations match-variants results allocator-call)
+(define (lower-function def names operations match-variants results dead allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names (map car type-bindings))
@@ -145,28 +145,44 @@
          (define-values (taken tail) (split-at remaining count))
          (loop tail rest (cons taken acc))])))
 
+  (define (dead-expr? expr)
+    (hash-has-key? dead expr))
+
+  (define (lower-operands args env)
+    (let loop ([remaining args] [acc '()])
+      (match remaining
+        ['() (values (append* (reverse acc)) #f)]
+        [(cons arg rest)
+         (define code (lower arg env))
+         (if (dead-expr? arg)
+             (values (append* (reverse (cons code acc))) #t)
+             (loop rest (cons code acc)))])))
+
   (define (lower expr env)
     (match (expression-form expr)
       [`(const ,n) `((i32.const ,n))]
       [`(var ,binder) (map (λ (local) `(local.get ,local)) (hash-ref env binder))]
       [`(ann ,value ,_) (lower value env)]
-      [`(values ,args) (append-map (λ (arg) (lower arg env)) args)]
+      [`(values ,args)
+       (define-values (code _) (lower-operands args env))
+       code]
       [`(variant ,tag ,args)
-       (define target (car (hash-ref results expr)))
-       (match target
-         [`(⊕ ,arms ...)
-          (define total-payload (sub1 (type-slots target type-names)))
-          (define arm-slots (type-slots (list-ref arms tag) type-names))
-          (define pad (- total-payload arm-slots))
-          `((i32.const ,tag)
-            ,@(append-map (λ (arg) (lower arg env)) args)
-            ,@(make-list pad '(i32.const 0)))]
-         [_ (append-map (λ (arg) (lower arg env)) args)])]
+       (define-values (arg-code dead?) (lower-operands args env))
+       (cond
+         [dead? arg-code]
+         [else
+          (match (hash-ref results expr)
+            [`(,(and target `(⊕ ,arms ...)))
+             (define total-payload (sub1 (type-slots target type-names)))
+             (define arm-slots (type-slots (list-ref arms tag) type-names))
+             (define pad (- total-payload arm-slots))
+             `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))]
+            [_ arg-code])])]
       [`(let-values ,bindings ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
        (define rhs-code (lower rhs env))
        (cond
-         [(eq? rhs-types 'dead) rhs-code]
+         [(or (dead-expr? rhs) (eq? rhs-types 'dead)) rhs-code]
          [else
           (define groups
             (for/list ([type (in-list rhs-types)])
@@ -177,22 +193,25 @@
           (append rhs-code (local-sets (append* groups)) (lower body body-env))])]
       [`(if ,test ,yes ,no)
        (define test-code (lower test env))
-       (define yes-code (lower yes env))
-       (define no-code (lower no env))
-       (define expr-types (hash-ref results expr))
-       (if (eq? expr-types 'dead)
-           `(,@test-code
-             (if (then ,@yes-code) (else ,@no-code))
-             (unreachable))
-           `(,@test-code
-             (if ,@(result-clause expr-types type-names)
-                 (then ,@yes-code)
-                 (else ,@no-code))))]
+       (cond
+         [(dead-expr? test) test-code]
+         [else
+          (define yes-code (lower yes env))
+          (define no-code (lower no env))
+          (define expr-types (hash-ref results expr))
+          (if (or (dead-expr? expr) (eq? expr-types 'dead))
+              `(,@test-code
+                (if (then ,@yes-code) (else ,@no-code))
+                (unreachable))
+              `(,@test-code
+                (if ,@(result-clause expr-types type-names)
+                    (then ,@yes-code)
+                    (else ,@no-code))))])]
       [`(match ,ebox-binder ,scrutinee ,arms) (lower-match expr ebox-binder scrutinee arms env)]
       [`(match/variant ,scrutinee ,arms) (lower-match-variant expr scrutinee arms env)]
       [`(call ,callee ,args)
-       (define operands (append-map (λ (arg) (lower arg env)) args))
-       (append operands (lower-call callee expr args))]))
+       (define-values (operands dead?) (lower-operands args env))
+       (if dead? operands (append operands (lower-call callee expr args)))]))
 
   (define (load-fields offsets)
     (define ptr (new-local!))
@@ -201,12 +220,15 @@
                     offsets)))
 
   (define (lower-match expr ebox-binder scrutinee arms env)
+    (define scrutinee-code (lower scrutinee env))
+    (if (dead-expr? scrutinee)
+        scrutinee-code
+        (let ()
     (define ptr (new-local!))
     (match-define `((Box (,head ,_ ...))) (hash-ref results scrutinee))
     (define alternatives (hash-ref match-variants head))
     (define first-alternative (car alternatives))
     (define tag (and (variant-tag first-alternative) (new-local!)))
-    (define scrutinee-code (lower scrutinee env))
     (define match-env (hash-set env ebox-binder (list ptr)))
     (define (lower-arm arm alternative)
       (match-define (match-arm _ fields body _) arm)
@@ -225,7 +247,7 @@
                    `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
       (append loads (lower body branch-env)))
     (define expr-types (hash-ref results expr))
-    (define dead-result? (eq? expr-types 'dead))
+    (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
     (cond
       [tag
        (define result (if dead-result? '() (result-clause expr-types type-names)))
@@ -237,13 +259,13 @@
        `(,@scrutinee-code (local.tee ,ptr) (i32.load offset=0) (local.set ,tag) ,@dispatch
          ,@(if dead-result? '((unreachable)) '()))]
       [else
-       `(,@scrutinee-code (local.set ,ptr) ,@(lower-arm (car arms) first-alternative))]))
+       `(,@scrutinee-code (local.set ,ptr) ,@(lower-arm (car arms) first-alternative))]))))
 
   (define (lower-match-variant expr scrutinee arms env)
     (define scrutinee-types (hash-ref results scrutinee))
     (define scrutinee-code (lower scrutinee env))
     (cond
-      [(eq? scrutinee-types 'dead) scrutinee-code]
+      [(or (dead-expr? scrutinee) (eq? scrutinee-types 'dead)) scrutinee-code]
       [(equal? scrutinee-types '(0))
        `(,@scrutinee-code (unreachable))]
       [(and (= (length scrutinee-types) 1)
@@ -261,7 +283,7 @@
             (define trap-label (fresh-label! 'trap))
             (define arm-labels (for/list ([_ (in-range count)]) (fresh-label! 'arm)))
             (define expr-types (hash-ref results expr))
-            (define dead-result? (eq? expr-types 'dead))
+            (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
             (define result (if dead-result? '() (result-clause expr-types type-names)))
             (define (lower-arm arm arm-type)
               (match-define (variant-arm _ binders body _) arm)

@@ -954,4 +954,75 @@
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
             `((: ,kw (⊸ i32)) (define (,kw) 0))))
+
+  ;; --- Sol review regressions for Issue #14 Slice 1 ---
+
+  (test-case "Dead operands propagate through strict parents and stop lowering trailing operands"
+    (define wat
+      (compile-datums
+       '((: dead-values (⊸ i32 0 i32))
+         (define (dead-values flag z)
+           (if flag (values (absurd z) 1 2) 42))
+         (: dead-call (⊸ i32 0 (⊗ i32 i32)))
+         (define (dead-call flag z)
+           (if flag (+ (absurd z) 1) (values 20 22)))
+         (: dead-ann (⊸ i32 0 (⊗ i32 i32)))
+         (define (dead-ann flag z)
+           (if flag (ann (absurd z) i32) (values 20 22)))
+         (: dead-variant (⊸ i32 0 (⊗ i32 i32)))
+         (define (dead-variant flag z)
+           (if flag (ann (variant #:tag 0 (absurd z) 99) (⊕ (⊗ i32 i32) 1)) (values 20 22)))
+         (: dead-if-test (⊸ i32 0 (⊗ i32 i32)))
+         (define (dead-if-test flag z)
+           (if flag (if (absurd z) 1 2) (values 20 22))))))
+    (check-regexp-match #rx"unreachable" wat)
+    (check-false (regexp-match? #rx"i32[.]const 99" wat)))
+
+  (test-case "Unary sums normalize before splitting signature channels and variant injects into 0/1/multi channels"
+    (check-equal? (normalize-signature #'(⊸ (⊕ 1))) '(⊸ (⊗) (⊗)))
+    (check-equal? (normalize-signature #'(⊸ (⊕ (⊗ i32 i32)))) '(⊸ (⊗) (⊗ i32 i32)))
+    (check-equal? (normalize-signature #'(⊸ (⊕ 1) i32)) '(⊸ (⊗) (⊗ i32)))
+    (check-equal? (normalize-signature #'(⊸ (⊕ (⊗ i32 i32)) i32)) '(⊸ (⊗ i32 i32) (⊗ i32)))
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: unit-sig (⊸ (⊕ 1)))
+          (define (unit-sig) (values))
+          (: pair-sig (⊸ (⊕ (⊗ i32 i32))))
+          (define (pair-sig) (values 20 22))
+          (: in-unit (⊸ (⊕ 1) i32))
+          (define (in-unit) 7)
+          (: in-pair (⊸ (⊕ (⊗ i32 i32)) i32))
+          (define (in-pair a b) (+ a b))
+          (: inject-unit (⊸ 1))
+          (define (inject-unit) (variant #:tag 0))
+          (: inject-scalar (⊸ i32))
+          (define (inject-scalar) (variant #:tag 0 42))
+          (: inject-pair (⊸ (⊗ i32 i32)))
+          (define (inject-pair) (variant #:tag 0 20 22)))))))
+
+  (test-case "Contextual expected type is retained across sibling branches and polymorphic calls"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: nothing (∀ (t) (⊸ (⊕ t 1))))
+          (define (nothing) (variant #:tag 1))
+          (: id (∀ (t) (⊸ t t)))
+          (define (id x) x)
+          (: choose-if (⊸ i32 (⊕ i32 1)))
+          (define (choose-if flag)
+            (if flag (nothing) (variant #:tag 0 (variant #:tag 0 42))))
+          (: choose-match-variant (⊸ (⊕ 1 1) (⊕ i32 1)))
+          (define (choose-match-variant s)
+            (match/variant s
+              [(0) (nothing)]
+              [(1) (variant #:tag 0 (variant #:tag 0 42))]))
+          (: choose-match (⊸ (Box Flag) (⊕ i32 1)))
+          (define (choose-match f)
+            (match [eb f]
+              [(yes) (debox eb) (nothing)]
+              [(no) (debox eb) (variant #:tag 0 (variant #:tag 0 42))]))
+          (enum Flag (yes) (no))
+          (: poly-call (⊸ i32))
+          (define (poly-call) (id (variant #:tag 0 42))))))))
 )

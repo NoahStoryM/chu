@@ -133,45 +133,42 @@
                         source))
   type)
 
-(define (normalize-arm-datum datum bindings nominals source)
+(define (normalize-channel-datum datum bindings nominals source)
   (match datum
     ['1 '1]
     [`(⊗) '1]
-    [`(⊗ ,single) (normalize-arm-datum single bindings nominals source)]
+    [`(⊗ ,single) (normalize-channel-datum single bindings nominals source)]
     [`(⊗ ,parts ...)
-     `(⊗ ,@(map (λ (part) (normalize-stack-datum part bindings nominals source)) parts))]
-    [_ (normalize-stack-datum datum bindings nominals source)]))
-
-(define (normalize-stack-datum datum bindings nominals source)
-  (match datum
+     (define flat
+       (append-map (λ (part)
+                     (unpack-channel-type (normalize-channel-datum part bindings nominals source)))
+                   parts))
+     (match flat
+       ['() '1]
+       [(list single) single]
+       [_ `(⊗ ,@flat)])]
     ['0 '0]
     [`(⊕) '0]
-    [`(⊕ ,single) (normalize-arm-datum single bindings nominals source)]
+    [`(⊕ ,single) (normalize-channel-datum single bindings nominals source)]
     [`(⊕ ,arms ...)
-     `(⊕ ,@(map (λ (arm) (normalize-arm-datum arm bindings nominals source)) arms))]
+     `(⊕ ,@(map (λ (arm) (normalize-channel-datum arm bindings nominals source)) arms))]
     [_ (normalize-word-type datum bindings nominals source)]))
 
 (define (normalize-type source [bindings '()] [nominals (hasheq)])
   (normalize-word-type (syntax->datum source) bindings nominals source))
 
 (define (normalize-stack-type source [bindings '()] [nominals (hasheq)])
-  (normalize-stack-datum (syntax->datum source) bindings nominals source))
+  (normalize-channel-datum (syntax->datum source) bindings nominals source))
 
 (define (normalize-signature source [bindings '()] [nominals (hasheq)])
-  (define (normalize-value datum) (normalize-stack-datum datum bindings nominals source))
+  (define (normalize-channel datum) (normalize-channel-datum datum bindings nominals source))
   (match (syntax->datum source)
     [`(⊸ ,args ... ,result)
      (define inputs
-       (match args
-         ['(1) '()]
-         [`((⊗ ,parts ...)) parts]
-         [_ args]))
+       (append-map (λ (arg) (unpack-channel-type (normalize-channel arg))) args))
      (define outputs
-       (match result
-         ['1 '()]
-         [`(⊗ ,parts ...) parts]
-         [_ (list result)]))
-     (make-signature (map normalize-value inputs) (map normalize-value outputs))]
+       (unpack-channel-type (normalize-channel result)))
+     (make-signature inputs outputs)]
     [_ (raise-syntax-error 'chu "expected (⊸ Arg ... Ret)" source)]))
 
 (define (normalize-binders parameters)

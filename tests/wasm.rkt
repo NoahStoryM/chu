@@ -273,5 +273,48 @@ SOURCE
                       '("wide-probe() => i32:10, i32:20, i32:13, i32:7, i32:7, i32:8"
                         "nested-sum-probe() => i32:105, i32:200, i32:309"
                         "linear-sum-probe() => i32:41, i32:59"
-                        "dead-live-probe() => i32:13, i32:29")))]
+                        "dead-live-probe() => i32:13, i32:29")))
+
+     (test-case "Dead operand truncation, strict dead propagation, unary channels, and contextual expected types assemble and run"
+       (define review-program
+         '((: dead-values (⊸ i32 0 i32))
+           (define (dead-values flag z)
+             (if flag (values (absurd z) 1 2) 42))
+           (: dead-call (⊸ i32 0 (⊗ i32 i32)))
+           (define (dead-call flag z)
+             (if flag (+ (absurd z) 1) (values 20 22)))
+           (: dead-ann (⊸ i32 0 (⊗ i32 i32)))
+           (define (dead-ann flag z)
+             (if flag (ann (absurd z) i32) (values 20 22)))
+           (: dead-if-test (⊸ i32 0 (⊗ i32 i32)))
+           (define (dead-if-test flag z)
+             (if flag (if (absurd z) 1 2) (values 20 22)))
+
+           (: unit-sig (⊸ (⊕ 1)))
+           (define (unit-sig) (variant #:tag 0))
+           (: pair-sig (⊸ (⊕ (⊗ i32 i32))))
+           (define (pair-sig) (variant #:tag 0 20 22))
+           (: in-pair (⊸ (⊕ (⊗ i32 i32)) i32))
+           (define (in-pair a b) (+ a b))
+
+           (: nothing (∀ (t) (⊸ (⊕ t 1))))
+           (define (nothing) (variant #:tag 1))
+           (: id (∀ (t) (⊸ t t)))
+           (define (id x) x)
+           (: choose-opt (⊸ i32 (⊕ i32 1)))
+           (define (choose-opt flag)
+             (if flag (nothing) (variant #:tag 0 (variant #:tag 0 42))))
+
+           (: review-probe (⊸ (⊗ i32 i32 i32)))
+           (define (review-probe)
+             (begin
+               (unit-sig)
+               (let-values ([(a b) (pair-sig)])
+                 (values (in-pair a b)
+                         (match/variant (choose-opt 0) [(0 x) x] [(1) 0])
+                         (id (variant #:tag 0 7))))))))
+       (check-exports (compile-and-run (compile-datums review-program))
+                      '("unit-sig() =>"
+                        "pair-sig() => i32:20, i32:22"
+                        "review-probe() => i32:42, i32:42, i32:7")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

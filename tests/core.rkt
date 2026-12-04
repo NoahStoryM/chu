@@ -1540,7 +1540,10 @@
                          [(eb2 t2) (take b)])
              (debox eb2)
              (+ (index t1) (index t2)))))))
-    (check-regexp-match #rx"[(]func[ \n]+[$]f0[ \n]+[(]param [$]v0 i32[)][ \n]+[(]result i32[)]" wat)
+    (check-regexp-match #rx"[(]func[ 
+]+[$]f0[ 
+]+[(]param [$]v0 i32[)][ 
+]+[(]result i32[)]" wat)
     (check-regexp-match #rx"call [$]alloc-4" wat))
 
   (reject "Finite type literal rejects out-of-range values-at tag"
@@ -1560,4 +1563,16 @@
           #rx"expected i32"
           '((: bad (⊸ -1 i32))
             (define (bad x) 0)))
+
+  (test-case "Finite type literal accepts 2^32 boundary (4294967296) with max tag 4294967295"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: max-fin (⊸ 4294967296))
+          (define (max-fin) (values-at 4294967295)))))))
+
+  (reject "Finite type literal rejects values above 2^32 (4294967297)"
+          #rx"finite type literal exceeds 32-bit tag limit"
+          '((: impossible (⊸ 4294967297))
+            (define (impossible) (values-at 4294967296))))
 )

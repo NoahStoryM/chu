@@ -521,14 +521,20 @@ SOURCE
            (: probe (⊸ i32))
            (define (probe)
              (index (ann (values-at 2) 3)))
+           (: max-fin (⊸ 4294967296))
+           (define (max-fin)
+             (values-at 4294967295))
            (: bool-and-box-probe (⊸ (⊗ i32 i32)))
            (define (bool-and-box-probe)
              (let*-values ([(flag) (ann (values-at 1) Bool)]
                            [(eb) ((inst-at ebox 0 3))]
                            [(b) (put eb (values-at 1))]
                            [(b t) (peek b)]
-                           [(eb2 t2) (take b)])
+                           [(eb2 t2) (take b)]
+                           [(mb) (put ((inst-at ebox 0 4294967296)) (max-fin))]
+                           [(meb _m) (take mb)])
                (debox eb2)
+               (debox meb)
                (values (match/values-at flag [(0) 10] [(1) 20])
                        (+ (index t) (index t2)))))))
        (check-exports (compile-and-run (compile-datums fin-program))

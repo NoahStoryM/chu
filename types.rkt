@@ -316,7 +316,12 @@
   (define (norm d [te type-env] [act active])
     (normalize-channel-datum d te kind-env nominals aliases source act))
   (match datum
-    [(? exact-nonnegative-integer? n) n]
+    [(? exact-nonnegative-integer? n)
+     (when (> n (expt 2 32))
+       (raise-syntax-error 'chu
+                           "finite type literal exceeds 32-bit tag limit (max 4294967296)"
+                           source))
+     n]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (define val (hash-ref type-env name))
      (unless (channel-type? val (map car kind-env))

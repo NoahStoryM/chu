@@ -46,7 +46,7 @@
 (define-syntax absurd
   (chu-rule
    (syntax-rules ()
-     [(_ e) (match/values e)])))
+     [(_ e) (match/values-at e)])))
 
 (define-syntax (chu-compile-forms stx)
   (syntax-parse stx

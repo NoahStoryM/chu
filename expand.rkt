@@ -139,7 +139,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if ann match values-at match/values inst-at)
+            #:datum-literals (let-values values if ann match values-at match/values-at inst-at)
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
                [(([(x ...) rhs]) body)
@@ -175,7 +175,7 @@
                                 (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
                                 (map sub (syntax->list #'(arg ...)))))]
                [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" site)])]
-            [(match/values parts ...)
+            [(match/values-at parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
                 (define scrutinee* (sub #'scrutinee))
@@ -186,11 +186,11 @@
                       [((k field ...) body ...)
                        (define tag (syntax-e #'k))
                        (unless (exact-nonnegative-integer? tag)
-                         (raise-syntax-error 'chu "match/values tag must be a non-negative integer literal"
+                         (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal"
                                              (or (syntax-property #'k source-key) call #'k)))
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'chu "match/values branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'chu "match/values-at branch requires at least one body expression" arm-site))
                        (define fields-raw (syntax->list #'(field ...)))
                        (define arm-ctx (syntax-local-make-definition-context ctx))
                        (define fields-in
@@ -207,8 +207,8 @@
                        (raise-syntax-error 'chu "expected (tag field ...)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
                       [_ (raise-syntax-error 'chu "expected [(tag field ...) body ...+]" arm-site)])))
-                (rebuild (list* #'match/values scrutinee* arms*))]
-               [_ (raise-syntax-error 'chu "expected (match/values expr [(tag field ...) body ...+] ...)"
+                (rebuild (list* #'match/values-at scrutinee* arms*))]
+               [_ (raise-syntax-error 'chu "expected (match/values-at expr [(tag field ...) body ...+] ...)"
                                       site)])]
             [(match parts ...)
              (syntax-parse #'(parts ...)

@@ -66,7 +66,7 @@
        [(cons tag-stx fields)
         (define tag (syntax-e tag-stx))
         (unless (exact-nonnegative-integer? tag)
-          (raise-syntax-error 'chu "match/values tag must be a non-negative integer literal" tag-stx))
+          (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal" tag-stx))
         (define binders (parse-binders fields pattern))
         (variant-arm tag binders
                      (parse-expression body (extend-scope scope binders) type-bindings nominals aliases) source)]
@@ -142,14 +142,14 @@
           (raise-syntax-error 'chu "values-at requires a non-negative integer literal tag" tag-stx))
         (expression `(values-at ,tag ,(map subexpression args)) source)]
        [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values)
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values-at)
      (match parts
        [(cons scrutinee arms)
-        (expression `(match/values ,(subexpression scrutinee)
+        (expression `(match/values-at ,(subexpression scrutinee)
                                    ,(for/list ([arm (in-list arms)])
                                       (parse-variant-arm arm scope type-bindings nominals aliases)))
                     source)]
-       [_ (raise-syntax-error 'chu "expected (match/values expr [(tag field ...) body ...+] ...)"
+       [_ (raise-syntax-error 'chu "expected (match/values-at expr [(tag field ...) body ...+] ...)"
                               source)])]
     [`(,head ,_ ...) #:when (eq? (syntax-e head) 'inst-at)
      (raise-syntax-error 'chu "inst-at is only allowed in call-head position" source)]

@@ -300,10 +300,10 @@
        (hash-set! dead expr #t)
        'dead]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
-       (raise-syntax-error 'chu "match/values: cannot infer scrutinee type; add a type annotation" source)]
+       (raise-syntax-error 'chu "match/values-at: cannot infer scrutinee type; add a type annotation" source)]
       [(and (= (length scrutinee-types) 1) (eq? (resolve (car scrutinee-types)) '0))
        (unless (null? arms)
-         (raise-syntax-error 'chu "match/values on 0 requires 0 branches" source))
+         (raise-syntax-error 'chu "match/values-at on 0 requires 0 branches" source))
        (hash-set! dead expr #t)
        'dead]
       [(and (= (length scrutinee-types) 1)
@@ -316,16 +316,16 @@
                 (match-define (variant-arm tag binders _ arm-source) arm)
                 (unless (< tag count)
                   (raise-syntax-error 'chu
-                                      (format "match/values tag ~a out of range for ~a-arm sum ~s"
+                                      (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
                                               tag count (type-datum (resolve (car scrutinee-types))))
                                       arm-source))
                 (when (set-member? seen tag)
-                  (raise-syntax-error 'chu (format "duplicate match/values tag: ~a" tag) arm-source))
+                  (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
                 (set-add! seen tag)
                 (define types (unpack-channel-type (list-ref sum-arms tag)))
                 (unless (= (length types) (length binders))
                   (raise-syntax-error 'chu
-                                      (format "match/values tag ~a requires ~a field binding(s), got ~a"
+                                      (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
                                               tag (length types) (length binders))
                                       arm-source))
                 types))
@@ -334,7 +334,7 @@
                 (number->string tag)))
             (unless (null? missing)
               (raise-syntax-error 'chu
-                                  (format "non-exhaustive match/values; missing tag(s): ~a"
+                                  (format "non-exhaustive match/values-at; missing tag(s): ~a"
                                           (string-join missing ", "))
                                   source))
             (define merged
@@ -346,7 +346,7 @@
                 (define target (combine-expected branch-expected expected))
                 (define actual (infer arm-body branch-env target reachable?))
                 (define actual-live (if (dead-expr? arm-body) 'dead actual))
-                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/values branch result")))
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/values-at branch result")))
             (when (or (not merged) (eq? merged 'dead))
               (hash-set! dead expr #t))
             (or merged 'dead))]
@@ -359,20 +359,20 @@
              [(list t) (type-datum t)]
              [ts `(⊗ ,@(map type-datum ts))]))
          (raise-syntax-error 'chu
-                             (format "match/values with 0 branches requires a scrutinee of type 0, got ~s" got)
+                             (format "match/values-at with 0 branches requires a scrutinee of type 0, got ~s" got)
                              source))
        (unless (= (length arms) 1)
          (raise-syntax-error 'chu
-                             (format "match/values on non-sum type requires exactly 1 branch, got ~a" (length arms))
+                             (format "match/values-at on non-sum type requires exactly 1 branch, got ~a" (length arms))
                              source))
        (match-define (variant-arm tag binders arm-body arm-source) (car arms))
        (unless (zero? tag)
          (raise-syntax-error 'chu
-                             (format "match/values tag ~a out of range for 1-arm type" tag)
+                             (format "match/values-at tag ~a out of range for 1-arm type" tag)
                              arm-source))
        (unless (= (length binders) (length resolved-types))
          (raise-syntax-error 'chu
-                             (format "match/values tag 0 requires ~a field binding(s), got ~a"
+                             (format "match/values-at tag 0 requires ~a field binding(s), got ~a"
                                      (length resolved-types) (length binders))
                              arm-source))
        (define branch-env
@@ -535,7 +535,7 @@
         [`(match ,ebox-binder ,scrutinee ,arms)
          (define scrutinee-type (infer-single scrutinee "match scrutinee" #f reachable?))
          (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
-        [`(match/values ,scrutinee ,arms)
+        [`(match/values-at ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable?))
          (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)]
         [`(let-values ,bindings ,rhs ,body)
@@ -851,7 +851,7 @@
                       (check-exit after-body branch-binders))
                     (cons after-body arm-source)))
                 (merge-arms arm-states "match branches consume different outer linear bindings")])]
-            [`(match/values ,scrutinee ,arms)
+            [`(match/values-at ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (cond
                [(dead? after-scrutinee) 'dead]
@@ -869,7 +869,7 @@
                     (unless (dead? after-body)
                       (check-exit after-body binders))
                     (cons after-body arm-source)))
-                (merge-arms arm-states "match/values branches consume different outer linear bindings")])]
+                (merge-arms arm-states "match/values-at branches consume different outer linear bindings")])]
             [`(let-values ,binders ,rhs ,body)
              (define after-rhs (use rhs state))
              (cond

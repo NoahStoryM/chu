@@ -208,7 +208,7 @@
                     (then ,@yes-code)
                     (else ,@no-code))))])]
       [`(match ,ebox-binder ,scrutinee ,arms) (lower-match expr ebox-binder scrutinee arms env)]
-      [`(match/values ,scrutinee ,arms) (lower-match-variant expr scrutinee arms env)]
+      [`(match/values-at ,scrutinee ,arms) (lower-match-variant expr scrutinee arms env)]
       [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
        (define-values (operands dead?) (lower-operands args env))
        (if dead? operands (append operands (lower-call callee expr args)))]))

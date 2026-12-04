@@ -9,18 +9,23 @@
 
 ;; Both forms of type variable range over Word types.
 (struct unknown ())
-(struct rigid (name))
+(struct rigid (name kind))
 (struct layout (size align offsets) #:transparent)
+
+(define (kind? kind)
+  (memq kind '(Type Word Copy)))
 
 ;; A handle's representation is independent of its pointee's layout.
 (define (word-type? type [names '()])
   (match type
-    [(or 'i32 `(Box ,_) `(Dest ,_) (? unknown?) (? rigid?)) #t]
+    [(or 'i32 `(Box ,_) `(Dest ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [_ #f]))
 
 (define (copyable-type? type)
-  (eq? type 'i32))
+  (match type
+    [(or 'i32 (rigid _ 'Copy)) #t]
+    [_ #f]))
 
 (define (type-layout type [names '()])
   (define (align-up offset alignment)
@@ -87,19 +92,19 @@
     [`(,head ,parameters ,arrow) #:when (eq? (syntax-e head) '∀)
      (define binders (syntax->list parameters))
      (unless binders (raise-syntax-error 'chu "expected a list of type parameters" parameters))
-     (define names
+     (define bindings
        (for/list ([binder (in-list binders)])
          (match (syntax->datum binder)
-           [(? symbol? name) name]
-           [`(,(? symbol? name) : Type) name]
-           [_ (raise-syntax-error 'chu "expected a type variable or [variable : Type]" binder)])))
+           [(? symbol? name) `(,name : Type)]
+           [(and binding `(,(? symbol?) : ,(? kind?))) binding]
+           [_ (raise-syntax-error 'chu "expected a type variable or a Type, Word, or Copy binding" binder)])))
+     (define names (map car bindings))
      (define duplicate (check-duplicates names))
      (when duplicate
        (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
-     (for ([name (in-list names)] #:when (memq name '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word)))
+     (for ([name (in-list names)] #:when (memq name '(i32 Box Dest Struct ⊗ ⊸ ∀ Type Word Copy)))
        (raise-syntax-error 'chu (format "reserved type name: ~a" name) parameters))
-     `(∀ ,(for/list ([name (in-list names)]) `(,name : Type))
-        ,(normalize-signature arrow names))]
+     `(∀ ,bindings ,(normalize-signature arrow names))]
     [_ `(∀ () ,(normalize-signature source))]))
 
 (define (signature-parts type)
@@ -109,9 +114,10 @@
 
 (define (scheme-parts scheme)
   (match scheme
-    [`(∀ ([,(? symbol? names) : Type] ...) ,arrow) (values names arrow)]
+    [`(∀ ,(and bindings (list `(,(? symbol?) : ,(? kind?)) ...)) ,arrow)
+     (values bindings arrow)]
     [_ (raise-argument-error 'scheme-parts
-                             "(∀ ([variable : Type] ...) (⊸ (⊗ ...) (⊗ ...)))" scheme)]))
+                             "(∀ ([variable : kind] ...) (⊸ (⊗ ...) (⊗ ...)))" scheme)]))
 
 (define (substitute-type type substitutions)
   (let substitute ([type type])
@@ -125,7 +131,8 @@
       [`(,constructor ,types ...) `(,constructor ,@(map substitute types))])))
 
 (define (instantiate-signature scheme fresh-type)
-  (define-values (names arrow) (scheme-parts scheme))
+  (define-values (bindings arrow) (scheme-parts scheme))
   (define-values (_inputs _outputs) (signature-parts arrow))
-  (substitute-type arrow (for/hasheq ([name (in-list names)])
-                           (values name (fresh-type)))))
+  (substitute-type arrow (for/hasheq ([binding (in-list bindings)])
+                           (match-define `(,name : ,kind) binding)
+                           (values name (fresh-type kind)))))

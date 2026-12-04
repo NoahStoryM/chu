@@ -114,10 +114,10 @@
       (hash-ref signatures symbol
                 (λ () (raise-syntax-error 'chu "function requires a signature" name))))
     (define bindings (parse-binders params source))
-    (define-values (type-names arrow) (scheme-parts scheme))
+    (define-values (type-bindings arrow) (scheme-parts scheme))
     (define-values (inputs _) (signature-parts arrow))
     (unless (= (length bindings) (length inputs))
       (raise-syntax-error 'chu "parameter count does not match signature" source))
     (definition symbol bindings scheme
-      (parse-expression body (extend-scope (hasheq) bindings) type-names)
+      (parse-expression body (extend-scope (hasheq) bindings) (map car type-bindings))
       source)))

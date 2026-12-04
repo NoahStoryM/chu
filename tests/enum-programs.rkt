@@ -2,22 +2,22 @@
 
 (require racket/list)
 
-(provide option-program snapshot-program list-program page-program)
+(provide option-program snapshot-program tagless-program list-program page-program)
 
 (define word-functions
   '((: box (∀ (t) (⊸ t (Box t))))
-    (define (box x) (put (alloc) x))
+    (define (box x) (put (ebox) x))
     (: unbox (∀ (t) (⊸ (Box t) t)))
-    (define (unbox b) (let* ([(⊗ d x) (take b)]) (free d) x))))
+    (define (unbox b) (let*-values ([(eb x) (take b)]) (debox eb) x))))
 
 (define option-program
   `((enum (a) Option (none) (some a))
 
     (: keep-option (∀ (a) (⊸ (Box (Option a)) (Box (Option a)))))
     (define (keep-option option)
-      (match option
-        [(some d x) (some-put d x)]
-        [(none d) (none-put d)]))
+      (match [eb option]
+        [(some x) (some-put eb x)]
+        [(none) (none-put eb)]))
 
     ,@word-functions
 
@@ -26,30 +26,30 @@
 
     (: read-number (⊸ (Box (Option i32)) i32))
     (define (read-number option)
-      (match option
-        [(none d) (free d) 0]
-        [(some d x) (free d) x]))
+      (match [eb option]
+        [(none) (debox eb) 0]
+        [(some x) (debox eb) x]))
 
     (: option-probe (⊸ (⊗ i32 i32 i32)))
     (define (option-probe)
-      (⊗ (read-number (empty-number))
-         (read-number (keep-option (some 13)))
-         (match (keep-option (some (box 29)))
-           [(some d b) (free d) (unbox b)]
-           [(none d) (free d) 0])))
+      (values (read-number (empty-number))
+              (read-number (keep-option (some 13)))
+              (match [eb (keep-option (some (box 29)))]
+                [(some b) (debox eb) (unbox b)]
+                [(none) (debox eb) 0])))
 
-    (: stamp (⊸ (Dest (Option (Box i32))) (Box i32) (Box (Option (Box i32)))))
-    (define (stamp d b)
-      (let* ([(⊗ b n) (peek b)]
-             [(⊗ b old) (swap b (+ n 1))])
-        (some-put d b)))
+    (: stamp (⊸ (EBox (Option (Box i32))) (Box i32) (Box (Option (Box i32)))))
+    (define (stamp eb b)
+      (let*-values ([(b n) (peek b)]
+                    [(b old) (swap b (+ n 1))])
+        (some-put eb b)))
 
     (: once-probe (⊸ i32))
     (define (once-probe)
-      (let* ([d (alloc)] [b (box 40)])
-        (match (stamp d b)
-          [(some d b) (free d) (unbox b)]
-          [(none d) (free d) 0])))))
+      (let* ([eb (ebox)] [b (box 40)])
+        (match [eb (stamp eb b)]
+          [(some b) (debox eb) (unbox b)]
+          [(none) (debox eb) 0])))))
 
 (define snapshot-program
   `((enum Ordering (less) (equal) (greater))
@@ -59,41 +59,86 @@
 
     (: rank (⊸ (Box Ordering) i32))
     (define (rank order)
-      (match order
-        [(greater d) (free d) 3]
-        [(less d) (free d) 1]
-        [(equal d) (free d) 2]))
+      (match [eb order]
+        [(greater) (debox eb) 3]
+        [(less) (debox eb) 1]
+        [(equal) (debox eb) 2]))
 
     (: tags-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (tags-probe)
-      (⊗ (rank (less)) (rank (equal)) (rank (greater))
-         (match (only 77) [(only d x) (free d) x])))
+      (values (rank (less)) (rank (equal)) (rank (greater))
+              (match [eb (only 77)] [(only x) (debox eb) x])))
 
     (: expand-packet (⊸ (Box Packet) (Box Packet)))
     (define (expand-packet packet)
-      (match packet
-        [(short d) (long-put d 81 (box 82))]
-        [(long d n b) (long-put d n b)]))
+      (match [eb packet]
+        [(short) (long-put eb 81 (box 82))]
+        [(long n b) (long-put eb n b)]))
 
     (: inspect-packet (⊸ (Box Packet) i32 (Box i32) (⊗ i32 i32 i32 i32)))
     (define (inspect-packet packet previous old)
-      (match packet
-        [(short d) (free d) (⊗ previous (unbox old) 0 0)]
-        [(long d next new) (free d) (⊗ previous (unbox old) next (unbox new))]))
+      (match [eb packet]
+        [(short) (debox eb) (values previous (unbox old) 0 0)]
+        [(long next new) (debox eb) (values previous (unbox old) next (unbox new))]))
 
     (: rewrite-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (rewrite-probe)
-      (match (long 11 (box 12))
-        [(long d n old) (inspect-packet (expand-packet (short-put d)) n old)]
-        [(short d) (free d) (⊗ 0 0 0 0)]))
+      (match [eb (long 11 (box 12))]
+        [(long n old) (inspect-packet (expand-packet (short-put eb)) n old)]
+        [(short) (debox eb) (values 0 0 0 0)]))
 
     (: recycle-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (recycle-probe)
-      (match (long 21 (box 22))
-        [(short d) (free d) (⊗ 0 0 0 0)]
-        [(long d n old)
-         (free d)
+      (match [eb (long 21 (box 22))]
+        [(short) (debox eb) (values 0 0 0 0)]
+        [(long n old)
+         (debox eb)
          (inspect-packet (long 31 (box 32)) n old)]))))
+
+(define tagless-program
+  `((enum (a) Packet (packet i32 a))
+    (enum (a) Unit (unit))
+    (struct pair-words ([x : i32] [y : i32]) #:type-name PairWords)
+    ,@word-functions
+
+    (: tagless-snapshot (⊸ (⊗ i32 i32 i32 i32)))
+    (define (tagless-snapshot)
+      (let ([slot (box 37)])
+        (match [slot (packet 11 slot)]
+          [(packet old-number old-box)
+           (match [eb (packet-put slot 99 (box 51))]
+             [(packet new-number new-box)
+              (debox eb)
+              (match [eb (pair-words 101 102)]
+                [(pair-words x y)
+                 (debox eb)
+                 (values (+ old-number x) (+ new-number y)
+                         (unbox old-box) (unbox new-box))])])])))
+
+    (: cycle-units (⊸ i32 1))
+    (define (cycle-units count)
+      (if (< count 1)
+          (values)
+          (match [eb (ann (unit) (Box (Unit i32)))]
+            [(unit)
+             (match [eb (unit-put eb)]
+               [(unit) (debox eb) (cycle-units (- count 1))])])))
+
+    ;; Exceed one page's allocation capacity while keeping call depth bounded.
+    (: cycle-unit-batches (⊸ i32 1))
+    (define (cycle-unit-batches count)
+      (if (< count 1)
+          (values)
+          (begin
+            (cycle-units 200)
+            (cycle-unit-batches (- count 1)))))
+
+    (: tagless-unit-probe (⊸ i32))
+    (define (tagless-unit-probe)
+      (let ([sentinel (box 23)])
+        (begin
+          (cycle-unit-batches 100)
+          (unbox sentinel))))))
 
 (define list-program
   `((enum (a) Listof (null) (cons a (Box (Listof a))))
@@ -101,62 +146,62 @@
 
     (: rev-onto (∀ (a) (⊸ (Box (Listof a)) (Box (Listof a)) (Box (Listof a)))))
     (define (rev-onto xs acc)
-      (match xs
-        [(null d) (free d) acc]
-        [(cons d head tail) (rev-onto tail (cons-put d head acc))]))
+      (match [eb xs]
+        [(null) (debox eb) acc]
+        [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
     (: free-list (⊸ (Box (Listof i32)) 1))
     (define (free-list xs)
-      (match xs
-        [(null d) (free d)]
-        [(cons d head tail) (free d) (free-list tail)]))
+      (match [eb xs]
+        [(null) (debox eb)]
+        [(cons head tail) (debox eb) (free-list tail)]))
 
     ,@word-functions
 
     (: list-head (⊸ (Box (Listof i32)) (⊗ i32 (Box (Listof i32)))))
     (define (list-head xs)
-      (match xs
-        [(cons d head tail) (free d) (⊗ head tail)]
-        [(null d) (⊗ 0 (null-put d))]))
+      (match [eb xs]
+        [(cons head tail) (debox eb) (values head tail)]
+        [(null) (values 0 (null-put eb))]))
 
     (: reverse-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (reverse-probe)
-      (let* ([xs (rev-onto (cons 2 (cons 5 (cons 9 (null)))) (cons 7 (null)))]
-             [(⊗ a xs) (list-head xs)]
-             [(⊗ b xs) (list-head xs)]
-             [(⊗ c xs) (list-head xs)]
-             [(⊗ d xs) (list-head xs)])
+      (let*-values ([(xs) (rev-onto (cons 2 (cons 5 (cons 9 (null)))) (cons 7 (null)))]
+                    [(a xs) (list-head xs)]
+                    [(b xs) (list-head xs)]
+                    [(c xs) (list-head xs)]
+                    [(d xs) (list-head xs)])
         (free-list xs)
-        (⊗ a b c d)))
+        (values a b c d)))
 
     (: cycle-list (⊸ i32 1))
     (define (cycle-list n)
-      (let* ([small (box n)]
-             [pair (pair-words n n)]
-             [xs (rev-onto (cons n (null)) (null))]
-             [(⊗ d x y) (pair-words-take pair)]
-             [(⊗ ds v) (take small)])
-        (free d)
-        (free ds)
+      (let*-values ([(small) (box n)]
+                    [(pair) (pair-words n n)]
+                    [(xs) (rev-onto (cons n (null)) (null))]
+                    [(eb x y) (pair-words-take pair)]
+                    [(ebs v) (take small)])
+        (debox eb)
+        (debox ebs)
         (free-list xs)))
 
     (: churn-lists (⊸ i32 1))
     (define (churn-lists n)
       (if n
           (begin ,@(make-list 12 '(cycle-list n)) (churn-lists (- n 1)))
-          (⊗)))
+          (values)))
 
     (: mixed-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (mixed-probe)
-      (let* ([small (box 41)]
-             [pair (pair-words 43 47)]
-             [xs (cons 97 (null))]
-             [(⊗) (churn-lists 500)]
-             [(⊗ d x y) (pair-words-take pair)]
-             [(⊗ n tail) (list-head xs)])
-        (free d)
+      (let*-values ([(small) (box 41)]
+                    [(pair) (pair-words 43 47)]
+                    [(xs) (cons 97 (null))]
+                    [() (churn-lists 500)]
+                    [(eb x y) (pair-words-take pair)]
+                    [(n tail) (list-head xs)])
+        (debox eb)
         (free-list tail)
-        (⊗ (unbox small) x y n)))))
+        (values (unbox small) x y n)))))
 
 ;; 91 frames each hold sixty 12-byte blocks. The next block ends at byte 65535.
 (define pressure-slots
@@ -167,30 +212,30 @@
 
     (: read-and-free (⊸ (Box Chunk) i32))
     (define (read-and-free b)
-      (match b
-        [(empty-chunk d) (free d) 0]
-        [(chunk d first last) (free d) last]))
+      (match [eb b]
+        [(empty-chunk) (debox eb) 0]
+        [(chunk first last) (debox eb) last]))
 
-    (: release-and-value (⊸ (Dest Chunk) i32))
-    (define (release-and-value d) (begin (free d) 73))
+    (: release-and-value (⊸ (EBox Chunk) i32))
+    (define (release-and-value eb) (begin (debox eb) 73))
 
     (: pressure-leaf (⊸ i32 i32))
     (define (pressure-leaf mode)
-      (let ([spare (ann (alloc) (Dest Chunk))])
+      (let ([spare (ann (ebox) (EBox Chunk))])
         (if (< mode 1)
             (read-and-free (chunk-put spare 11 73))
             (if (< mode 2)
                 (read-and-free (chunk 11 (release-and-value spare)))
                 (let ([extra (chunk 11 73)])
-                  (begin (free spare) (read-and-free extra)))))))
+                  (begin (debox spare) (read-and-free extra)))))))
 
     (: pressure (⊸ i32 i32 i32))
     (define (pressure n mode)
       (if n
           (let* (,@(for/list ([slot (in-list pressure-slots)])
-                     `(,slot (ann (alloc) (Dest Chunk))))
+                     `(,slot (ann (ebox) (EBox Chunk))))
                  [result (pressure (- n 1) mode)])
-            ,@(for/list ([slot (in-list pressure-slots)]) `(free ,slot))
+            ,@(for/list ([slot (in-list pressure-slots)]) `(debox ,slot))
             result)
           (pressure-leaf mode)))
 

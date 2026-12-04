@@ -13,39 +13,57 @@
   (define aggregate-declaration
     '(struct aggregate ([value : i32] [handle : (Box i32)]) #:type-name Aggregate))
 
-  (test-case "Let, let*, and begin lower to the same WAT as explicit core bindings"
+  (test-case "Let, let*, let*-values, and begin lower to the same WAT as explicit let-values"
     (define (compile-body body)
       (compile-datums `((: example (⊸ i32)) (define (example) ,body))))
     (define examples
       '(((begin 1) 1)
         ((let* () 1) 1)
-        ((begin (⊗) (⊗) 1) (let ([(⊗) (⊗)]) (let ([(⊗) (⊗)]) 1)))
-        ((let* () (⊗) 1) (let ([(⊗) (⊗)]) 1))
-        ((let* ([x 1]) x) (let ([x 1]) x))
-        ((let* ([x 1]) (⊗) x) (let ([x 1]) (let ([(⊗) (⊗)]) x)))
-        ((let* ([x 1] [y (+ x 2)] [x (+ x y)]) (⊗) (+ x y))
-         (let ([x 1])
-           (let ([y (+ x 2)])
-             (let ([x (+ x y)])
-               (let ([(⊗) (⊗)]) (+ x y))))))))
+        ((let*-values () 1) 1)
+        ((begin (values) (values) 1)
+         (let-values ([() (values)]) (let-values ([() (values)]) 1)))
+        ((let* () (values) 1) (let-values ([() (values)]) 1))
+        ((let ([x 1]) x) (let-values ([(x) 1]) x))
+        ((let* ([x 1]) x) (let-values ([(x) 1]) x))
+        ((let* ([x 1]) (values) x) (let-values ([(x) 1]) (let-values ([() (values)]) x)))
+        ((let* ([x 1] [y (+ x 2)] [x (+ x y)]) (values) (+ x y))
+         (let-values ([(x) 1])
+           (let-values ([(y) (+ x 2)])
+             (let-values ([(x) (+ x y)])
+               (let-values ([() (values)]) (+ x y))))))
+        ((let*-values ([(x y) (values 1 2)] [() (values)] [(z) (+ x y)]) (values) z)
+         (let-values ([(x y) (values 1 2)])
+           (let-values ([() (values)])
+             (let-values ([(z) (+ x y)])
+               (let-values ([() (values)]) z)))))))
     (for ([example (in-list examples)])
       (match-define (list surface core) example)
       (check-equal? (compile-body surface) (compile-body core))))
 
-  (test-case "Invalid sequencing forms are rejected by the parser"
+  (test-case "Invalid binding, sequencing, and value forms are rejected by the parser"
     (for ([example (in-list
                     (list (list '(let ([x 1] [y 2]) (+ x y)) #rx"let requires exactly one")
                           (list '(let () 1) #rx"let requires exactly one")
-                          (list '(let ([x 1]) (⊗) x) #rx"let requires exactly one")
+                          (list '(let ([x 1]) (values) x) #rx"let requires exactly one")
                           (list '(let ([x 1])) #rx"let requires exactly one")
+                          (list '(let ([(⊗ a b) (values 1 2)]) a) #rx"expected a binding identifier")
+                          (list '(let* ([(⊗ a b) (values 1 2)]) a) #rx"expected a binding identifier")
+                          (list '(let-values ([(x) 1] [(y) 2]) (+ x y)) #rx"let-values requires exactly one")
+                          (list '(let-values () 1) #rx"let-values requires exactly one")
+                          (list '(let-values ([(x) 1]) (values) x) #rx"let-values requires exactly one")
+                          (list '(let-values ([(x) 1])) #rx"let-values requires exactly one")
+                          (list '(let-values ([x 1]) x) #rx"expected [(]id ...[)]")
+                          (list '(let*-values ([(x) 1])) #rx"let[*]-values requires.*at least one body")
                           (list '(begin) #rx"begin requires at least one")
-                          (list '(let* ([x 1])) #rx"let[*] requires.*at least one body")))])
+                          (list '(let* ([x 1])) #rx"let[*] requires.*at least one body")
+                          (list '(⊗) #rx"invalid expression")
+                          (list '(⊗ 1 2) #rx"invalid expression")))])
       (match-define (list body message) example)
       (check-exn (λ (exn) (and (exn:fail:syntax? exn) (regexp-match? message (exn-message exn))))
                  (λ () (parse-module (list #'(: bad (⊸ i32)) #`(define (bad) #,body)))))))
 
-  (test-case "Let* and begin are reserved function names"
-    (for ([name (in-list '(let* begin))])
+  (test-case "Binding, sequencing, and value keywords are reserved function names"
+    (for ([name (in-list '(let* let-values let*-values values begin))])
       (check-exn #rx"reserved function name"
                  (λ () (parse-module (list #`(: #,name (⊸ i32)) #`(define (#,name) 1)))))))
 
@@ -54,9 +72,9 @@
       '((: start (⊸ i32))
         (define (start) 1)
         (: pair (⊸ i32 i32 (⊗ i32 i32)))
-        (define (pair x y) (⊗ x y))
+        (define (pair x y) (values x y))
         (: done (⊸ 1))
-        (define (done) (⊗))))
+        (define (done) (values))))
     (check-equal? (map definition-scheme
                        (program-definitions (parse-module (map (λ (form) (datum->syntax #f form)) forms))))
                   '((∀ () (⊸ (⊗) (⊗ i32)))
@@ -64,18 +82,18 @@
                     (∀ () (⊸ (⊗) (⊗))))))
 
   (test-case "Scheme normalization expands shorthand and preserves canonical schemes"
-    (define expected '(∀ ([t : Type] [u : Type]) (⊸ (⊗ (Dest t) u) (⊗ (Box t) u))))
-    (check-equal? (normalize-scheme #'(∀ (t [u : Type]) (⊸ (Dest t) u (⊗ (Box t) u))))
+    (define expected '(∀ ([t : Type] [u : Type]) (⊸ (⊗ (EBox t) u) (⊗ (Box t) u))))
+    (check-equal? (normalize-scheme #'(∀ (t [u : Type]) (⊸ (EBox t) u (⊗ (Box t) u))))
                   expected)
     (check-equal? (normalize-scheme (datum->syntax #f expected)) expected)
     (check-equal? (normalize-scheme #'(⊸ i32 i32 i32))
                   '(∀ () (⊸ (⊗ i32 i32) (⊗ i32)))))
 
   (test-case "Scheme normalization rejects invalid declarations before instantiation"
-    (for ([malformed (in-list (list #'(∀ (t [t : Type]) (⊸ (Dest t)))
-                                    #'(∀ ([t : Unrestricted]) (⊸ (Dest t)))
-                                    #'(∀ (t) (⊸ (Dest u)))
-                                    #'(∀ (t) (⊸ (Dest t t)))))])
+    (for ([malformed (in-list (list #'(∀ (t [t : Type]) (⊸ (EBox t)))
+                                    #'(∀ ([t : Unrestricted]) (⊸ (EBox t)))
+                                    #'(∀ (t) (⊸ (EBox u)))
+                                    #'(∀ (t) (⊸ (EBox t t)))))])
       (check-exn exn:fail:syntax? (λ () (normalize-scheme malformed)))))
 
   (test-case "Schemes preserve explicit kinds and default bare parameters to Type"
@@ -88,17 +106,17 @@
                   '(⊸ (⊗ Type Type Word Copy) (⊗ Type Type Word Copy))))
 
   (test-case "Zero-input signatures accept 1, the empty tensor, or no inputs"
-    (for ([source (in-list (list #'(⊸ 1 (Dest i32))
-                                 #'(⊸ (⊗) (Dest i32))
-                                 #'(⊸ (Dest i32))))])
-      (check-equal? (normalize-signature source) '(⊸ (⊗) (⊗ (Dest i32))))))
+    (for ([source (in-list (list #'(⊸ 1 (EBox i32))
+                                 #'(⊸ (⊗) (EBox i32))
+                                 #'(⊸ (EBox i32))))])
+      (check-equal? (normalize-signature source) '(⊸ (⊗) (⊗ (EBox i32))))))
 
   (test-case "Word representation and copyability are independent of pointee layout"
     (define-values (nominals _ops _enums) (parse-nominals (list (datum->syntax #f aggregate-declaration))))
     (define object (list (hash-ref nominals aggregate)))
     (check-true (copyable-type? 'i32))
     (for ([type (in-list (list `(Box ,object)
-                               `(Dest ,object)
+                               `(EBox ,object)
                                (rigid 't 'Type) (rigid 't 'Word) (unknown)))])
       (check-true (word-type? type))
       (check-false (copyable-type? type))
@@ -144,7 +162,7 @@
      (λ () (compile-datums
             '((: relay (⊸ (Box Left) (Box Left)))
               (define (relay x) x)
-              (struct left ([next : (Dest Right)]) #:type-name Left)
+              (struct left ([next : (EBox Right)]) #:type-name Left)
               (struct right ([next : (Box Left)]) #:type-name Right))))))
 
   (test-case "Explicit structure kinds are preserved and sizes stay independent of type arguments"
@@ -159,7 +177,7 @@
                   (layout 12 4 '(0 4 8))))
 
   (test-case "All type keywords are reserved as quantifier names"
-    (for ([name (in-list '(i32 Box Dest Struct struct ⊗ ⊸ ∀ Type Word Copy))])
+    (for ([name (in-list '(i32 Box EBox Struct struct enum match values let-values let*-values ⊗ ⊸ ∀ Type Word Copy))])
       (check-exn #rx"reserved type name"
                  (λ () (normalize-scheme #`(∀ (#,name) (⊸ i32)))))))
 
@@ -181,12 +199,12 @@
        `(,aggregate-declaration
          (: identity (∀ (t) (⊸ t t)))
          (define (identity x) x)
-         (: relay (⊸ (Box Aggregate) (Dest Aggregate)
-                     (⊗ (Box Aggregate) (Dest Aggregate))))
-         (define (relay b d)
-           (let* ([(⊗ slot handle) (take (put (alloc) (identity d)))])
-             (free slot)
-             (⊗ (identity b) handle))))))
+         (: relay (⊸ (Box Aggregate) (EBox Aggregate)
+                     (⊗ (Box Aggregate) (EBox Aggregate))))
+         (define (relay b eb)
+           (let*-values ([(slot handle) (take (put (ebox) (identity eb)))])
+             (debox slot)
+             (values (identity b) handle))))))
     (check-regexp-match #rx"[(]result i32 i32[)]" wat)
     (check-false (regexp-match? #rx"export" wat)))
 
@@ -209,25 +227,25 @@
                   '((export "copy-probe" (func $f8)))))
 
   (test-case "Quantified signatures share each parameter within one fresh instance"
-    (define scheme '(∀ ([a : Type] [b : Type]) (⊸ (⊗ (Box (Dest a)) b) (⊗ b (Box a)))))
-    (match-define `(⊸ (⊗ (Box (Dest ,a)) ,b) (⊗ ,result-b (Box ,result-a)))
+    (define scheme '(∀ ([a : Type] [b : Type]) (⊸ (⊗ (Box (EBox a)) b) (⊗ b (Box a)))))
+    (match-define `(⊸ (⊗ (Box (EBox ,a)) ,b) (⊗ ,result-b (Box ,result-a)))
       (instantiate-signature scheme gensym))
     (check-eq? a result-a)
     (check-eq? b result-b)
     (check-not-eq? a b)
-    (match-define `(⊸ (⊗ (Box (Dest ,next-a)) ,next-b) ,_)
+    (match-define `(⊸ (⊗ (Box (EBox ,next-a)) ,next-b) ,_)
       (instantiate-signature scheme gensym))
     (check-not-eq? a next-a)
     (check-not-eq? b next-b))
 
   (test-case "The empty scheme instantiates its monomorphic arrow without fresh variables"
-    (define arrow '(⊸ (⊗ (Box i32)) (⊗ (Dest i32) i32)))
+    (define arrow '(⊸ (⊗ (Box i32)) (⊗ (EBox i32) i32)))
     (check-equal? (instantiate-signature `(∀ () ,arrow)
                                          (λ (_) (fail-check "expected no fresh variables")))
                   arrow))
 
   (test-case "Instantiation requires explicit binders in a signature scheme"
-    (for ([noncanonical (in-list '((∀ (t) (⊸ (⊗) (⊗ (Dest t))))
+    (for ([noncanonical (in-list '((∀ (t) (⊸ (⊗) (⊗ (EBox t))))
                                     (⊸ (⊗ i32) (⊗ i32))))])
       (check-exn exn:fail:contract? (λ () (instantiate-signature noncanonical gensym)))))
 
@@ -236,14 +254,14 @@
     (check-regexp-match #rx"lifecycle" wat)
     (check-regexp-match #rx"[(]result i32 i32 i32[)]" wat)
     (check-regexp-match #rx"i32.lt_s" wat)
-    (check-false (regexp-match? #rx"inc-box|put-abs|replace-inner|Box|Dest" wat)))
+    (check-false (regexp-match? #rx"inc-box|put-abs|replace-inner|Box|EBox" wat)))
 
   (test-case "inc-box emits a single load and store, with no allocator call"
     (define wat
       (compile-datums
        '((: inc-box (⊸ (Box i32) (Box i32)))
          (define (inc-box b)
-           (let ([(⊗ d v) (take b)]) (put d (+ v 1)))))))
+           (let-values ([(eb v) (take b)]) (put eb (+ v 1)))))))
     (define function (cadr (regexp-split #rx"[$]f0" wat)))
     (check-equal? (length (regexp-match* #rx"i32.load" function)) 1)
     (check-equal? (length (regexp-match* #rx"i32.store" function)) 1)
@@ -253,7 +271,7 @@
     (define wat
       (compile-datums
        '((: demo (⊸ 1))
-         (define (demo) (free (ann (alloc) (Dest (Box i32))))))))
+         (define (demo) (debox (ann (ebox) (EBox (Box i32))))))))
     (check-regexp-match #rx"[$]alloc" wat)
     (check-regexp-match #rx"[$]free" wat))
 
@@ -262,38 +280,38 @@
      (λ ()
        (compile-datums
         '((: create (⊸ (Box i32)))
-          (define (create) (let* ([d (alloc)] [x 42]) (put d x)))
-          (: release (⊸ (Dest i32) (⊗)))
-          (define (release d) (free d))
+          (define (create) (let* ([eb (ebox)] [x 42]) (put eb x)))
+          (: release (⊸ (EBox i32) (⊗)))
+          (define (release eb) (debox eb))
           (: main (⊸ i32))
           (define (main)
-            (let* ([d (alloc)]
-                   [(⊗) (release d)]
-                   [(⊗ d n) (take (create))])
-              (free d)
+            (let*-values ([(eb) (ebox)]
+                          [() (release eb)]
+                          [(eb n) (take (create))])
+              (debox eb)
               (+ n n))))))))
 
   (test-case "Branch ownership is compared after the condition"
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: condition (⊸ (Dest i32) i32))
-          (define (condition scratch) (let ([(⊗) (free scratch)]) -1))
-          (: main (⊸ (Dest i32) (Dest i32) (⊗ i32 i32)))
-          (define (main scratch d)
+        '((: condition (⊸ (EBox i32) i32))
+          (define (condition scratch) (let-values ([() (debox scratch)]) -1))
+          (: main (⊸ (EBox i32) (EBox i32) (⊗ i32 i32)))
+          (define (main scratch eb)
             (if (condition scratch)
-                (begin (free d) (⊗ 1 2))
-                (begin (free d) (⊗ 3 4)))))))))
+                (begin (debox eb) (values 1 2))
+                (begin (debox eb) (values 3 4)))))))))
 
   (test-case "The two arms may consume the same bindings in different orders"
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: dispose (⊸ i32 (Dest i32) (Dest i32) 1))
+        '((: dispose (⊸ i32 (EBox i32) (EBox i32) 1))
           (define (dispose flag a b)
             (if flag
-                (let ([(⊗) (free a)]) (free b))
-                (let ([(⊗) (free b)]) (free a)))))))))
+                (let-values ([() (debox a)]) (debox b))
+                (let-values ([() (debox b)]) (debox a)))))))))
 
   (define (reject label message forms)
     (test-case label
@@ -306,7 +324,7 @@
     (define wat (compile-datums '((struct point ([x : i32] [y : i32]) #:type-name Point)
                                  (: point-sum (⊸ (Box Point) i32))
                                  (define (point-sum p)
-                                   (match p [(point d x y) (free d) (+ x y)])))))
+                                   (match [eb p] [(point x y) (debox eb) (+ x y)])))))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
     (match-define `(func $f0 ,body ...)
       (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
@@ -322,38 +340,40 @@
             `((struct point ([x : i32] [y : i32]) #:type-name Point)
               (struct other ([x : i32] [y : i32]))
               (: bad (⊸ (Box Point) i32))
-              (define (bad p) (match p ,@arms)))))
+              (define (bad p) (match [eb p] ,@arms)))))
   (reject-struct-match "Struct matches use the constructor name, not the type name"
-                       #rx"variant Point does not belong to Point" '([(Point d x y) (free d) x]))
+                       #rx"variant Point does not belong to Point" '([(Point x y) (debox eb) x]))
   (reject-struct-match "A different struct constructor does not match"
-                       #rx"variant other does not belong to Point" '([(other d x y) (free d) x]))
+                       #rx"variant other does not belong to Point" '([(other x y) (debox eb) x]))
   (reject-struct-match "A struct match requires its one branch"
                        #rx"non-exhaustive match; missing variants: point" '())
   (reject-struct-match "A struct match rejects duplicate branches" #rx"duplicate match variant: point"
-                       '([(point d x y) (free d) x] [(point d x y) (free d) y]))
-  (reject-struct-match "A struct match checks field arity" #rx"requires a destination and 2 field"
-                       '([(point d x) (free d) x]))
-  (reject-struct-match "A struct match rejects duplicate binders" #rx"duplicate binding: d"
-                       '([(point d d y) (free d) y]))
-  (reject-struct-match "A struct match cannot leak a destination" #rx"unused linear binding: d"
-                       '([(point d x y) x]))
-  (reject-struct-match "A struct match cannot reuse a destination" #rx"linear binding already consumed: d"
-                       '([(point d x y) (free d) (free d) x]))
-  (reject-struct-match "A struct match body requires zero intermediate results" #rx"let pattern: expected 0 value"
-                       '([(point d x y) (free d) y x]))
-  (for ([type (in-list '(i32 (Dest Point)))])
+                       '([(point x y) (debox eb) x] [(point x y) (debox eb) y]))
+  (reject-struct-match "A struct match checks field arity" #rx"variant point requires 2 field"
+                       '([(point x) (debox eb) x]))
+  (reject-struct-match "A struct match rejects duplicate field binders" #rx"duplicate binding: x"
+                       '([(point x x) (debox eb) x]))
+  (reject-struct-match "A struct match rejects a field colliding with the ebox binder" #rx"duplicate binding: eb"
+                       '([(point eb y) (debox eb) y]))
+  (reject-struct-match "A struct match cannot leak an empty box" #rx"unused linear binding: eb"
+                       '([(point x y) x]))
+  (reject-struct-match "A struct match cannot reuse an empty box" #rx"linear binding already consumed: eb"
+                       '([(point x y) (debox eb) (debox eb) x]))
+  (reject-struct-match "A struct match body requires zero intermediate results" #rx"let-values pattern: expected 0 value"
+                       '([(point x y) (debox eb) y x]))
+  (for ([type (in-list '(i32 (EBox Point)))])
     (reject (format "A struct match rejects ~s as a scrutinee" type)
             #rx"match requires a Box of an enum or struct, got"
             `((struct point ([x : i32] [y : i32]) #:type-name Point)
-              (: bad (⊸ ,type i32)) (define (bad p) (match p [(point d x y) (free d) x])))))
+              (: bad (⊸ ,type i32)) (define (bad p) (match [eb p] [(point x y) (debox eb) x])))))
   (reject "A struct match cannot leak a linear field" #rx"unused linear binding: b"
           '((struct crate ([payload : (Box i32)]))
             (: bad (⊸ (Box crate) i32))
-            (define (bad p) (match p [(crate d b) (free d) 0]))))
+            (define (bad p) (match [eb p] [(crate b) (debox eb) 0]))))
   (reject "A struct match cannot duplicate a linear field" #rx"linear binding already consumed: b"
           '((struct crate ([payload : (Box i32)]))
             (: bad (⊸ (Box crate) (⊗ (Box i32) (Box i32))))
-            (define (bad p) (match p [(crate d b) (free d) (⊗ b b)]))))
+            (define (bad p) (match [eb p] [(crate b) (debox eb) (values b b)]))))
 
   (test-case "One polymorphic Option function accepts both payload representations"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums option-program))))
@@ -370,11 +390,11 @@
               (define (annotated) (ann (none) (Box (Option i32))))
               (: inferred (⊸ i32))
               (define (inferred)
-                (match (none)
-                  [(none d) (free d) 0]
-                  [(some d x) (free d) (+ x 1)])))))))
+                (match [eb (none)]
+                  [(none) (debox eb) 0]
+                  [(some x) (debox eb) (+ x 1)])))))))
 
-  (test-case "All-nullary enums keep a tag and recursive enum shells use their full size"
+  (test-case "Multi-variant enums keep a tag and recursive enum shells use their full size"
     (define-values (types _ enums)
       (parse-nominals (list #'(enum Ordering (less) (equal) (greater))
                             #'(enum (a) Listof (null) (cons a (Box (Listof a)))))))
@@ -388,6 +408,42 @@
                                  (define (empty) (null)))))
     (check-regexp-match #rx"[(]call [$]alloc-12[)]" wat))
 
+  (test-case "Single-variant enums omit tags, keep a four-byte floor, and match directly"
+    (define-values (types _ enums)
+      (parse-nominals (list #'(enum Single (only i32))
+                            #'(enum Unit (unit)))))
+    (define single (hash-ref types 'Single))
+    (define unit (hash-ref types 'Unit))
+    (check-equal? (type-layout (list single)) (layout 4 4 '(0)))
+    (check-equal? (map variant-tag (hash-ref enums single)) '(#f))
+    (check-equal? (type-layout (list unit)) (layout 4 4 '()))
+    (check-equal? (map variant-tag (hash-ref enums unit)) '(#f))
+    (define single-wat
+      (compile-datums '((enum Single (only i32))
+                        (: unwrap (⊸ (Box Single) i32))
+                        (define (unwrap s) (match [eb s] [(only x) (debox eb) x]))
+                        (: wrap (⊸ i32 (Box Single)))
+                        (define (wrap x) (only x)))))
+    (match-define `(module ,fields ...) (read (open-input-string single-wat)))
+    (match-define `(func $f0 ,body ...)
+      (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
+    (check-equal? (filter (λ (instruction) (eq? (car instruction) 'i32.load)) body)
+                  '((i32.load offset=0)))
+    (check-false (ormap (λ (instruction) (memq (car instruction) '(i32.eq if unreachable))) body))
+    (check-regexp-match #rx"[(]call [$]alloc-4[)]" single-wat)
+    (check-regexp-match #rx"[(]call [$]free-4[)]" single-wat)
+    (check-false (regexp-match? #rx"[$]free-head-8" single-wat))
+    (define unit-wat
+      (compile-datums '((enum Unit (unit))
+                        (: cycle (⊸ 1))
+                        (define (cycle) (match [eb (unit)] [(unit) (debox eb)])))))
+    (check-regexp-match #rx"[(]call [$]alloc-4[)]" unit-wat)
+    (check-regexp-match #rx"[(]call [$]free-4[)]" unit-wat)
+    (match-define `(module ,unit-fields ...) (read (open-input-string unit-wat)))
+    (match-define `(func $f0 ,unit-body ...)
+      (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) unit-fields))
+    (check-false (ormap (λ (instruction) (memq (car instruction) '(i32.load i32.eq if unreachable))) unit-body)))
+
   (test-case "Recursive list reversal frees the null shell and allocates no blocks"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums list-program))))
     (define reverse-function (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
@@ -400,9 +456,9 @@
     (define wat (compile-datums '((enum Packet (long i32 i32) (short))
                                  (: inspect (⊸ (Box Packet) i32))
                                  (define (inspect b)
-                                   (match b
-                                     [(short d) (free d) 0]
-                                     [(long d x y) (free d) (+ x y)])))))
+                                   (match [eb b]
+                                     [(short) (debox eb) 0]
+                                     [(long x y) (debox eb) (+ x y)])))))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
     (define dispatch
       (for*/first ([field (in-list fields)] #:when (match field [`(func $f0 ,_ ...) #t] [_ #f])
@@ -413,7 +469,8 @@
                       (else ,_ ... (if (result i32) (then ,_ ...) (else (unreachable)))))))
 
   (for ([fixture (in-list '(((enum ([a : Copy]) Option (none) (some a)) none (Box (Option i32)))
-                             ((enum (a) Listof (null) (cons a (Box (Listof a)))) null (Box (Listof i32)))))])
+                             ((enum (a) Listof (null) (cons a (Box (Listof a)))) null (Box (Listof i32)))
+                             ((enum (a) Phantom (phantom)) phantom (Box (Phantom i32)))))])
     (match-define (list declaration ctor type) fixture)
     (reject (format "Unconstrained ~a needs a type annotation" ctor)
             (regexp (regexp-quote (format "(ann (~a) ~s)" ctor type)))
@@ -432,26 +489,28 @@
   (reject "Inferred constructors check enum parameter kinds" #rx"some: type parameter requires a Copy type"
           '((enum ([a : Copy]) Option (none) (some a))
             (: bad (⊸ (Box i32) (Box i32)))
-            (define (bad x) (match (some x) [(some d y) (free d) y] [(none d) (free d) (put (alloc) 0)]))))
+            (define (bad x) (match [eb (some x)] [(some y) (debox eb) y] [(none) (debox eb) (put (ebox) 0)]))))
   (reject "Variants require Word fields" #rx"expected a Word type"
           '((struct cell ([x : i32])) (enum Bad (bad cell))))
-  (reject "A tag-only enum still cannot be passed by value" #rx"expected a Word type"
+  (reject "A single-variant unit enum still cannot be passed by value" #rx"expected a Word type"
           '((enum Unit (unit)) (: bad (⊸ Unit i32)) (define (bad x) 0)))
-  (for ([fixture (in-list '((put (Dest Unit) (put x 0))
+  (reject "A single-variant one-field enum still cannot be passed by value" #rx"expected a Word type"
+          '((enum Single (only i32)) (: bad (⊸ Single i32)) (define (bad x) 0)))
+  (for ([fixture (in-list '((put (EBox Unit) (put x 0))
                              (take (Box Unit) (take x))
                              (swap (Box Unit) (swap x 0))
                              (peek (Box Unit) (peek x))))])
     (match-define (list name input body) fixture)
-    (reject (format "~a rejects a tag-only enum payload" name)
+    (reject (format "~a rejects a single-variant unit enum payload" name)
             (regexp (format "~a: .*requires a (Word|Copy)" name))
             `((enum Unit (unit)) (: bad (⊸ ,input 1)) (define (bad x) ,body))))
   (test-case "Struct and enum headers can refer to each other through handles"
     (check-not-exn
      (λ () (compile-datums
             '((struct record ([e : (Box State)]) #:type-name Record)
-              (enum State (off) (on (Dest Record)))
+              (enum State (off) (on (EBox Record)))
               (: probe (⊸ (Box Record)))
-              (define (probe) (record (on (alloc)))))))))
+              (define (probe) (record (on (ebox)))))))))
   (reject "Matching struct and enum type names conflict" #rx"duplicate nominal type: Value"
           '((enum Value (zero)) (struct value ([n : i32]) #:type-name Value)))
   (reject "Enum and structure operations share one namespace" #rx"conflicting nominal operation name: p-x"
@@ -472,60 +531,67 @@
     (reject label message
             `((enum Event (quiet) (live i32)) (enum Other (alien))
               (: bad (⊸ (Box Event) i32))
-              (define (bad e) (match e ,@arms)))))
-  (reject-match "Match rejects missing branches" #rx"non-exhaustive match.*live" '([(quiet d) (free d) 0]))
+              (define (bad e) (match [eb e] ,@arms)))))
+  (reject-match "Match rejects missing branches" #rx"non-exhaustive match.*live" '([(quiet) (debox eb) 0]))
   (reject-match "Match rejects duplicate branches" #rx"duplicate match variant: quiet"
-                '([(quiet d) (free d) 0] [(quiet d) (free d) 0]))
+                '([(quiet) (debox eb) 0] [(quiet) (debox eb) 0]))
   (reject-match "Match rejects variants of a different enum" #rx"variant alien does not belong to Event"
-                '([(alien d) (free d) 0]))
-  (reject-match "Match checks field arity" #rx"requires a destination and 1 field"
-                '([(live d) (free d) 0] [(quiet d) (free d) 0]))
-  (reject-match "Match requires the destination binder" #rx"expected [(]variant destination field"
-                '([(quiet) 0] [(live d x) (free d) x]))
-  (reject-match "Match rejects duplicate pattern binders" #rx"duplicate binding: d"
-                '([(live d d) (free d) 0] [(quiet d) (free d) 0]))
+                '([(alien) (debox eb) 0]))
+  (reject-match "Match checks field arity" #rx"variant live requires 1 field"
+                '([(live) (debox eb) 0] [(quiet) (debox eb) 0]))
+  (reject-match "Match rejects a field colliding with the ebox binder" #rx"duplicate binding: eb"
+                '([(live eb) (debox eb) 0] [(quiet) (debox eb) 0]))
   (reject-match "Match requires a nonempty branch body" #rx"branch requires at least one body"
-                '([(quiet d)] [(live d x) (free d) x]))
-  (reject-match "Match rejects leaked shells" #rx"unused linear binding: d"
-                '([(quiet d) 0] [(live d x) (free d) x]))
-  (reject-match "Match rejects reused shells" #rx"linear binding already consumed: d"
-                '([(quiet d) (free d) (free d) 0] [(live d x) (free d) x]))
+                '([(quiet)] [(live x) (debox eb) x]))
+  (reject-match "Match rejects leaked empty boxes" #rx"unused linear binding: eb"
+                '([(quiet) 0] [(live x) (debox eb) x]))
+  (reject-match "Match rejects reused empty boxes" #rx"linear binding already consumed: eb"
+                '([(quiet) (debox eb) (debox eb) 0] [(live x) (debox eb) x]))
   (reject-match "Match branches agree on result count" #rx"match branch result: expected 1 value.*got 2"
-                '([(quiet d) (free d) 0] [(live d x) (free d) (⊗ x x)]))
-  (reject-match "Match body sequences require zero intermediate results" #rx"let pattern: expected 0 value"
-                '([(quiet d) (free d) 1 0] [(live d x) (free d) x]))
-  (for ([type (in-list '(i32 (Dest Event) (Box i32)))])
+                '([(quiet) (debox eb) 0] [(live x) (debox eb) (values x x)]))
+  (reject-match "Match body sequences require zero intermediate results" #rx"let-values pattern: expected 0 value"
+                '([(quiet) (debox eb) 1 0] [(live x) (debox eb) x]))
+  (reject "Match requires the [eb expr] binding pair" #rx"expected [(]match \\[eb expr\\]"
+          '((enum Event (quiet) (live i32))
+            (: bad (⊸ (Box Event) i32))
+            (define (bad e) (match e [(quiet) 0] [(live x) x]))))
+  (reject "Match rejects a non-identifier ebox binder" #rx"expected binding identifiers"
+          '((enum Event (quiet))
+            (: bad (⊸ (Box Event) i32))
+            (define (bad e) (match [1 e] [(quiet) 0]))))
+  (for ([type (in-list '(i32 (EBox Event) (Box i32)))])
     (reject (format "Match rejects ~s as a scrutinee" type) #rx"match requires a Box of an enum or struct"
             `((enum Event (quiet))
-              (: bad (⊸ ,type i32)) (define (bad x) (match x [(quiet d) (free d) 0])))))
+              (: bad (⊸ ,type i32)) (define (bad x) (match [eb x] [(quiet) (debox eb) 0])))))
   (reject "Match requires a single scrutinee result" #rx"match scrutinee: expected 1 value, got 2"
           '((enum EmptyField (empty-field))
             (: bad (⊸ i32))
-            (define (bad) (match (⊗ (empty-field) (empty-field)) [(empty-field d) (free d) 0]))))
-  (reject "Match branches agree on Chu types even when both erase to i32" #rx"match branch result: expected [(]Box i32[)], got [(]Dest i32[)]"
+            (define (bad) (match [eb (values (empty-field) (empty-field))] [(empty-field) (debox eb) 0]))))
+  (reject "Match branches agree on Chu types even when both erase to i32" #rx"match branch result: expected [(]Box i32[)], got [(]EBox i32[)]"
           '((enum Event (quiet) (live i32))
             (: bad (⊸ (Box Event) (Box i32)))
-            (define (bad e) (match e [(quiet d) (free d) (put (alloc) 0)]
-                                  [(live d x) (free d) (ann (alloc) (Dest i32))]))))
+            (define (bad e) (match [eb e]
+                              [(quiet) (debox eb) (put (ebox) 0)]
+                              [(live x) (debox eb) (ann (ebox) (EBox i32))]))))
   (reject "Match branches agree on outer linear consumption" #rx"match branches consume different outer linear bindings"
           '((enum Event (quiet) (live i32))
-            (: bad (⊸ (Box Event) (Dest i32) i32))
-            (define (bad e x) (match e [(quiet d) (free d) (free x) 0] [(live d v) (free d) v]))))
+            (: bad (⊸ (Box Event) (EBox i32) i32))
+            (define (bad e x) (match [eb e] [(quiet) (debox eb) (debox x) 0] [(live v) (debox eb) v]))))
   (reject "Match cannot leak a linear field" #rx"unused linear binding: b"
           '((enum Cargo (cargo (Box i32))) (: bad (⊸ (Box Cargo) i32))
-            (define (bad e) (match e [(cargo d b) (free d) 0]))))
+            (define (bad e) (match [eb e] [(cargo b) (debox eb) 0]))))
   (reject "Match cannot duplicate a linear field" #rx"linear binding already consumed: b"
           '((enum Cargo (cargo (Box i32))) (: bad (⊸ (Box Cargo) (⊗ (Box i32) (Box i32))))
-            (define (bad e) (match e [(cargo d b) (free d) (⊗ b b)]))))
+            (define (bad e) (match [eb e] [(cargo b) (debox eb) (values b b)]))))
 
-  (for ([body (in-list '((begin (alloc) 1) (begin 42 1) (begin (⊗ 1 2) 3)))])
+  (for ([body (in-list '((begin (ebox) 1) (begin 42 1) (begin (values 1 2) 3)))])
     (reject (format "Begin rejects the non-unit intermediate in ~s" body)
-            #rx"let pattern: expected 0 value[(]s[)]"
+            #rx"let-values pattern: expected 0 value[(]s[)]"
             `((: bad (⊸ i32)) (define (bad) ,body))))
   (reject "Let* rejects a linear value in a non-final body position"
-          #rx"let pattern: expected 0 value[(]s[)]"
+          #rx"let-values pattern: expected 0 value[(]s[)]"
           '((: box (∀ (t) (⊸ t (Box t))))
-            (define (box v) (put (alloc) v))
+            (define (box v) (put (ebox) v))
             (: bad (⊸ i32))
             (define (bad) (let* ([b (box 1)]) b 42))))
 
@@ -565,8 +631,9 @@
           '((struct p ([x : i32] [x : i32]))))
   (reject "Type parameter names are unique" #rx"duplicate type variable: t"
           '((struct (t t) p ([x : t]))))
-  (for ([declaration (in-list '((struct alloc ([x : i32]))
+  (for ([declaration (in-list '((struct ebox ([x : i32]))
                                 (struct p ([x : i32]) #:type-name Box)
+                                (struct p ([x : i32]) #:type-name EBox)
                                 (struct p ([struct : i32]))))])
     (reject (format "Reject reserved structure or enum identifier in ~s" declaration)
             #rx"reserved structure or enum identifier" (list declaration)))
@@ -587,9 +654,9 @@
           '((: bad (⊸ (Box (Struct i32 i32)) i32)) (define (bad x) 0)))
   (reject-aggregate "An aggregate box handle cannot be duplicated" #rx"linear binding already consumed: b"
           `((: bad (⊸ (Box ,aggregate) (⊗ (Box ,aggregate) (Box ,aggregate))))
-            (define (bad b) (⊗ b b))))
-  (reject-aggregate "An aggregate destination handle cannot be dropped" #rx"unused linear binding: d"
-          `((: bad (⊸ (Dest ,aggregate) 1)) (define (bad d) (⊗))))
+            (define (bad b) (values b b))))
+  (reject-aggregate "An aggregate empty-box handle cannot be dropped" #rx"unused linear binding: eb"
+          `((: bad (⊸ (EBox ,aggregate) 1)) (define (bad eb) (values))))
   (reject-aggregate "A Word parameter cannot stand for an aggregate under a handle" #rx"keep: type parameter requires a Word"
           `((: keep (∀ (t) (⊸ (Box t) (Box t))))
             (define (keep b) b)
@@ -601,32 +668,32 @@
             (: keep-second (∀ (t) (⊸ (Box t) (Box t))))
             (define (keep-second b) b)
             (: bad (⊸ (Box ,aggregate) (Box ,aggregate) (⊗ (Box ,aggregate) (Box ,aggregate))))
-            (define (bad a b) (⊗ (keep-first a) (keep-second b)))))
+            (define (bad a b) (values (keep-first a) (keep-second b)))))
   (test-case "Annotated and inferred aggregate allocation use the size-eight bucket"
     (define wat (compile-datums
                  `(,aggregate-declaration
-                   (: reserve (⊸ (Dest Aggregate)))
-                   (define (reserve) (alloc))
+                   (: reserve (⊸ (EBox Aggregate)))
+                   (define (reserve) (ebox))
                    (: release (⊸ 1))
-                   (define (release) (begin (free (reserve)) (free (ann (alloc) (Dest Aggregate))))))))
+                   (define (release) (begin (debox (reserve)) (debox (ann (ebox) (EBox Aggregate))))))))
     (check-equal? (length (regexp-match* #rx"[(]call [$]alloc-8[)]" wat)) 2)
     (check-equal? (length (regexp-match* #rx"[(]call [$]free-8[)]" wat)) 2)
     (check-false (regexp-match? #rx"[$]free-head-4" wat)))
-  (reject-aggregate "Put rejects an aggregate destination" #rx"put: requires.*4-byte fixed-slot layout"
-          `((: bad (⊸ (Dest ,aggregate) (Box ,aggregate))) (define (bad d) (put d 0))))
+  (reject-aggregate "Put rejects an aggregate empty box" #rx"put: requires.*4-byte fixed-slot layout"
+          `((: bad (⊸ (EBox ,aggregate) (Box ,aggregate))) (define (bad eb) (put eb 0))))
   (reject-aggregate "Take rejects an aggregate box" #rx"take: requires.*4-byte fixed-slot layout"
-          `((: bad (⊸ (Box ,aggregate) (Dest ,aggregate)))
-            (define (bad b) (let ([(⊗ d payload) (take b)]) d))))
+          `((: bad (⊸ (Box ,aggregate) (EBox ,aggregate)))
+            (define (bad b) (let-values ([(eb payload) (take b)]) eb))))
   (reject-aggregate "Swap rejects an aggregate box" #rx"swap: requires.*4-byte fixed-slot layout"
           `((: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
-            (define (bad b) (let ([(⊗ next payload) (swap b 0)]) next))))
+            (define (bad b) (let-values ([(next payload) (swap b 0)]) next))))
 
   (reject "A polymorphic parameter must be consumed" #rx"unused linear binding: x"
           '((: bad (∀ (t) (⊸ t 1)))
-            (define (bad x) (⊗))))
+            (define (bad x) (values))))
   (reject "A polymorphic parameter cannot be duplicated" #rx"linear binding already consumed: x"
           '((: bad (∀ (t) (⊸ t (⊗ t t))))
-            (define (bad x) (⊗ x x))))
+            (define (bad x) (values x x))))
   (reject "An abstract type cannot be used in scalar arithmetic" #rx"expected i32, got t"
           '((: bad (∀ (t) (⊸ t i32)))
             (define (bad x) (+ x 1))))
@@ -636,50 +703,50 @@
   (reject "An abstract payload cannot be copied out of a box" #rx"peek: type parameter requires a Copy type, got t"
           '((: bad (∀ (t) (⊸ (Box t) (⊗ (Box t) t))))
             (define (bad b) (peek b))))
-  (reject "An abstract type cannot be treated as a destination" #rx"free argument 1: expected [(]Dest [?][)], got t"
+  (reject "An abstract type cannot be treated as an empty box" #rx"debox argument 1: expected [(]EBox [?][)], got t"
           '((: bad (∀ (t) (⊸ t 1)))
-            (define (bad x) (free x))))
+            (define (bad x) (debox x))))
   (reject "Distinct quantified parameters cannot be unified" #rx"bad return: expected b, got a"
           '((: bad (∀ (a b) (⊸ a b)))
             (define (bad x) x)))
   (reject "Type parameter scope ends with its function" #rx"bound type variable"
           '((: identity (∀ (t) (⊸ t t)))
             (define (identity x) x)
-            (: bad (⊸ (Dest i32)))
-            (define (bad) (ann (alloc) (Dest t)))))
+            (: bad (⊸ (EBox i32)))
+            (define (bad) (ann (ebox) (EBox t)))))
   (reject "An allocation with a cyclic constraint has an infinite type" #rx"put argument 2: infinite type [(]occurs check failed"
           '((: bad (⊸ (Box i32)))
-            (define (bad) (let ([d (alloc)]) (put d d)))))
+            (define (bad) (let ([eb (ebox)]) (put eb eb)))))
 
-  (reject "A Box cannot be freed" #rx"free argument 1: expected [(]Dest"
+  (reject "A Box cannot be deboxed" #rx"debox argument 1: expected [(]EBox"
           '((: bad (⊸ (Box i32) 1))
-            (define (bad b) (free b))))
-  (reject "A Dest cannot be taken" #rx"take argument 1: expected [(]Box"
-          '((: bad (⊸ (Dest i32) (⊗ (Dest i32) i32)))
-            (define (bad d) (take d))))
-  (reject "A Dest cannot be peeked" #rx"peek argument 1: expected [(]Box"
-          '((: bad (⊸ (Dest i32) (⊗ (Box i32) i32)))
-            (define (bad d) (peek d))))
+            (define (bad b) (debox b))))
+  (reject "An EBox cannot be taken" #rx"take argument 1: expected [(]Box"
+          '((: bad (⊸ (EBox i32) (⊗ (EBox i32) i32)))
+            (define (bad eb) (take eb))))
+  (reject "An EBox cannot be peeked" #rx"peek argument 1: expected [(]Box"
+          '((: bad (⊸ (EBox i32) (⊗ (Box i32) i32)))
+            (define (bad eb) (peek eb))))
   (reject "A nested box cannot be peeked" #rx"peek: type parameter requires a Copy type, got [(]Box i32[)]"
           '((: bad (⊸ (Box (Box i32)) (⊗ (Box i32) i32)))
             (define (bad b) (peek b))))
   (reject-aggregate "An aggregate payload cannot be peeked" #rx"peek: type parameter requires a Copy type, got Aggregate"
           `((: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
-            (define (bad b) (let ([(⊗ b payload) (peek b)]) b))))
+            (define (bad b) (let-values ([(b payload) (peek b)]) b))))
   (reject "A Word binding cannot be duplicated" #rx"linear binding already consumed: x"
           '((: bad (∀ ([t : Word]) (⊸ t (⊗ t t))))
-            (define (bad x) (⊗ x x))))
+            (define (bad x) (values x x))))
   (reject "A Word binding cannot be dropped" #rx"unused linear binding: x"
           '((: bad (∀ ([t : Word]) (⊸ t 1)))
-            (define (bad x) (⊗))))
+            (define (bad x) (values))))
   (reject "A box stays linear even with a Copy payload" #rx"linear binding already consumed: b"
           '((: bad (∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) (Box t)))))
-            (define (bad b) (⊗ b b))))
+            (define (bad b) (values b b))))
   (reject "A Copy bound does not equate a rigid parameter with i32" #rx"bad return: expected i32, got t"
           '((: bad (∀ ([t : Copy]) (⊸ t i32)))
             (define (bad x) x)))
 
-  (for ([payload (in-list (list '(Box i32) '(Dest i32) `(Box ,aggregate) 't 't))]
+  (for ([payload (in-list (list '(Box i32) '(EBox i32) `(Box ,aggregate) 't 't))]
         [binders (in-list '(() () () ([t : Type]) ([t : Word])))])
     (for ([case (in-list
                  `((dup (⊸ ,payload (⊗ ,payload ,payload)) (x) (dup x))
@@ -694,43 +761,43 @@
   (reject "A Box parameter cannot leak" #rx"unused linear binding: b"
           '((: bad (⊸ (Box i32) i32))
             (define (bad b) 0)))
-  (reject "A Dest let binding cannot leak" #rx"unused linear binding: d"
+  (reject "An EBox binding cannot leak" #rx"unused linear binding: eb"
           '((: bad (⊸ (Box i32) i32))
-            (define (bad b) (let ([(⊗ d v) (take b)]) v))))
+            (define (bad b) (let-values ([(eb v) (take b)]) v))))
   (reject "The inner box returned by swap cannot leak" #rx"unused linear binding: old-inner"
           '((: bad (⊸ (Box (Box i32)) (Box i32) (Box (Box i32))))
             (define (bad outer new)
-              (let ([(⊗ outer2 old-inner) (swap outer new)]) outer2))))
+              (let-values ([(outer2 old-inner) (swap outer new)]) outer2))))
   (reject "A swap argument cannot alias a value consumed by an earlier argument"
           #rx"linear binding already consumed: b"
           '((: bad (⊸ (Box i32) (⊗ (Box (Box i32)) (Box i32))))
-            (define (bad b) (swap (put (alloc) b) b))))
+            (define (bad b) (swap (put (ebox) b) b))))
   (reject "A linear value cannot be returned twice" #rx"linear binding already consumed: b"
           '((: bad (⊸ (Box i32) (⊗ (Box i32) (Box i32))))
-            (define (bad b) (⊗ b b))))
+            (define (bad b) (values b b))))
   (reject "Branches must consume the same bindings" #rx"then only: a; else only: b"
           '((: bad (⊸ i32 (Box i32) (Box i32) (Box i32)))
             (define (bad flag a b) (if flag a b))))
-  (reject "A shadowed binding has its own identity" #rx"else only: d"
-          '((: bad (⊸ i32 (Dest i32) 1))
-            (define (bad flag d)
-              (if flag (let ([d (ann (alloc) (Dest i32))]) (free d)) (free d)))))
+  (reject "A shadowed binding has its own identity" #rx"else only: eb"
+          '((: bad (⊸ i32 (EBox i32) 1))
+            (define (bad flag eb)
+              (if flag (let ([eb (ann (ebox) (EBox i32))]) (debox eb)) (debox eb)))))
   (reject "Branch results must have the same Chu types even after identical erasure"
           #rx"if branch result: expected [(]Box"
           '((: bad (⊸ i32 (Box i32) (Box i32)))
             (define (bad flag b)
-              (if flag b (let ([(⊗ d v) (take b)]) d)))))
+              (if flag b (let-values ([(eb v) (take b)]) eb)))))
   (reject "A branch condition must produce i32" #rx"if condition: expected i32"
           '((: bad (⊸ (Box i32) i32))
             (define (bad b) (if b 1 0))))
-  (reject "A tensor pattern must match the producer arity" #rx"let pattern: expected 1 value"
+  (reject "A binding pattern must match the producer arity" #rx"let-values pattern: expected 1 value"
           '((: bad (⊸ (Box i32) i32))
             (define (bad b) (let ([v (take b)]) 0))))
-  (reject "An alloc with unknown element layout needs ann" #rx"alloc: cannot infer the element type and its static layout"
+  (reject "An ebox with unknown element layout needs ann" #rx"ebox: cannot infer the element type and its static layout; use [(]ann [(]ebox[)] [(]EBox T[)][)]"
           '((: bad (⊸ 1))
-            (define (bad) (let ([d (alloc)]) (free d)))))
-  (reject "Conflicting alloc constraints are rejected" #rx"put argument 2: expected [(]Box"
+            (define (bad) (let ([eb (ebox)]) (debox eb)))))
+  (reject "Conflicting ebox constraints are rejected" #rx"put argument 2: expected [(]Box"
           '((: bad (⊸ (Box (Box i32))))
             (define (bad)
-              (let* ([d (alloc)] [d (ann d (Dest (Box i32)))])
-                (put d 3))))))
+              (let* ([eb (ebox)] [eb (ann eb (EBox (Box i32)))])
+                (put eb 3))))))

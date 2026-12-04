@@ -24,32 +24,32 @@
 
 (define polymorphic-program
   '((: box (∀ (t) (⊸ t (Box t))))
-    (define (box v) (put (alloc) v))
+    (define (box v) (put (ebox) v))
 
     (: unbox (∀ (t) (⊸ (Box t) t)))
     (define (unbox b)
-      (let* ([(⊗ d v) (take b)])
-        (free d)
+      (let*-values ([(eb v) (take b)])
+        (debox eb)
         v))
 
     (: flip (∀ (a b) (⊸ a b (⊗ b a))))
-    (define (flip a b) (⊗ b a))
+    (define (flip a b) (values b a))
 
-    (: new-slot (∀ ([t : Type]) (⊸ 1 (Dest t))))
-    (define (new-slot) (ann (alloc) (Dest t)))
+    (: new-slot (∀ ([t : Type]) (⊸ 1 (EBox t))))
+    (define (new-slot) (ann (ebox) (EBox t)))
 
     (: polymorphic-demo (⊸ 1 (⊗ i32 i32 i32)))
     (define (polymorphic-demo)
-      (let* ([slot (unbox (box (new-slot)))]
-             [(⊗ inner n) (flip (unbox (put slot 17)) (box 31))])
-        (⊗ n (unbox inner) (unbox (unbox (box (box 23)))))))))
+      (let*-values ([(slot) (unbox (box (new-slot)))]
+                    [(inner n) (flip (unbox (put slot 17)) (box 31))])
+        (values n (unbox inner) (unbox (unbox (box (box 23)))))))))
 
 ;; Polymorphic recursion fixture from the review in issue #3.
 (define climb-program
   '((: box (∀ (t) (⊸ t (Box t))))
-    (define (box v) (put (alloc) v))
+    (define (box v) (put (ebox) v))
     (: unbox (∀ (t) (⊸ (Box t) t)))
-    (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
+    (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     (: climb (∀ (t) (⊸ i32 t t)))
     (define (climb n x)
@@ -57,28 +57,28 @@
 
     (: probe (⊸ (⊗ i32 i32)))
     (define (probe)
-      (let* ([d (ann (alloc) (Dest i32))]
-             [b (put (climb 3 d) 37)])
-        (⊗ (climb 4 11) (unbox b))))))
+      (let* ([eb (ann (ebox) (EBox i32))]
+             [b (put (climb 3 eb) 37)])
+        (values (climb 4 11) (unbox b))))))
 
 (define copy-operations
   '((: set-box (∀ ([t : Copy]) (⊸ (Box t) t (Box t))))
     (define (set-box b v)
-      (let ([(⊗ b2 _old) (swap b v)]) b2))
+      (let-values ([(b2 _old) (swap b v)]) b2))
 
     (: dup (∀ ([t : Copy]) (⊸ t (⊗ t t))))
-    (define (dup x) (⊗ x x))
+    (define (dup x) (values x x))
 
     (: drop (∀ ([t : Copy]) (⊸ t 1)))
-    (define (drop x) (⊗))))
+    (define (drop x) (values))))
 
 (define copy-kind-program
   (append
    copy-operations
    '((: box (∀ (t) (⊸ t (Box t))))
-     (define (box v) (put (alloc) v))
+     (define (box v) (put (ebox) v))
      (: unbox (∀ (t) (⊸ (Box t) t)))
-     (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
+     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
      (: word-id (∀ ([t : Word]) (⊸ t t)))
      (define (word-id x) x)
@@ -90,74 +90,74 @@
 
      (: copy-probe (⊸ (⊗ i32 i32 i32)))
      (define (copy-probe)
-       (let* ([(⊗ x y) (dup (copy-round-trip 7))]
-              [(⊗ b before) (read-box (box x))]
-              [b (set-box b (+ y 26))]
-              [(⊗ b after) (read-box b)])
+       (let*-values ([(x y) (dup (copy-round-trip 7))]
+                     [(b before) (read-box (box x))]
+                     [(b) (set-box b (+ y 26))]
+                     [(b after) (read-box b)])
          (drop (unbox b))
-         (⊗ x before after))))))
+         (values x before after))))))
 
 (define structure-program
   `((struct point ([x : i32] [y : i32]) #:type-name Point)
     (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
-    (struct node ([val : i32] [next : (Dest Node)]) #:type-name Node)
+    (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
     (: box (∀ (t) (⊸ t (Box t))))
-    (define (box v) (put (alloc) v))
+    (define (box v) (put (ebox) v))
     (: unbox (∀ (t) (⊸ (Box t) t)))
-    (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
+    (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     ;; Run first so the small block and guard start next to each other. Reusing
     ;; the small block for a Point would overwrite the guard's word.
     (: bucket-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (bucket-probe)
-      (let* ([small (box 5)]
-             [guard (box 41)]
-             [(⊗ d x y) (point-take (point 11 12))]
-             [(⊗) (free d)]
-             [old (unbox small)]
-             [p (point 101 102)]
-             [small (box 72)]
-             [(⊗ d x y) (point-take p)])
-        (free d)
+      (let*-values ([(small) (box 5)]
+                    [(guard) (box 41)]
+                    [(eb x y) (point-take (point 11 12))]
+                    [() (debox eb)]
+                    [(old) (unbox small)]
+                    [(p) (point 101 102)]
+                    [(small) (box 72)]
+                    [(eb x y) (point-take p)])
+        (debox eb)
         (churn-points 700)
-        (⊗ (unbox guard) (unbox small) x y)))
+        (values (unbox guard) (unbox small) x y)))
 
     (: point-probe (⊸ (⊗ i32 i32 i32 i32 i32)))
     (define (point-probe)
-      (let* ([d (ann (alloc) (Dest Point))]
-             [p (point-put d 10 20)]
-             [(⊗ p before) (point-x p)]
-             [(⊗ p old) (point-swap-x p 14)]
-             [(⊗ p swapped) (point-x p)]
-             [p (point-set-x p 19)]
-             [(⊗ d x y) (point-take p)]
-             [p (point-put d (+ x y) old)]
-             [(⊗ d sum previous) (point-take p)])
-        (free d)
-        (⊗ before swapped x sum previous)))
+      (let*-values ([(eb) (ann (ebox) (EBox Point))]
+                    [(p) (point-put eb 10 20)]
+                    [(p before) (point-x p)]
+                    [(p old) (point-swap-x p 14)]
+                    [(p swapped) (point-x p)]
+                    [(p) (point-set-x p 19)]
+                    [(eb x y) (point-take p)]
+                    [(p) (point-put eb (+ x y) old)]
+                    [(eb sum previous) (point-take p)])
+        (debox eb)
+        (values before swapped x sum previous)))
 
     (: pair-probe (⊸ (⊗ i32 i32 i32)))
     (define (pair-probe)
-      (let* ([p (pair 7 (box 31))]
-             [(⊗ p fst) (pair-fst p)]
-             [(⊗ p old) (pair-swap-snd p (box 42))]
-             [(⊗ d tag new) (pair-take p)])
-        (free d)
-        (⊗ fst (unbox old) (unbox new))))
+      (let*-values ([(p) (pair 7 (box 31))]
+                    [(p fst) (pair-fst p)]
+                    [(p old) (pair-swap-snd p (box 42))]
+                    [(eb tag new) (pair-take p)])
+        (debox eb)
+        (values fst (unbox old) (unbox new))))
 
     (: node-probe (⊸ i32))
     (define (node-probe)
-      (let* ([node (node 77 (alloc))]
-             [(⊗ d v tail) (node-take node)])
-        (free tail)
-        (free d)
+      (let*-values ([(node) (node 77 (ebox))]
+                    [(eb v tail) (node-take node)])
+        (debox tail)
+        (debox eb)
         v))
 
     (: recycle-point (⊸ 1))
     (define (recycle-point)
-      (let ([(⊗ d x y) (point-take (point 1 2))])
-        (free d)))
+      (let-values ([(eb x y) (point-take (point 1 2))])
+        (debox eb)))
 
     ;; The probe recycles 8,400 points, too many to fit on one page with bump
     ;; allocation alone.
@@ -165,44 +165,44 @@
     (define (churn-points n)
       (if n
           (begin ,@(make-list 12 '(recycle-point)) (churn-points (- n 1)))
-          (⊗)))))
+          (values)))))
 
 (define struct-match-program
   '((struct point ([x : i32] [y : i32]) #:type-name Point)
     (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
-    (struct node ([val : i32] [next : (Dest Node)]) #:type-name Node)
+    (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
     (: box (∀ (t) (⊸ t (Box t))))
-    (define (box v) (put (alloc) v))
+    (define (box v) (put (ebox) v))
     (: unbox (∀ (t) (⊸ (Box t) t)))
-    (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
+    (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     (: point-match-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (point-match-probe)
-      (match (point 10 20)
-        [(point d x y)
-         (match (point-put d 31 42)
-           [(point d new-x new-y)
-            (free d)
-            (⊗ x y new-x new-y)])]))
+      (match [eb (point 10 20)]
+        [(point x y)
+         (match [eb (point-put eb 31 42)]
+           [(point new-x new-y)
+            (debox eb)
+            (values x y new-x new-y)])]))
 
-    (: flip-fields (∀ (a b) (⊸ (Box (Pair a b)) (⊗ (Dest (Pair a b)) b a))))
+    (: flip-fields (∀ (a b) (⊸ (Box (Pair a b)) (⊗ (EBox (Pair a b)) b a))))
     (define (flip-fields p)
-      (match p [(pair d x y) (⊗ d y x)]))
+      (match [eb p] [(pair x y) (values eb y x)]))
 
     (: pair-match-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (pair-match-probe)
-      (match (pair 7 (box 31))
-        [(pair d n old)
-         (free d)
-         (let* ([(⊗ d new new-n) (flip-fields (pair 9 (box 42)))])
-           (free d)
-           (⊗ n (unbox old) new-n (unbox new)))]))
+      (match [eb (pair 7 (box 31))]
+        [(pair n old)
+         (debox eb)
+         (let*-values ([(eb new new-n) (flip-fields (pair 9 (box 42)))])
+           (debox eb)
+           (values n (unbox old) new-n (unbox new)))]))
 
     (: node-match-probe (⊸ i32))
     (define (node-match-probe)
-      (match (node 77 (alloc))
-        [(node d value next)
-         (free next)
-         (free d)
+      (match [eb (node 77 (ebox))]
+        [(node value next)
+         (debox next)
+         (debox eb)
          value]))))

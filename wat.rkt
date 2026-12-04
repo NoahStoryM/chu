@@ -131,8 +131,8 @@
       [`(const ,n) `((i32.const ,n))]
       [`(var ,binder) `((local.get ,(hash-ref env binder)))]
       [`(ann ,value ,_) (lower value env)]
-      [`(tensor ,args) (append-map (λ (arg) (lower arg env)) args)]
-      [`(let ,bindings ,rhs ,body)
+      [`(values ,args) (append-map (λ (arg) (lower arg env)) args)]
+      [`(let-values ,bindings ,rhs ,body)
        (define rhs-code (lower rhs env))
        (define names (map (λ (_) (new-local!)) bindings))
        (define body-env
@@ -147,7 +147,7 @@
          (if ,@(result-clause (hash-ref results expr))
              (then ,@yes-code)
              (else ,@no-code)))]
-      [`(match ,scrutinee ,arms) (lower-match expr scrutinee arms env)]
+      [`(match ,ebox-binder ,scrutinee ,arms) (lower-match expr ebox-binder scrutinee arms env)]
       [`(call ,callee ,args)
        (define operands (append-map (λ (arg) (lower arg env)) args))
        (append operands (lower-call callee expr args))]))
@@ -158,25 +158,26 @@
       ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
                     offsets)))
 
-  (define (lower-match expr scrutinee arms env)
+  (define (lower-match expr ebox-binder scrutinee arms env)
     (define ptr (new-local!))
     (match-define `((Box (,head ,_ ...))) (hash-ref results scrutinee))
     (define alternatives (hash-ref match-variants head))
     (define first-alternative (car alternatives))
     (define tag (and (variant-tag first-alternative) (new-local!)))
     (define scrutinee-code (lower scrutinee env))
+    (define match-env (hash-set env ebox-binder ptr))
     (define (lower-arm arm alternative)
-      (match-define (match-arm _ (cons shell fields) body _) arm)
+      (match-define (match-arm _ fields body _) arm)
       (define offsets
         (if tag
             (variant-field-offsets (length (variant-fields alternative)))
             (layout-offsets (nominal-layout head))))
       (define field-locals (map (λ (_) (new-local!)) offsets))
       (define branch-env
-        (for/fold ([env (hash-set env shell ptr)]) ([field (in-list fields)]
-                                                   [local (in-list field-locals)])
+        (for/fold ([env match-env]) ([field (in-list fields)]
+                                     [local (in-list field-locals)])
           (hash-set env field local)))
-      ;; Snapshot active fields before the branch can recycle the shell.
+      ;; Snapshot active fields before the branch can recycle the empty box.
       (define loads
         (append* (for/list ([offset (in-list offsets)] [local (in-list field-locals)])
                    `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
@@ -218,8 +219,8 @@
       (local.get ,ptr)
       ,@(if old `((local.get ,old)) '())))
 
-  (define (destination-size expr)
-    (match-define `((Dest ,payload)) (hash-ref results expr))
+  (define (ebox-size expr)
+    (match-define `((EBox ,payload)) (hash-ref results expr))
     (layout-size (type-layout payload)))
 
   (define (lower-call callee expr args)
@@ -238,8 +239,8 @@
          [(set) (update-field offset #f)])]
       [#f
        (case callee
-         [(alloc) (list (allocator-call 'alloc (destination-size expr)))]
-         [(free) (list (allocator-call 'free (destination-size (car args))))]
+         [(ebox) (list (allocator-call 'alloc (ebox-size expr)))]
+         [(debox) (list (allocator-call 'free (ebox-size (car args))))]
          [(take peek) (load-fields '(#f))]
          [(put) (update-field #f #f)]
          [(swap) (update-field #f #t)]

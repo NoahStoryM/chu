@@ -302,6 +302,59 @@
                         (regexp-match? message (exn-message exn))))
                  (λ () (compile-datums forms)))))
 
+  (test-case "Struct match loads both fields directly with no tag dispatch"
+    (define wat (compile-datums '((struct point ([x : i32] [y : i32]) #:type-name Point)
+                                 (: point-sum (⊸ (Box Point) i32))
+                                 (define (point-sum p)
+                                   (match p [(point d x y) (free d) (+ x y)])))))
+    (match-define `(module ,fields ...) (read (open-input-string wat)))
+    (match-define `(func $f0 ,body ...)
+      (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
+    (check-equal? (filter (λ (instruction) (eq? (car instruction) 'i32.load)) body)
+                  '((i32.load offset=0) (i32.load offset=4)))
+    (check-false (ormap (λ (instruction) (memq (car instruction) '(i32.eq if unreachable))) body)))
+
+  (test-case "Struct match supports polymorphic fields and recursive handles"
+    (check-not-exn (λ () (compile-datums struct-match-program))))
+
+  (define (reject-struct-match label message arms)
+    (reject label message
+            `((struct point ([x : i32] [y : i32]) #:type-name Point)
+              (struct other ([x : i32] [y : i32]))
+              (: bad (⊸ (Box Point) i32))
+              (define (bad p) (match p ,@arms)))))
+  (reject-struct-match "Struct matches use the constructor name, not the type name"
+                       #rx"variant Point does not belong to Point" '([(Point d x y) (free d) x]))
+  (reject-struct-match "A different struct constructor does not match"
+                       #rx"variant other does not belong to Point" '([(other d x y) (free d) x]))
+  (reject-struct-match "A struct match requires its one branch"
+                       #rx"non-exhaustive match; missing variants: point" '())
+  (reject-struct-match "A struct match rejects duplicate branches" #rx"duplicate match variant: point"
+                       '([(point d x y) (free d) x] [(point d x y) (free d) y]))
+  (reject-struct-match "A struct match checks field arity" #rx"requires a destination and 2 field"
+                       '([(point d x) (free d) x]))
+  (reject-struct-match "A struct match rejects duplicate binders" #rx"duplicate binding: d"
+                       '([(point d d y) (free d) y]))
+  (reject-struct-match "A struct match cannot leak a destination" #rx"unused linear binding: d"
+                       '([(point d x y) x]))
+  (reject-struct-match "A struct match cannot reuse a destination" #rx"linear binding already consumed: d"
+                       '([(point d x y) (free d) (free d) x]))
+  (reject-struct-match "A struct match body requires zero intermediate results" #rx"let pattern: expected 0 value"
+                       '([(point d x y) (free d) y x]))
+  (for ([type (in-list '(i32 (Dest Point)))])
+    (reject (format "A struct match rejects ~s as a scrutinee" type)
+            #rx"match requires a Box of an enum or struct, got"
+            `((struct point ([x : i32] [y : i32]) #:type-name Point)
+              (: bad (⊸ ,type i32)) (define (bad p) (match p [(point d x y) (free d) x])))))
+  (reject "A struct match cannot leak a linear field" #rx"unused linear binding: b"
+          '((struct crate ([payload : (Box i32)]))
+            (: bad (⊸ (Box crate) i32))
+            (define (bad p) (match p [(crate d b) (free d) 0]))))
+  (reject "A struct match cannot duplicate a linear field" #rx"linear binding already consumed: b"
+          '((struct crate ([payload : (Box i32)]))
+            (: bad (⊸ (Box crate) (⊗ (Box i32) (Box i32))))
+            (define (bad p) (match p [(crate d b) (free d) (⊗ b b)]))))
+
   (test-case "One polymorphic Option function accepts both payload representations"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums option-program))))
     (define definitions
@@ -441,9 +494,9 @@
                 '([(quiet d) (free d) 0] [(live d x) (free d) (⊗ x x)]))
   (reject-match "Match body sequences require zero intermediate results" #rx"let pattern: expected 0 value"
                 '([(quiet d) (free d) 1 0] [(live d x) (free d) x]))
-  (for ([type (in-list '(i32 (Dest Event) (Box Cell)))])
-    (reject (format "Match rejects ~s as a scrutinee" type) #rx"match requires a Box of an enum"
-            `((enum Event (quiet)) (struct cell ([x : i32]) #:type-name Cell)
+  (for ([type (in-list '(i32 (Dest Event) (Box i32)))])
+    (reject (format "Match rejects ~s as a scrutinee" type) #rx"match requires a Box of an enum or struct"
+            `((enum Event (quiet))
               (: bad (⊸ ,type i32)) (define (bad x) (match x [(quiet d) (free d) 0])))))
   (reject "Match requires a single scrutinee result" #rx"match scrutinee: expected 1 value, got 2"
           '((enum EmptyField (empty-field))

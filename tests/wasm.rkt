@@ -102,6 +102,12 @@
                         "rewrite-probe() => i32:11, i32:12, i32:81, i32:82"
                         "recycle-probe() => i32:21, i32:22, i32:31, i32:32")))
 
+     (test-case "Struct field snapshots survive in-place writes and allocation of the freed shell"
+       (check-exports (compile-and-run (compile-datums struct-match-program))
+                      '("point-match-probe() => i32:10, i32:20, i32:31, i32:42"
+                        "pair-match-probe() => i32:7, i32:31, i32:9, i32:42"
+                        "node-match-probe() => i32:77")))
+
      (test-case "Recursive enums reverse in place and recycle among live mixed-size sentinels"
        (check-exports (compile-and-run (compile-datums list-program))
                       '("reverse-probe() => i32:9, i32:5, i32:2, i32:7"

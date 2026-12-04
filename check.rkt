@@ -11,7 +11,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations enums results) #:transparent)
+(struct checked-module (definitions operations match-variants results) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -27,7 +27,7 @@
           '<     (normalize-scheme #'(⊸ i32 i32 i32))))
 
 (define (check-module parsed)
-  (match-define (program definitions operations enums) parsed)
+  (match-define (program definitions operations match-variants) parsed)
   (define builtin-schemes
     (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
       (hash-set schemes name (nominal-operation-scheme op))))
@@ -39,11 +39,11 @@
       (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations enums results))
-    (check-linearity def inputs enums results))
-  (checked-module definitions operations enums results))
+    (define inputs (check-types def schemes operations match-variants results))
+    (check-linearity def inputs match-variants results))
+  (checked-module definitions operations match-variants results))
 
-(define (check-types def schemes operations enums results)
+(define (check-types def schemes operations match-variants results)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
@@ -133,9 +133,9 @@
     (define checked-type (resolve type))
     (define-values (object alternatives)
       (match checked-type
-        [`(Box ,(and object (cons head _))) #:when (hash-has-key? enums head)
-         (values object (hash-ref enums head))]
-        [_ (raise-syntax-error 'chu (format "match requires a Box of an enum, got ~s"
+        [`(Box ,(and object (cons head _))) #:when (hash-has-key? match-variants head)
+         (values object (hash-ref match-variants head))]
+        [_ (raise-syntax-error 'chu (format "match requires a Box of an enum or struct, got ~s"
                                           (type-datum checked-type)) source)]))
     (define seen (mutable-seteq))
     (define inputs
@@ -274,7 +274,7 @@
                              source))]))
   inputs)
 
-(define (check-linearity def inputs enums results)
+(define (check-linearity def inputs match-variants results)
   (define (available-add available binders types)
     (for/fold ([available available])
               ([binder (in-list binders)] [type (in-list types)] #:unless (copyable-type? type))
@@ -321,7 +321,7 @@
       [`(match ,scrutinee ,arms)
        (define after-scrutinee (use scrutinee available))
        (match-define `((Box ,object)) (hash-ref results scrutinee))
-       (define alternatives (hash-ref enums (car object)))
+       (define alternatives (hash-ref match-variants (car object)))
        (for/fold ([expected #f]) ([arm (in-list arms)])
          (match-define (match-arm name binders body arm-source) arm)
          (define types (variant-binding-types object (variant-ref alternatives name)))

@@ -6,7 +6,7 @@
          "../main.rkt")
 
 (provide compile-datums demo-wat polymorphic-program climb-program
-         copy-operations copy-kind-program structure-program)
+         copy-operations copy-kind-program structure-program struct-match-program)
 
 (define (compile-datums forms)
   (compile-chu (map (λ (form) (datum->syntax #f form)) forms)))
@@ -166,3 +166,43 @@
       (if n
           (begin ,@(make-list 12 '(recycle-point)) (churn-points (- n 1)))
           (⊗)))))
+
+(define struct-match-program
+  '((struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
+    (struct node ([val : i32] [next : (Dest Node)]) #:type-name Node)
+
+    (: box (∀ (t) (⊸ t (Box t))))
+    (define (box v) (put (alloc) v))
+    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (define (unbox b) (let* ([(⊗ d v) (take b)]) (free d) v))
+
+    (: point-match-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (define (point-match-probe)
+      (match (point 10 20)
+        [(point d x y)
+         (match (point-put d 31 42)
+           [(point d new-x new-y)
+            (free d)
+            (⊗ x y new-x new-y)])]))
+
+    (: flip-fields (∀ (a b) (⊸ (Box (Pair a b)) (⊗ (Dest (Pair a b)) b a))))
+    (define (flip-fields p)
+      (match p [(pair d x y) (⊗ d y x)]))
+
+    (: pair-match-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (define (pair-match-probe)
+      (match (pair 7 (box 31))
+        [(pair d n old)
+         (free d)
+         (let* ([(⊗ d new new-n) (flip-fields (pair 9 (box 42)))])
+           (free d)
+           (⊗ n (unbox old) new-n (unbox new)))]))
+
+    (: node-match-probe (⊸ i32))
+    (define (node-match-probe)
+      (match (node 77 (alloc))
+        [(node d value next)
+         (free next)
+         (free d)
+         value]))))

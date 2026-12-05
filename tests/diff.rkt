@@ -576,6 +576,49 @@
               (segment-and-owner (segment (nil) (point 1 2) (point 3 4))
                                  (owner (put (ebox) 32)))))))
 
+(define sparse-sums-diff-program
+  '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
+    (define-type (Result ok err) (⊕ err ok))
+
+    (: eval-at (⊸ Sparse i32))
+    (define (eval-at s)
+      (match/values-at s
+        [(2 n) (+ n 10)]
+        [(5 b)
+         (match-let*-values ([(eb v) (take b)])
+           (debox eb)
+           (+ v 20))]))
+
+    (: eval-match (⊸ Sparse i32))
+    (define (eval-match s)
+      (match s
+        [n (+ n 100)]
+        [b
+         (match-let*-values ([(eb v) (take b)])
+           (debox eb)
+           (+ v 200))]))
+
+    (: result-ops (⊸ (Result i32 0) i32))
+    (define (result-ops r)
+      (match-let* ([v r])
+        (+ (match/values-at r [(1 x) x])
+           (+ (match r [x x])
+              (+ (match r [e (absurd e)] [x x]) v)))))
+
+    (: zero-factor-ops (⊸ (⊕ (⊗ 0 i32) i32) i32))
+    (define (zero-factor-ops s)
+      (+ (match/values-at s [(1 n) n])
+         (match s [n n])))
+
+    (: sparse-sums-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
+    (define (sparse-sums-probe)
+      (values (eval-at (values-at 2 5))
+              (eval-at (values-at 5 (put (ebox) 7)))
+              (eval-match (values-at 2 5))
+              (eval-match (values-at 5 (put (ebox) 7)))
+              (result-ops (values-at 1 11))
+              (zero-factor-ops (values-at 1 21))))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -661,6 +704,8 @@ SOURCE
                   `(("match-values-probe" . ,(eval-ok '(30 37 88 9527)))))
     (check-equal? (eval-chu-exports (compile-datums-checked match-let-diff-program))
                   `(("match-let-probe" . ,(eval-ok '(42 42)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked sparse-sums-diff-program))
+                  `(("sparse-sums-probe" . ,(eval-ok '(15 27 105 207 44 42)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -697,7 +742,7 @@ SOURCE
                                 ,(expression '(const 7) #f))
                    #f)
                   #f))
-    (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-chu-export leak-mod 'leak) (eval-trap 'leak))
 
     ;; 4. Dynamic ownership oracle detects double-debox in a synthetic unchecked module.
@@ -719,7 +764,7 @@ SOURCE
                                   #f))
                    #f)
                   #f))
-    (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-chu-export dbl-free-mod 'double-free) (eval-trap 'ownership))
 
     ;; 5. Retired handle after full → empty → full cycle must still trap 'ownership.
@@ -759,7 +804,7 @@ SOURCE
                    #f)
                   #f))
     (define retired-cycle-mod
-      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-chu-export retired-cycle-mod 'retired-cycle) (eval-trap 'ownership))
 
     ;; 6. Retired handle after peek (same handle kind) must also trap 'ownership.
@@ -790,7 +835,7 @@ SOURCE
                    #f)
                   #f))
     (define retired-peek-mod
-      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-chu-export retired-peek-mod 'retired-peek) (eval-trap 'ownership))
 
     ;; 7. Direct 0-arm match/values-at traps with 'unreachable.
@@ -799,7 +844,7 @@ SOURCE
                   '(∀ () (⊸ (⊕ (⊗)) (⊕ (⊗ i32))))
                   (expression `(match/values-at ,(expression '(values ()) #f) ()) #f)
                   #f))
-    (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-chu-export absurd-mod 'hit-absurd) (eval-trap 'unreachable)))
 
   ;; --- Full A ↔ C Differential Suite (when WABT is available) ---
@@ -831,6 +876,7 @@ SOURCE
              (cons "match-values-diff-program" (compile-datums-checked match-values-diff-program))
              (cons "single-value-match-diff-program" (compile-datums-checked single-value-match-diff-program))
              (cons "match-let-diff-program" (compile-datums-checked match-let-diff-program))
+             (cons "sparse-sums-diff-program" (compile-datums-checked sparse-sums-diff-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])
@@ -893,14 +939,14 @@ SOURCE
                 (debox eb)
                 y)))))
        ;; Mutate point-y's byte offset from 4 to 0 while keeping declaration field-index = 1.
-       (match-define (checked-module defs ops variants results dead) checked)
+       (match-define (checked-module defs ops variants results dead resolved-matches) checked)
        (match-define (nominal-operation scheme action storage _offset tag field-index vname fslots)
          (hash-ref ops 'point-y))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'point-y
                    (nominal-operation scheme action storage 0 tag field-index vname fslots)))
-       (define mutated-checked (checked-module defs mutated-ops variants results dead))
+       (define mutated-checked (checked-module defs mutated-ops variants results dead resolved-matches))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)
          (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
@@ -918,14 +964,14 @@ SOURCE
                 [(first x) (debox eb) x]
                 [(second y) (debox eb) 11])))))
        ;; Mutate first's physical Wasm tag from 0 to 1 while keeping declaration variant-name = 'first.
-       (match-define (checked-module defs ops variants results dead) checked)
+       (match-define (checked-module defs ops variants results dead resolved-matches) checked)
        (match-define (nominal-operation scheme action storage offset _tag field-index vname fslots)
          (hash-ref ops 'first))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'first
                    (nominal-operation scheme action storage offset 1 field-index vname fslots)))
-       (define mutated-checked (checked-module defs mutated-ops variants results dead))
+       (define mutated-checked (checked-module defs mutated-ops variants results dead resolved-matches))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)
          (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))

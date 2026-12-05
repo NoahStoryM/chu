@@ -2639,48 +2639,65 @@
             #rx"reserved type name"
             `((define-type ,bad-type-name i32))))
 
-  (for ([kw (in-list '(define-syntax-rule not and or))])
+  (for ([kw (in-list '(define-syntax-rule and or))])
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
             `((: ,kw (→ i32)) (define (,kw) 0))))
 
+  (reject "not cannot be redefined as a user function"
+          #rx"cannot redefine a primitive"
+          '((: not (→ Boolean Boolean))
+            (define (not b) b)))
+
+  (test-case "not lowers to i32.eqz and singleton and/or lower via ann with no redundant if"
+    (define wat
+      (compile-datums
+       '((: neg (→ Boolean Boolean))
+         (define (neg b) (not b))
+         (: id-and (→ Boolean Boolean))
+         (define (id-and b) (and b))
+         (: id-or (→ Boolean Boolean))
+         (define (id-or b) (or b)))))
+    (check-regexp-match #rx"[(]i32[.]eqz[)]" wat)
+    (check-false (regexp-match? #rx"[(]if " wat)))
+
   (reject "not rejects non-Boolean argument"
-          #rx"if condition: expected Boolean, got i32"
+          #rx"not argument 1: expected Boolean, got i32"
           '((: bad (→ i32 Boolean))
             (define (bad x) (not x))))
 
   (reject "and rejects non-Boolean operand"
-          #rx"if condition: expected Boolean, got i32"
+          #rx"ann: expected Boolean, got i32"
           '((: bad (→ Boolean i32 Boolean))
             (define (bad b x) (and b x))))
 
   (reject "singleton and rejects non-Boolean scalar"
-          #rx"if condition: expected Boolean, got i32"
+          #rx"ann: expected Boolean, got i32"
           '((: bad (→ i32))
             (define (bad) (and 42))))
 
   (reject "singleton or rejects non-Boolean scalar"
-          #rx"if condition: expected Boolean, got i32"
+          #rx"ann: expected Boolean, got i32"
           '((: bad (→ i32))
             (define (bad) (or 43))))
 
   (reject "singleton and rejects multi-value operand"
-          #rx"if condition: expected 1 value, got 2"
+          #rx"ann: expected 1 value[(]s[)], got 2"
           '((: bad (→ (Values i32 i32)))
             (define (bad) (and (values 7 9)))))
 
   (reject "singleton or rejects multi-value operand"
-          #rx"if condition: expected 1 value, got 2"
+          #rx"ann: expected 1 value[(]s[)], got 2"
           '((: bad (→ (Values i32 i32)))
             (define (bad) (or (values 7 9)))))
 
   (reject "singleton and rejects linear handle"
-          #rx"if condition: expected Boolean, got [(]Box i32[)]"
+          #rx"ann: expected Boolean, got [(]Box i32[)]"
           '((: bad (→ (Boxof i32)))
             (define (bad) (and (put (ebox) 19)))))
 
   (reject "singleton or rejects linear handle"
-          #rx"if condition: expected Boolean, got [(]Box i32[)]"
+          #rx"ann: expected Boolean, got [(]Box i32[)]"
           '((: bad (→ (Boxof i32)))
             (define (bad) (or (put (ebox) 19)))))
 

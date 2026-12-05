@@ -224,6 +224,13 @@ as hygienic `syntax-rules` prelude macros.
 > prelude macros in `chu/base` (re-exported by `chu`), and `match/values`,
 > `match/box`, and `match/enum` are reserved identifiers.
 
+> **Migration note (`Boolean` & 32-bit primitives)**: Legacy `+`, `-`, and `<`
+> have been replaced by `i32+`, `i32-`, and `s32<` (alongside the rest of the
+> `i32*`/`s32*`/`u32*` Wasm 32-bit primitive suite). Because `if` now requires a
+> `Boolean` condition and comparisons return `Boolean`, rewrite existing integer
+> truth tests as `(if (i32!= n 0) ...)` and old `0`/`1` comparison results as
+> `(if (s32< a b) 1 0)`.
+
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,

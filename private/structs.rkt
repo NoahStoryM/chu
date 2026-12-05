@@ -252,33 +252,33 @@
   ;; Stack constructor and unpack: bare <ctor> constructs S, <ctor>->values unpacks S.
   (register! ctor 'pack field-types (list object) #:variant-name ctor)
   (register! (string->symbol (format "~a->values" ctor)) 'unpack (list object) field-types #:variant-name ctor)
-  (unless (eq? (current-chu-tier) 'kernel)
-    ;; Explicit heap operations on Box S / EBox S (base/main fast paths).
-    (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
-    (register! (operation-name "take") 'take (list box) (cons ebox field-types))
-    ;; Field-level operations using prefix-sum byte offsets and slot counts.
-    (define field-offset-groups (struct-field-slot-offsets field-types type-names))
-    (for ([field (in-list fields)] [offsets (in-list field-offset-groups)] [idx (in-naturals)])
-      (define field-name (car field))
-      (define type (cdr field))
-      (define fslots (length offsets))
-      (define start-offset (if (null? offsets) 0 (car offsets)))
-      (register! (operation-name (format "swap-~a" field-name)) 'swap (list box type) (list box type)
-                 #:offset start-offset #:field-index idx #:field-slots fslots)
-      (cond
-        [(and (symbol? type) (assq type bindings))
-         ;; Type-parameter field: read/set require Copy on that parameter.
-         (define parameters
-           (for/list ([binding (in-list bindings)])
-             (if (eq? (car binding) type) `(,type : Copy) binding)))
-         (register! (operation-name field-name) 'read (list box) (list box type)
-                    #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)
-         (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
-                    #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)]
-        [(copyable-type? (apply-kind-env type bindings))
-         ;; Concrete copyable field (e.g. i32, Nil, Point, Bool): allow read/set.
-         (register! (operation-name field-name) 'read (list box) (list box type)
-                    #:offset start-offset #:field-index idx #:field-slots fslots)
-         (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
-                    #:offset start-offset #:field-index idx #:field-slots fslots)])))
+  ;; Explicit heap operations on Box S / EBox S (registered in all tiers for consistent
+  ;; collision rules; call-site availability in chu/kernel is gated in check.rkt).
+  (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
+  (register! (operation-name "take") 'take (list box) (cons ebox field-types))
+  ;; Field-level operations using prefix-sum byte offsets and slot counts.
+  (define field-offset-groups (struct-field-slot-offsets field-types type-names))
+  (for ([field (in-list fields)] [offsets (in-list field-offset-groups)] [idx (in-naturals)])
+    (define field-name (car field))
+    (define type (cdr field))
+    (define fslots (length offsets))
+    (define start-offset (if (null? offsets) 0 (car offsets)))
+    (register! (operation-name (format "swap-~a" field-name)) 'swap (list box type) (list box type)
+               #:offset start-offset #:field-index idx #:field-slots fslots)
+    (cond
+      [(and (symbol? type) (assq type bindings))
+       ;; Type-parameter field: read/set require Copy on that parameter.
+       (define parameters
+         (for/list ([binding (in-list bindings)])
+           (if (eq? (car binding) type) `(,type : Copy) binding)))
+       (register! (operation-name field-name) 'read (list box) (list box type)
+                  #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)
+       (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
+                  #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)]
+      [(copyable-type? (apply-kind-env type bindings))
+       ;; Concrete copyable field (e.g. i32, Nil, Point, Bool): allow read/set.
+       (register! (operation-name field-name) 'read (list box) (list box type)
+                  #:offset start-offset #:field-index idx #:field-slots fslots)
+       (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
+                  #:offset start-offset #:field-index idx #:field-slots fslots)]))
   (variant ctor #f field-types))

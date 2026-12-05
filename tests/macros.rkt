@@ -217,7 +217,7 @@ SOURCE
      5 2 #rx"unused linear binding: eb"))
 
   (test-case "Reserved macro names and malformed define-syntax forms are rejected"
-    (for ([name (in-list '(if cond not and or let begin ebox match match/box match-let* match-let*-values define-syntax define-syntax-rule))])
+    (for ([name (in-list '(if cond not and or void let begin ebox match match/box match-let* match-let*-values define-syntax define-syntax-rule))])
       (check-exn
        (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"reserved macro name" (exn-message e))))
        (λ ()
@@ -517,5 +517,42 @@ SOURCE
 SOURCE
        ))
     (check-regexp-match #rx"probe" wat))
+
+  (test-case "Primitive void accepts 0 arguments (returning Void) and rejects extra arguments or redefinition"
+    (define wat
+      (compile-pre-racket-source
+       #<<SOURCE
+#lang pre-racket
+(: noop (-> Void))
+(define (noop) (void))
+(: probe (-> i32))
+(define (probe)
+  (begin
+    (void)
+    (noop)
+    42))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat)
+    (check-exn
+     #rx"void: expected 0 argument[(]s[)], got 1"
+     (λ ()
+       (compile-pre-racket-source
+        #<<SOURCE
+#lang pre-racket
+(: bad (-> Void))
+(define (bad) (void 1))
+SOURCE
+        )))
+    (check-exn
+     #rx"cannot redefine a primitive"
+     (λ ()
+       (compile-pre-racket-source
+        #<<SOURCE
+#lang pre-racket
+(: void (-> Void))
+(define (void) (values))
+SOURCE
+        ))))
 
 )

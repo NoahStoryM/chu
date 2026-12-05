@@ -69,6 +69,9 @@
       (let ([slots (for/sum ([type (in-list types)]) (type-slots type names))])
         (if (zero? slots) '() `((result ,@(make-list slots 'i32)))))))
 
+(define (field-slot-offsets base-offset count)
+  (for/list ([k (in-range count)]) (+ base-offset (* 4 k))))
+
 (define (lower-to-wasm checked)
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
@@ -214,10 +217,12 @@
        (if dead? operands (append operands (lower-call callee expr args)))]))
 
   (define (load-fields offsets)
-    (define ptr (new-local!))
-    `((local.tee ,ptr)
-      ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
-                    offsets)))
+    (if (null? offsets)
+        '()
+        (let ([ptr (new-local!)])
+          `((local.tee ,ptr)
+            ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
+                          offsets)))))
 
   (define (lower-match expr ebox-binder scrutinee arms env)
     (define scrutinee-code (lower scrutinee env))
@@ -225,25 +230,36 @@
         scrutinee-code
         (let ()
           (define ptr (new-local!))
-          (match-define `((Box (,head ,_ ...))) (hash-ref results scrutinee))
+          (match-define `((Box ,nominal-type)) (hash-ref results scrutinee))
+          (define head (car nominal-type))
           (define alternatives (hash-ref match-variants head))
           (define first-alternative (car alternatives))
           (define tag (and (variant-tag first-alternative) (new-local!)))
           (define match-env (hash-set env ebox-binder (list ptr)))
           (define (lower-arm arm alternative)
             (match-define (match-arm _ fields body _) arm)
-            (define offsets
-              (if tag
-                  (variant-field-offsets (length (variant-fields alternative)))
-                  (layout-offsets (nominal-layout head))))
-            (define field-locals (map (λ (_) (new-local!)) offsets))
+            (define-values (offsets field-groups)
+              (cond
+                [tag
+                 (define offs (variant-field-offsets (length (variant-fields alternative))))
+                 (values offs (map (λ (_) (list (new-local!))) offs))]
+                [(nominal-struct-head? head)
+                 (define field-types (nominal-instantiated-fields head (cdr nominal-type)))
+                 (define groups
+                   (for/list ([ftype (in-list field-types)])
+                     (new-locals! (type-slots ftype type-names))))
+                 (values (layout-offsets (nominal-layout head)) groups)]
+                [else
+                 (define offs (layout-offsets (nominal-layout head)))
+                 (values offs (map (λ (_) (list (new-local!))) offs))]))
             (define branch-env
               (for/fold ([env match-env]) ([field (in-list fields)]
-                                           [local (in-list field-locals)])
-                (hash-set env field (list local))))
+                                           [group (in-list field-groups)])
+                (hash-set env field group)))
             ;; Snapshot active fields before the branch can recycle the empty box.
             (define loads
-              (append* (for/list ([offset (in-list offsets)] [local (in-list field-locals)])
+              (append* (for/list ([offset (in-list offsets)]
+                                  [local (in-list (append* field-groups))])
                          `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
             (append loads (lower body branch-env)))
           (define expr-types (hash-ref results expr))
@@ -332,18 +348,24 @@
            `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
       (local.get ,ptr)))
 
-  (define (update-field offset swap?)
+  (define (update-field-slots offsets swap?)
     ;; Evaluate both operands before reading the old field or overwriting it.
-    (define value (new-local!))
-    (define ptr (new-local!))
-    (define old (and swap? (new-local!)))
-    `((local.set ,value) (local.set ,ptr)
-      ,@(if old `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,old)) '())
-      (local.get ,ptr)
-      (local.get ,value)
-      ,(memory-instruction 'i32.store offset)
-      (local.get ,ptr)
-      ,@(if old `((local.get ,old)) '())))
+    (cond
+      [(null? offsets) '()]
+      [else
+       (define values (map (λ (_) (new-local!)) offsets))
+       (define ptr (new-local!))
+       (define olds (if swap? (map (λ (_) (new-local!)) offsets) '()))
+       `(,@(local-sets values)
+         (local.set ,ptr)
+         ,@(append*
+            (for/list ([offset (in-list offsets)] [old (in-list olds)])
+              `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,old))))
+         ,@(append*
+            (for/list ([offset (in-list offsets)] [value (in-list values)])
+              `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
+         (local.get ,ptr)
+         ,@(map (λ (old) `(local.get ,old)) olds))]))
 
   (define (ebox-size expr)
     (match-define `((EBox ,payload)) (hash-ref results expr))
@@ -396,18 +418,19 @@
 
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
-      [(nominal-operation _ action storage offset tag _field-index _variant-name)
+      [(nominal-operation _ action storage offset tag _field-index _variant-name field-slots)
        (define offsets
          (if tag
              (variant-field-offsets (- (length args) (if (eq? action 'put) 1 0)))
              (layout-offsets storage)))
        (case action
+         [(pack unpack) '()]
          [(construct) (store-fields offsets (list (allocator-call 'alloc (layout-size storage))) tag)]
          [(put) (store-fields offsets '() tag)]
          [(take) (load-fields offsets)]
-         [(read) (load-fields (list offset))]
-         [(swap) (update-field offset #t)]
-         [(set) (update-field offset #f)])]
+         [(read) (load-fields (field-slot-offsets offset field-slots))]
+         [(swap) (update-field-slots (field-slot-offsets offset field-slots) #t)]
+         [(set) (update-field-slots (field-slot-offsets offset field-slots) #f)])]
       [#f
        (case callee
          [(ebox) (list (allocator-call 'alloc (ebox-size expr)))]

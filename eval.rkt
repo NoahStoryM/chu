@@ -29,6 +29,7 @@
 (struct box-val (id gen) #:transparent)
 (struct ebox-val (id gen) #:transparent)
 (struct sum-val (tag payload) #:transparent)
+(struct struct-val (variant fields) #:transparent)
 
 ;; Abstract linear heap cell with generation counter and state:
 ;;   state : 'empty | (full payload) | 'freed
@@ -137,6 +138,19 @@
       (hash-set! heap id (heap-cell next-gen next-state))
       next-gen)
 
+    ;; Convert between stack values and box payloads so generic put/take/swap/peek
+    ;; interoperate seamlessly with nominal struct constructors, field ops, and match.
+    (define (pack-box-payload vals)
+      (match vals
+        [(list (struct-val vname fields)) (nominal-payload vname fields)]
+        [_ (stack-payload vals)]))
+
+    (define (unpack-box-payload payload)
+      (match payload
+        [(stack-payload vals) vals]
+        [(nominal-payload vname fields) (list (struct-val vname fields))]
+        [_ (trap! 'ownership)]))
+
     (define (eval-operands exprs env)
       (for/fold ([acc '()]) ([e (in-list exprs)])
         (append acc (eval-expr e env))))
@@ -169,38 +183,44 @@
          (match arg-vals
            [(cons eb payload-vals)
             (define-values (id gen) (require-empty! eb))
-            (define next-gen (advance-cell! id gen (full (stack-payload payload-vals))))
+            (define next-gen (advance-cell! id gen (full (pack-box-payload payload-vals))))
             (list (box-val id next-gen))]
            [_ (trap! 'arity)])]
         [(take)
          (match arg-vals
            [(list b)
             (define-values (id gen payload) (require-full! b))
-            (unless (stack-payload? payload) (trap! 'ownership))
+            (define out-vals (unpack-box-payload payload))
             (define next-gen (advance-cell! id gen 'empty))
-            (cons (ebox-val id next-gen) (stack-payload-values payload))]
+            (cons (ebox-val id next-gen) out-vals)]
            [_ (trap! 'arity)])]
         [(swap)
          (match arg-vals
            [(cons b new-vals)
             (define-values (id gen payload) (require-full! b))
-            (unless (stack-payload? payload) (trap! 'ownership))
-            (define old-vals (stack-payload-values payload))
-            (define next-gen (advance-cell! id gen (full (stack-payload new-vals))))
+            (define old-vals (unpack-box-payload payload))
+            (define next-gen (advance-cell! id gen (full (pack-box-payload new-vals))))
             (cons (box-val id next-gen) old-vals)]
            [_ (trap! 'arity)])]
         [(peek)
          (match arg-vals
            [(list b)
             (define-values (id gen payload) (require-full! b))
-            (unless (stack-payload? payload) (trap! 'ownership))
+            (define out-vals (unpack-box-payload payload))
             (define next-gen (advance-cell! id gen (full payload)))
-            (cons (box-val id next-gen) (stack-payload-values payload))]
+            (cons (box-val id next-gen) out-vals)]
            [_ (trap! 'arity)])]
         [else #f]))
 
     (define (apply-nominal-op op arg-vals)
       (case (nominal-operation-action op)
+        [(pack)
+         (define vname (nominal-operation-variant-name op))
+         (list (struct-val vname arg-vals))]
+        [(unpack)
+         (match arg-vals
+           [(list (struct-val _ fields)) fields]
+           [_ (trap! 'ownership)])]
         [(construct)
          (define vname (nominal-operation-variant-name op))
          (list (alloc-full! (nominal-payload vname arg-vals)))]

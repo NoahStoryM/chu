@@ -7,8 +7,9 @@
          (struct-out type-alias)
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
-         (struct-out nominal) reserved-forms reserved-name?
-         word-type? stack-type? copyable-type? scalar-type? kind-allows?
+         (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
+         reserved-forms reserved-name?
+         word-type? stack-type? zero-factor? copyable-type? scalar-type? kind-allows?
          type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
 ;; Both forms of type variable range over Word types.
@@ -17,8 +18,24 @@
 (struct layout (size align offsets) #:transparent)
 
 ;; A nominal application is a list headed by its module-local descriptor.
-;; Keeping fields out of the descriptor makes recursive types finite terms.
-(struct nominal (name bindings layout))
+;; kind is 'struct (stack-passable nominal product) or 'enum (heap-only nominal sum).
+;; layout and fields are populated during Pass 2 of parse-nominals so recursive
+;; nominal types remain finite terms and type equality compares heads by eq?.
+(struct nominal (name bindings [layout #:mutable] kind [fields #:mutable]))
+
+(define (nominal-struct-head? head)
+  (and (nominal? head) (eq? (nominal-kind head) 'struct)))
+
+(define (nominal-instantiated-fields head args)
+  (define fields (nominal-fields head))
+  (cond
+    [(not fields) '()]
+    [(null? args) fields]
+    [else
+     (define subs
+       (for/hasheq ([b (in-list (nominal-bindings head))] [a (in-list args)])
+         (values (car b) a)))
+     (map (λ (f) (substitute-type f subs)) fields)]))
 
 ;; A transparent parameterized type alias (non-recursive across aliases).
 (struct type-alias (name params body source) #:transparent)
@@ -35,39 +52,50 @@
   (memq kind '(Type Word Copy)))
 
 ;; A handle's representation is independent of its pointee's layout.
-;; Additive zero 0 and multi-branch sums (⊕ ...) are not Word types.
+;; Conservative single-Word inheritance: a 1-field nominal struct inherits Word
+;; when its single instantiated field type is a Word type.
+;; Additive zero 0, finite sums, and multi-branch sums (⊕ ...) are not Word types.
 (define (word-type? type [names '()])
   (match type
     [(or 'i32 `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (define fields (nominal-instantiated-fields head args))
+     (and (= (length fields) 1) (word-type? (car fields) names))]
     [_ #f]))
 
-;; Valid stack channel types (Word, 0, 1, ⊗, ⊕; excludes nominal aggregates).
+;; Valid stack channel types (Word, 0, 1, ⊗, ⊕, and nominal structs; excludes nominal enums).
 (define (channel-type? type [names '()])
   (match type
     [(? exact-nonnegative-integer?) #t]
     [`(⊗ ,parts ...) (andmap (λ (part) (channel-type? part names)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (arm) (channel-type? arm names)) arms)]
+    [`(,(? nominal-struct-head? head) ,_ ...) #t]
     [_ (word-type? type names)]))
 
 (define (zero-factor? type)
   (match type
     ['0 #t]
     [`(⊗ ,parts ...) (ormap zero-factor? parts)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (ormap zero-factor? (nominal-instantiated-fields head args))]
     [_ #f]))
 
-;; Stack-passable types valid for generalized Box/EBox value operations
-;; (excludes 0, 0-factor products, and nominal aggregates).
+;; Stack-passable types valid for value passing and generalized Box/EBox operations
+;; (excludes 0, 0-factor products/structs, and nominal enums).
 (define (stack-type? type [names '()])
   (and (channel-type? type names)
        (not (zero-factor? type))))
 
 ;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
+;; A nominal struct is copyable iff all of its instantiated fields are copyable.
 (define (copyable-type? type)
   (match type
     [(or 'i32 (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(⊗ ,parts ...) (andmap copyable-type? parts)]
     [`(⊕ ,arms ...) (andmap copyable-type? arms)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (andmap copyable-type? (nominal-instantiated-fields head args))]
     [_ #f]))
 
 (define (scalar-type? type)
@@ -90,6 +118,13 @@
 
 (define (type-layout type [names '()])
   (match type
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (cond
+       [(zero-factor? type) #f]
+       [(nominal-layout head) => values]
+       [else
+        (let ([slots (type-slots type names)])
+          (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i))))])]
     [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
     ['0 #f]
     ['1 (layout 4 4 '())]
@@ -116,6 +151,9 @@
     [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
     [`(⊕ ,arms ...)
      (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (for/sum ([field (in-list (nominal-instantiated-fields head args))])
+       (type-slots field names))]
     [_
      (unless (word-type? type names)
        (raise-argument-error 'type-slots "stack-passable type" type))
@@ -310,8 +348,8 @@
   type)
 
 ;; Canonical shallow Sum of Products (SOP) normalization for channel types:
-;; 0, 1, finite type literal n ≥ 2 (= (⊕ 1 ... 1)), single Word, (⊗ T0 ... Tn-1),
-;; or non-flattening (⊕ Arm0 Arm1 ...).
+;; 0, 1, finite type literal n ≥ 2 (= (⊕ 1 ... 1)), single Word, nominal struct,
+;; (⊗ T0 ... Tn-1), or non-flattening (⊕ Arm0 Arm1 ...).
 (define (normalize-channel-datum datum type-env kind-env nominals aliases source [active '()])
   (define (norm d [te type-env] [act active])
     (normalize-channel-datum d te kind-env nominals aliases source act))
@@ -349,7 +387,12 @@
      (if (andmap (λ (arm) (eq? arm '1)) normalized-arms)
          (length normalized-arms)
          `(⊕ ,@normalized-arms))]
-    [_ (normalize-word-type datum type-env kind-env nominals aliases source active)]))
+    [_
+     (define type (normalize-value-type datum type-env kind-env nominals aliases source active))
+     (unless (channel-type? type (map car kind-env))
+       (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
+                           source))
+     type]))
 
 (define (normalize-inst-datum datum type-env kind-env nominals aliases source [active '()])
   (define (norm d [te type-env] [act active])
@@ -449,7 +492,7 @@
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
-      [(or 'i32 (? exact-nonnegative-integer?)) type]
+      [(or 'i32 (? exact-nonnegative-integer?) (? unknown?) (? rigid?)) type]
       [(? symbol? name)
        (hash-ref substitutions name
                  (λ ()

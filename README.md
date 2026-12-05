@@ -50,11 +50,15 @@ multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 
 ## Core Model (v0)
 
-Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`) and handles
-(`Box A` and `EBox A`) are Word types. Chu also supports unboxed additive zero
-(`0`, also written `(⊕)`) and unboxed n-ary additive sums (`(⊕ T0 T1 ... Tn-1)`),
-which occupy `0` slots and `1 + max_i slots(Ti)` `i32` slots on the Wasm stack,
-respectively.
+Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), handles
+(`Box A` and `EBox A`), and 1-field nominal `struct` wrappers whose single
+instantiated field is itself a `Word` (such as `(struct ascii ([code : i32]) #:type-name ASCII)`
+or `(struct owner ([ptr : (Box i32)]) #:type-name Owner)`) are Word types;
+finite sums like `2` and `Bool = (⊕ False True)` remain non-`Word`. Chu also
+supports 0+ field stack-passable nominal `struct`s, unboxed additive zero (`0`,
+also written `(⊕)`), and unboxed n-ary additive sums (`(⊕ T0 T1 ... Tn-1)`),
+occupying `sum(slots(Fi))`, `0`, and `1 + max_i slots(Ti)` `i32` slots on the
+Wasm stack, respectively.
 
 Types use linear logic notation (`⊸`, `⊗`, `1`, `⊕`, `0`, `∀`), while terms
 follow Racket multi-value conventions (`values`, `let-values`, and prelude
@@ -248,20 +252,35 @@ phase 1):
 
 ### Stack representation and heap layout
 
-Top-level `struct` declarations define nominal types. The type name defaults
-to the constructor name and can be overridden with `#:type-name`. Write a
-monomorphic type as `Point` and a polymorphic instance as `(Pair i32 (Box i32))`.
-Structure parameters use the same kind binders as `∀`. A structure needs at
-least one field. Every field is a Word, including any reference to the same or
-another structure through a `Box` or `EBox` handle. This gives an `n`-field
-structure size `4*n`, alignment 4, and field offsets `0, 4, ...` at every
-instantiation. A structure crosses function boundaries through its linear
-`Box` or `EBox` handle.
+Top-level `struct` declarations define stack-passable nominal product types
+with **0 or more fields**. The type name defaults to the constructor name and
+can be overridden with `#:type-name`. Write a monomorphic type as `Point` (or
+0-field `Nil`, `False`, `True`) and a polymorphic instance as `(Pair i32 (Box i32))`.
+Structure parameters use the same kind binders as `∀`. Each field may be any
+inhabited stack-passable type (including nested nominal `struct`s, `⊗`, `⊕`,
+or `Box`/`EBox` handles). Pure-inline cycles across `struct` fields, `define-type`
+aliases, `⊗`, and `⊕` arms are rejected, while boxed recursion such as
+`(define-type (Listof a) (Box (⊕ Nil (Cons a))))` is allowed.
+
+A nominal `struct` is always 1 logical Chu value with inline stack width
+`type-slots(S) = sum(type-slots(Fi))` (0 Wasm slots for 0-field `Nil`, `False`,
+`True`), copyable iff every instantiated field is copyable, and distinct from
+structural `1` or other nominal structs (so `(define-type Bool (⊕ False True))`
+occupies 1 tag slot and does not fold to `2`). Heap allocation uses
+`max(4, 4 * type-slots(S))` bytes (4-byte minimum bucket for `Box Nil`/`EBox Nil`)
+with field byte offsets computed by prefix sums of preceding field slot widths.
+A 1-field `struct` whose single instantiated field is `Word` inherits `Word`
+(e.g., `ASCII(i32)` is `Word` + `Copy`, still requiring `ascii-unpack` for `+`
+and not auto-exported as a scalar `i32`; `Owner(Box i32)` is `Word` + strictly
+linear). Multi-field structs like `Point(i32, i32)` are stack-passable and
+copyable, but non-`Word`.
 
 Each constructor `s` generates these operations for its declared type `S`:
 
 | Operation | Effect |
 | :--- | :--- |
+| `s-pack` | Pack the fields left-to-right into a stack value of type `S` |
+| `s-unpack` | Unpack a stack value of type `S` into `(⊗ F0 ... Fn-1)` (or `1` for 0 fields) |
 | `s` | Allocate a block and store the fields in order, yielding `Box S` |
 | `s-put` | Consume `EBox S` and the fields, then return `Box S` |
 | `s-take` | Consume `Box S` and return `EBox S` followed by all fields |
@@ -269,10 +288,11 @@ Each constructor `s` generates these operations for its declared type `S`:
 | `s-field` | Return the box and a copy of the field |
 | `s-set-field` | Overwrite the field and return the box |
 
-Read and overwrite operations are available for `i32` fields and type
-parameter fields. For a parameter field, those operations require `Copy` for
-the corresponding parameter. Concrete linear handle fields support swaps and
-whole-block moves. Calls evaluate arguments left to right before writing.
+Read and overwrite operations are available for concrete copyable fields (such
+as `i32`, `Nil`, `Point`, `Bool`) and type parameter fields (requiring `Copy` on
+that parameter). Concrete linear fields support swaps and whole-block moves.
+Calls evaluate arguments left to right before writing, including 0-slot
+side-effecting expressions.
 
 `ebox` and `debox` accept any valid heap object with a statically known layout:
 Word types, `1` (unit, allocated in the 4-byte minimum bucket so freed cells can
@@ -281,10 +301,14 @@ bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`)
 and nominal structures and enums. `Box 0` and `EBox 0` (and `⊗` containing `0`)
 are disallowed in v0, while inhabited sums like `(Box (⊕ 0 i32))` are valid.
 `put`, `take`, `swap`, and `peek` work on any stack-passable payload (`Word`,
-`1`, `⊗`, `⊕`), unpacking `1` and `⊗` into 0 or multiple logical arguments and
-results; `peek` requires concrete `copyable-type?` (rejecting linear handles
-inside `⊗` or `⊕`). User polymorphism `∀ (t)` remains single-Word. Nominal
-structures and enums continue to use their generated operations and `match`.
+`1`, `⊗`, `⊕`, and nominal `struct`, still rejecting nominal `enum`), unpacking
+`1` and `⊗` into 0 or multiple logical arguments and results while preserving a
+nominal `struct` as 1 logical value (`(take b)` on `Box Point` returns
+`(EBox Point, Point)`, whereas `(point-take b)` returns `(EBox Point, x, y)`).
+A `Box S` created via `(s ...)` or `(put (ebox) (s-pack ...))` shares the exact
+same heap cell and layout across generic `put`/`take`/`swap`/`peek`, legacy
+`s-put`/`s-take`/field ops, and `match [eb b]`. `peek` requires concrete
+`copyable-type?`. User polymorphism `∀ (t)` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
 module. A free block stores its next pointer in its first word. Live blocks

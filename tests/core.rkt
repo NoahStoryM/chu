@@ -511,7 +511,7 @@
             '((struct record ([e : (Box State)]) #:type-name Record)
               (enum State (off) (on (EBox Record)))
               (: probe (⊸ (Box Record)))
-              (define (probe) (record (on (ebox)))))))))
+              (define (probe) (put (ebox) (record (on (ebox))))))))))
   (reject "Matching struct and enum type names conflict" #rx"duplicate nominal type: Value"
           '((enum Value (zero)) (struct value ([n : i32]) #:type-name Value)))
   (reject "Enum and structure operations share one namespace" #rx"conflicting nominal operation name: p-x"
@@ -1640,12 +1640,12 @@
              [(1 _t) 1]))
          (: box-nil-probe (⊸ i32))
          (define (box-nil-probe)
-           (let*-values ([(b1) (nil)]
+           (let*-values ([(b1) (nil-put (ebox))]
                          [(eb1 n1) (take b1)]
                          [(b2) (put eb1 n1)]
                          [(eb2) (nil-take b2)])
              (debox eb2)
-             (bool->i32 (values-at 1 (true-pack))))))))
+             (bool->i32 (values-at 1 (true))))))))
     (check-regexp-match #rx"call [$]alloc-4" wat)
     (check-regexp-match #rx"call [$]free-4" wat)
     (check-false (regexp-match? #rx"[$]free-head-8" wat)))
@@ -1655,13 +1655,13 @@
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (: bad (⊸ True))
-            (define (bad) (false-pack))))
+            (define (bad) (false))))
 
   (reject "0-field struct Nil is distinct from unit 1"
           #rx"bad return: expected 0 value[(]s[)], got 1"
           '((struct nil () #:type-name Nil)
             (: bad (⊸ 1))
-            (define (bad) (nil-pack))))
+            (define (bad) (nil))))
 
   (reject "Bool=(⊕ False True) does not normalize to finite type 2"
           #rx"bad return: expected 2, got [(]⊕ False True[)]"
@@ -1696,10 +1696,10 @@
          (define (owner-id o) (keep-word o))
          (: probe (⊸ i32))
          (define (probe)
-           (let*-values ([(a) (ascii-id (ascii-pack 65))]
-                         [(code) (ascii-unpack a)]
-                         [(o) (owner-id (owner-pack (put (ebox) 7)))]
-                         [(b) (owner-unpack o)]
+           (let*-values ([(a) (ascii-id (ascii 65))]
+                         [(code) (ascii->values a)]
+                         [(o) (owner-id (owner (put (ebox) 7)))]
+                         [(b) (owner->values o)]
                          [(eb v) (take b)])
              (debox eb)
              (+ code v))))))
@@ -1782,10 +1782,10 @@
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
           (: mk-nil (∀ (a) (⊸ (Listof a))))
           (define (mk-nil)
-            (put (ebox) (values-at 0 (nil-pack))))
+            (put (ebox) (values-at 0 (nil))))
           (: mk-cons (∀ (a) (⊸ a (Listof a) (Listof a))))
           (define (mk-cons x xs)
-            (put (ebox) (values-at 1 (cons-pack x xs)))))))))
+            (put (ebox) (values-at 1 (cons x xs)))))))))
 
   ;; --- Sol review regressions for Issue #22 Stage 1 ---
 
@@ -1812,16 +1812,16 @@
           (struct ([a : Copy]) double-cwrap ([v : (CWrap (CWrap a))]) #:type-name DoubleCWrap)
           (: unwrap-use (⊸ Use i32))
           (define (unwrap-use u)
-            (ascii-unpack (envelope-unpack (use-unpack u))))
+            (ascii->values (envelope->values (use->values u))))
           (: unwrap-dw (∀ (a) (⊸ (DoubleWrap a) a)))
           (define (unwrap-dw d)
-            (wrap-unpack (wrap-unpack (double-wrap-unpack d))))
+            (wrap->values (wrap->values (double-wrap->values d))))
           (: copy-dcw (∀ ([a : Copy]) (⊸ (Box (DoubleCWrap a)) (⊗ (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
           (define (copy-dcw b) (double-cwrap-v b))
           (: probe (⊸ i32))
           (define (probe)
-            (+ (unwrap-use (use-pack (envelope-pack (ascii-pack 20))))
-               (unwrap-dw (double-wrap-pack (wrap-pack (wrap-pack 22)))))))))))
+            (+ (unwrap-use (use (envelope (ascii 20))))
+               (unwrap-dw (double-wrap (wrap (wrap 22)))))))))))
 
   (reject "Nested wrapper over non-Copy binder still fails Copy kind bound"
           #rx"CWrap requires a Copy type argument, got [(]Wrap a[)]"
@@ -1844,7 +1844,7 @@
         '((struct holder ([s : (⊕ 1 (⊗ i32 i32))]) #:type-name Holder)
           (: probe (⊸ i32))
           (define (probe)
-            (match/values-at (holder-unpack (holder-pack (values-at 1 19 23)))
+            (match/values-at (holder->values (holder (values-at 1 19 23)))
               [(0) 0]
               [(1 a b) (+ a b)])))))))
 
@@ -1858,4 +1858,107 @@
           '((define-type (Ignore t) i32)
             (struct ([a : Copy]) copy-wrap ([v : a]) #:type-name CopyWrap)
             (struct sample ([x : (Ignore (CopyWrap (Box i32)))]))))
+
+  ;; --- Bare stack constructors, <ctor>->values, and nested irrefutable struct patterns ---
+
+  (reject "Legacy <ctor>-pack name has been removed"
+          #rx"unknown function: point-pack"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point))
+            (define (bad) (point-pack 1 2))))
+
+  (reject "Legacy <ctor>-unpack name has been removed"
+          #rx"unknown function: point-unpack"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point (⊗ i32 i32)))
+            (define (bad p) (point-unpack p))))
+
+  (test-case "Nested irrefutable struct patterns work in multi-arm sums, 1-arm match/values-at, and hygienic macros"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct nil () #:type-name Nil)
+          (struct point ([x : i32] [y : i32]) #:type-name Point)
+          (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+          (struct owner ([ptr : (Box i32)]) #:type-name Owner)
+          (define-syntax match-seg
+            (syntax-rules ()
+              [(_ seg-expr out-x body)
+               (match/values-at seg-expr
+                 [(0 (segment (nil) (point out-x y) (point z w)))
+                  (+ body (+ y (+ z w)))])]))
+          (: sum-seg (⊸ Segment i32))
+          (define (sum-seg s)
+            (let ([y 1000])
+              (+ y (match-seg s x x))))
+          (: unwrap-owner-sum (⊸ (⊕ Owner Nil) i32))
+          (define (unwrap-owner-sum u)
+            (match/values-at u
+              [(0 (owner b))
+               (let*-values ([(eb v) (take b)])
+                 (debox eb)
+                 v)]
+              [(1 (nil)) 0])))))))
+
+  (reject "Nested struct pattern rejects unknown constructor"
+          #rx"match/values-at pattern bogus is not a declared struct constructor"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point i32))
+            (define (bad p) (match/values-at p [(0 (bogus x y)) (+ x y)]))))
+
+  (reject "Nested struct pattern rejects enum variant constructor"
+          #rx"match/values-at pattern some is not a declared struct constructor"
+          '((enum (a) Option (none) (some a))
+            (: bad (⊸ (Box (Option i32)) i32))
+            (define (bad o) (match/values-at o [(0 (some x)) x]))))
+
+  (reject "Nested struct pattern rejects mismatched struct constructor"
+          #rx"match/values-at pattern true expects True, got False"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ Bool i32))
+            (define (bad b)
+              (match/values-at b
+                [(0 (true)) 0]
+                [(1 (true)) 1]))))
+
+  (reject "Nested struct pattern rejects non-struct scrutinee type"
+          #rx"match/values-at pattern point expects Point, got i32"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ i32 i32))
+            (define (bad n) (match/values-at n [(0 (point x y)) (+ x y)]))))
+
+  (reject "Nested struct pattern checks field arity"
+          #rx"struct pattern point requires 2 field[(]s[)], got 1"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point i32))
+            (define (bad p) (match/values-at p [(0 (point x)) x]))))
+
+  (reject "Nested struct pattern rejects duplicate leaf binders across sub-patterns"
+          #rx"duplicate binding: x"
+          '((struct nil () #:type-name Nil)
+            (struct point ([x : i32] [y : i32]) #:type-name Point)
+            (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+            (: bad (⊸ Segment i32))
+            (define (bad s)
+              (match/values-at s [(0 (segment (nil) (point x y) (point x z))) x]))))
+
+  (reject "Nested struct pattern rejects non-identifier leaf"
+          #rx"expected a pattern identifier or [(]ctor pattern ...[)]"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point i32))
+            (define (bad p) (match/values-at p [(0 (point 1 y)) y]))))
+
+  (reject "Nested struct pattern enforces linear consumption of leaf binders"
+          #rx"unused linear binding: b"
+          '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
+            (: bad (⊸ Owner i32))
+            (define (bad o) (match/values-at o [(0 (owner b)) 0]))))
+
+  (reject "Nested struct pattern forbids duplicating a linear leaf binder"
+          #rx"linear binding already consumed: b"
+          '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
+            (: bad (⊸ Owner (⊗ (Box i32) (Box i32))))
+            (define (bad o) (match/values-at o [(0 (owner b)) (values b b)]))))
 )

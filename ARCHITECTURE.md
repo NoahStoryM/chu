@@ -75,5 +75,5 @@ All three tiers execute through the same parameterized pipeline in `private/lang
 2. **`private/types.rkt` & `private/structs.rkt`** — Type normalization (shallow SOP), `define-type` alias validation, inline struct cycle checking, and nominal operation registration.
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.
-5. **Path C (`private/lower.rkt` → `private/wasm-ir.rkt` → `private/wat.rkt`)** — Single lowering pass to a structured `wasm-module` IR (fixed-page bucket allocator, `br_table` sum dispatch, prefix-sum struct offsets) followed by pure WAT serialization.
+5. **Path C (`private/lower.rkt` → `private/wasm-ir.rkt` → `private/wat.rkt`)** — Single lowering pass to a structured `wasm-module` IR (fixed-page bucket allocator, zero-allocation `i32.const 1` + `drop` lowering for ZST boxes, `br_table` sum dispatch, prefix-sum struct offsets) followed by pure WAT serialization.
 6. **Path A (`private/eval.rkt`)** — Independent source-level evaluator over `checked-module` with an abstract generation-tracked linear heap and dynamic ownership/zero-leak oracle, compared against WABT (`wat2wasm` / `wasm-validate` / `wasm-interp`) in `tests/diff.rkt`.

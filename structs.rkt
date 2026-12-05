@@ -5,7 +5,7 @@
 (provide nominal-declaration? parse-nominals (struct-out nominal-operation)
          (struct-out variant) variant-ref variant-field-types variant-field-offsets)
 
-(struct nominal-operation (scheme action layout offset tag field-index) #:transparent)
+(struct nominal-operation (scheme action layout offset tag field-index variant-name) #:transparent)
 ;; A struct or single-variant enum is a single alternative with no tag word.
 (struct variant (name tag fields) #:transparent)
 (struct declaration (ctor head members source))
@@ -108,14 +108,15 @@
     (define ebox `(EBox ,object))
     (define (register! name action inputs outputs #:offset [offset #f]
                        #:bindings [parameters bindings] #:tag [tag #f]
-                       #:field-index [field-index #f])
+                       #:field-index [field-index #f] #:variant-name [variant-name #f])
       (when (or (reserved-name? name) (hash-has-key? operations name)
                 (hash-has-key? aliases name)
                 (and (hash-has-key? nominals name)
                      (not (and (eq? name ctor) (eq? (hash-ref nominals name) head)))))
         (raise-syntax-error 'chu (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (⊸ (⊕ (⊗ ,@inputs)) (⊕ (⊗ ,@outputs)))))
-      (hash-set! operations name (nominal-operation scheme action storage offset tag field-index)))
+      (hash-set! operations name
+                 (nominal-operation scheme action storage offset tag field-index variant-name)))
     (define tagged? (>= (length members) 2))
     (define alternatives
       (if ctor
@@ -124,8 +125,9 @@
             (define tag (and tagged? index))
             (define name (car member))
             (define fields (map (λ (field) (normalize-type field bindings nominals aliases)) (cdr member)))
-            (register! name 'construct fields (list box) #:tag tag)
-            (register! (suffix-name name "put") 'put (cons ebox fields) (list box) #:tag tag)
+            (register! name 'construct fields (list box) #:tag tag #:variant-name name)
+            (register! (suffix-name name "put") 'put (cons ebox fields) (list box)
+                       #:tag tag #:variant-name name)
             (variant name tag fields))))
     (hash-set! match-variants head alternatives))
   (values nominals operations match-variants))
@@ -148,8 +150,8 @@
     (raise-syntax-error 'chu (format "duplicate structure field: ~a" duplicate) source))
   (define field-types (map cdr fields))
   (define (operation-name suffix) (suffix-name ctor suffix))
-  (register! ctor 'construct field-types (list box))
-  (register! (operation-name "put") 'put (cons ebox field-types) (list box))
+  (register! ctor 'construct field-types (list box) #:variant-name ctor)
+  (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
   (register! (operation-name "take") 'take (list box) (cons ebox field-types))
   (for ([field (in-list fields)] [offset (in-list (layout-offsets storage))] [idx (in-naturals)])
     (define field-name (car field))

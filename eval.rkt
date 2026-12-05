@@ -59,16 +59,6 @@
        (null? inputs)
        (andmap scalar-type? outputs)))
 
-(define (nominal-op-variant op match-variants)
-  (define-values (_bindings arrow) (scheme-parts (nominal-operation-scheme op)))
-  (define-values (_inputs outputs) (signature-parts arrow))
-  (match-define `((Box (,head ,_ ...))) outputs)
-  (define variants (hash-ref match-variants head))
-  (define tag (nominal-operation-tag op))
-  (if tag
-      (findf (λ (v) (eqv? (variant-tag v) tag)) variants)
-      (car variants)))
-
 (define (sum-result-type? type)
   (or (match type [`(⊕ ,_ ...) #t] [_ #f])
       (and (exact-nonnegative-integer? type) (>= type 2))))
@@ -80,7 +70,7 @@
     (raise-argument-error 'eval-chu-export "(or/c string? symbol?)" export-name))
   (unless (and (exact-nonnegative-integer? initial-fuel) (positive? initial-fuel))
     (raise-argument-error 'eval-chu-export "exact-positive-integer?" initial-fuel))
-  (match-define (checked-module definitions operations match-variants results _dead) checked)
+  (match-define (checked-module definitions operations _match-variants results _dead) checked)
   ;; Note: _dead is intentionally unused so Path A independently verifies
   ;; left-to-right evaluation order and side effects before dead expressions.
   (define def-by-name
@@ -212,13 +202,13 @@
     (define (apply-nominal-op op arg-vals)
       (case (nominal-operation-action op)
         [(construct)
-         (define vname (variant-name (nominal-op-variant op match-variants)))
+         (define vname (nominal-operation-variant-name op))
          (list (alloc-full! (nominal-payload vname arg-vals)))]
         [(put)
          (match arg-vals
            [(cons eb field-vals)
             (define-values (id gen) (require-empty! eb))
-            (define vname (variant-name (nominal-op-variant op match-variants)))
+            (define vname (nominal-operation-variant-name op))
             (define next-gen (advance-cell! id gen (full (nominal-payload vname field-vals))))
             (list (box-val id next-gen))]
            [_ (trap! 'arity)])]

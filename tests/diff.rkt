@@ -52,28 +52,36 @@
     (fail-check (format "~a failed: ~a" tool output)))
   output)
 
-(define (parse-wabt-line line)
-  (match (regexp-match #rx"^([^(]+)\\(\\) =>(.*)$" line)
-    [(list _ name rhs)
-     (define trimmed (string-trim rhs))
-     (cond
-       [(string=? trimmed "")
-        (cons name (eval-ok '()))]
-       [(string=? trimmed "error: unreachable executed")
-        (cons name (eval-trap 'unreachable))]
-       [else
-        (define parts (map string-trim (string-split trimmed ",")))
-        (define vals
-          (for/list ([p (in-list parts)])
-            (match (regexp-match #rx"^i32:(-?[0-9]+)$" p)
-              [(list _ digits) (i32-bits (string->number digits))]
-              [_ (fail-check (format "unexpected wasm-interp value: ~a" p))])))
-        (cons name (eval-ok vals))])]
-    [_ (fail-check (format "unexpected wasm-interp output line: ~a" line))]))
+(define (parse-wabt-line expected-name line)
+  (define prefix (string-append expected-name "() =>"))
+  (unless (string-prefix? line prefix)
+    (fail-check (format "unexpected wasm-interp output line for ~s: ~a" expected-name line)))
+  (define trimmed (string-trim (substring line (string-length prefix))))
+  (cond
+    [(string=? trimmed "")
+     (cons expected-name (eval-ok '()))]
+    [(string=? trimmed "error: unreachable executed")
+     (cons expected-name (eval-trap 'unreachable))]
+    [else
+     (define parts (map string-trim (string-split trimmed ",")))
+     (define vals
+       (for/list ([p (in-list parts)])
+         (match (regexp-match #rx"^i32:(-?[0-9]+)$" p)
+           [(list _ digits) (i32-bits (string->number digits))]
+           [_ (fail-check (format "unexpected wasm-interp value: ~a" p))])))
+     (cons expected-name (eval-ok vals))]))
+
+(define (wasm-interp-supports-run-export? wasm-interp)
+  (define out (open-output-string))
+  (parameterize ([current-output-port out] [current-error-port out])
+    (system* wasm-interp "--help"))
+  (regexp-match? #rx"--run-export" (get-output-string out)))
 
 ;; Assemble and validate once, then run each zero-arg export in its own fresh
 ;; wasm-interp instance so Path C matches Path A's fresh-instance contract.
-(define (run-path-c-module wat2wasm wasm-validate wasm-interp mod)
+(define (run-path-c-module wat2wasm wasm-validate wasm-interp mod
+                           #:use-run-export? [use-run-export?
+                                              (wasm-interp-supports-run-export? wasm-interp)])
   (define func-by-id
     (for/hasheq ([fn (in-list (wasm-module-functions mod))])
       (values (wasm-func-id fn) fn)))
@@ -81,7 +89,7 @@
     (for/list ([exp (in-list (wasm-module-exports mod))]
                #:when (and (eq? (wasm-export-kind exp) 'func)
                            (null? (wasm-func-params (hash-ref func-by-id (wasm-export-id exp))))))
-      (wasm-export-name exp)))
+      exp))
   (define dir (make-temporary-file "chu-diff-~a" 'directory))
   (define text-path (build-path dir "program.wat"))
   (define binary-path (build-path dir "program.wasm"))
@@ -91,13 +99,31 @@
       (display-to-file (wasm-module->wat mod) text-path)
       (run-tool wat2wasm text-path "-o" binary-path)
       (when wasm-validate (run-tool wasm-validate binary-path))
-      (for/list ([name (in-list zero-arg-exports)])
-        (define output
-          (run-tool wasm-interp "-V" "200000" "-r" name binary-path))
-        (define lines (filter non-empty-string? (string-split output "\n")))
-        (unless (= (length lines) 1)
-          (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
-        (parse-wabt-line (car lines))))
+      (cond
+        [use-run-export?
+         (for/list ([exp (in-list zero-arg-exports)])
+           (define name (wasm-export-name exp))
+           (define output (run-tool wasm-interp "-V" "200000" "-r" name binary-path))
+           (define lines (filter non-empty-string? (string-split output "\n")))
+           (unless (= (length lines) 1)
+             (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
+           (parse-wabt-line name (car lines)))]
+        [else
+         ;; Fallback for older WABT (e.g. 1.0.32) lacking --run-export:
+         ;; emit a single-export module per export to preserve fresh instances.
+         (match-define (wasm-module mem globs funcs _exps) mod)
+         (for/list ([exp (in-list zero-arg-exports)] [idx (in-naturals)])
+           (define name (wasm-export-name exp))
+           (define single-wat (build-path dir (format "single-~a.wat" idx)))
+           (define single-wasm (build-path dir (format "single-~a.wasm" idx)))
+           (display-to-file (wasm-module->wat (wasm-module mem globs funcs (list exp))) single-wat)
+           (run-tool wat2wasm single-wat "-o" single-wasm)
+           (when wasm-validate (run-tool wasm-validate single-wasm))
+           (define output (run-tool wasm-interp "-V" "200000" "--run-all-exports" single-wasm))
+           (define lines (filter non-empty-string? (string-split output "\n")))
+           (unless (= (length lines) 1)
+             (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
+           (parse-wabt-line name (car lines)))]))
     (λ () (delete-directory/files dir))))
 
 (define (compare-a-vs-c checked mod wat2wasm wasm-validate wasm-interp)
@@ -556,18 +582,60 @@ SOURCE
                 y)))))
        ;; Mutate point-y's byte offset from 4 to 0 while keeping declaration field-index = 1.
        (match-define (checked-module defs ops variants results dead) checked)
-       (match-define (nominal-operation scheme action storage _offset tag field-index)
+       (match-define (nominal-operation scheme action storage _offset tag field-index vname)
          (hash-ref ops 'point-y))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'point-y
-                   (nominal-operation scheme action storage 0 tag field-index)))
+                   (nominal-operation scheme action storage 0 tag field-index vname)))
        (define mutated-checked (checked-module defs mutated-ops variants results dead))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)
          (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
        (check-false agree?)
        (check-equal? a-res `(("read-y" . ,(eval-ok '(42)))))
-       (check-equal? c-res `(("read-y" . ,(eval-ok '(11))))))]
+       (check-equal? c-res `(("read-y" . ,(eval-ok '(11))))))
+
+     (test-case "A ↔ C differential harness catches a deliberate enum tag mutation"
+       (define checked
+         (compile-datums-checked
+          '((enum Choice (first i32) (second i32))
+            (: probe (⊸ i32))
+            (define (probe)
+              (match [eb (first 42)]
+                [(first x) (debox eb) x]
+                [(second y) (debox eb) 11])))))
+       ;; Mutate first's physical Wasm tag from 0 to 1 while keeping declaration variant-name = 'first.
+       (match-define (checked-module defs ops variants results dead) checked)
+       (match-define (nominal-operation scheme action storage offset _tag field-index vname)
+         (hash-ref ops 'first))
+       (define mutated-ops
+         (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
+                   'first
+                   (nominal-operation scheme action storage offset 1 field-index vname)))
+       (define mutated-checked (checked-module defs mutated-ops variants results dead))
+       (define mutated-mod (lower-to-wasm mutated-checked))
+       (define-values (agree? a-res c-res)
+         (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
+       (check-false agree?)
+       (check-equal? a-res `(("probe" . ,(eval-ok '(42)))))
+       (check-equal? c-res `(("probe" . ,(eval-ok '(11))))))
+
+     (test-case "Path C handles parenthesized export names and single-export fallback for older WABT"
+       (define paren-checked
+         (compile-datums-checked
+          '((: |paren(name)| (⊸ i32))
+            (define (|paren(name)|) 15))))
+       (define paren-mod (lower-to-wasm paren-checked))
+       (define-values (agree? a-res c-res)
+         (compare-a-vs-c paren-checked paren-mod wat2wasm wasm-validate wasm-interp))
+       (check-true agree? (format "mismatch: ~s vs ~s" a-res c-res))
+       ;; Also verify the --run-all-exports single-export fallback preserves fresh instances.
+       (define budget-checked (compile-datums-checked fresh-instance-budget-program))
+       (define budget-mod (lower-to-wasm budget-checked))
+       (check-equal? (run-path-c-module wat2wasm wasm-validate wasm-interp budget-mod
+                                        #:use-run-export? #f)
+                     `(("alloc-12-probe" . ,(eval-ok '(12)))
+                       ("alloc-8-probe" . ,(eval-ok '(8))))))]
     [else
      (eprintf "Skipping A ↔ C WABT differential checks: wat2wasm and wasm-interp are required.\n")]))

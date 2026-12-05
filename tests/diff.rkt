@@ -22,14 +22,14 @@
          racket/string
          racket/system
          rackunit
-         "../ast.rkt"
-         "../check.rkt"
-         "../eval.rkt"
-         "../lower.rkt"
+         "../private/ast.rkt"
+         "../private/check.rkt"
+         "../private/eval.rkt"
+         "../private/lower.rkt"
          "../main.rkt"
-         "../structs.rkt"
-         "../wasm-ir.rkt"
-         "../wat.rkt"
+         "../private/structs.rkt"
+         "../private/wasm-ir.rkt"
+         "../private/wat.rkt"
          "enum-programs.rkt"
          "support.rkt")
 
@@ -436,6 +436,56 @@
              [zs (rev-onto xs ys)])
         (fold-digits zs 0 0)))))
 
+(define match-values-diff-program
+  '((struct false () #:type-name False)
+    (struct true () #:type-name True)
+    (define-type Bool (⊕ False True))
+    (struct nil () #:type-name Nil)
+    (struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+    (: mk-nil (∀ (a) (⊸ (Listof a))))
+    (define (mk-nil) (put (ebox) (values-at 0 (nil))))
+
+    (: mk-cons (∀ (a) (⊸ a (Listof a) (Listof a))))
+    (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
+
+    (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+    (define (rev-onto xs acc)
+      (let-values ([(eb node) (take xs)])
+        (match/values node
+          [((nil)) (debox eb) acc]
+          [((cons h t)) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+
+    (: fold-digits (⊸ (Listof i32) i32 i32))
+    (define (fold-digits xs acc)
+      (let-values ([(eb node) (take xs)])
+        (match/values node
+          [((nil)) (debox eb) acc]
+          [((cons h t))
+           (debox eb)
+           (fold-digits t (+ (+ (+ acc acc) (+ (+ acc acc) (+ acc acc)))
+                             (+ (+ acc acc) (+ (+ acc acc) h))))])))
+
+    (: unwrap-live (⊸ (⊕ 0 i32) i32))
+    (define (unwrap-live s)
+      (match/values s
+        [(z) (match/values z)]
+        [(n) n]))
+
+    (: match-values-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (define (match-values-probe)
+      (let* ([b0 (match/values (ann (values-at 0 (false)) Bool) [((false)) 10] [((true)) 20])]
+             [b1 (match/values (ann (values-at 1 (true)) Bool) [((false)) 10] [((true)) 20])]
+             [seg-sum (match/values (segment (nil) (point 3 4) (point 10 20))
+                        [((segment (nil) (point x y) (point z w))) (+ (+ x y) (+ z w))])]
+             [rev (fold-digits (rev-onto (mk-cons 2 (mk-cons 5 (mk-cons 9 (mk-nil))))
+                                         (mk-cons 7 (mk-nil)))
+                               0)])
+        (values (+ b0 b1) seg-sum (unwrap-live (values-at 1 88)) rev)))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -515,6 +565,8 @@ SOURCE
                     ("nested-pattern-probe" . ,(eval-ok '(37 55)))))
     (check-equal? (eval-chu-exports (compile-datums-checked boxed-listof-program))
                   `(("rev-onto-probe" . ,(eval-ok '(9527 4)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked match-values-diff-program))
+                  `(("match-values-probe" . ,(eval-ok '(30 37 88 9527)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -682,6 +734,7 @@ SOURCE
              (cons "fresh-instance-budget-program" (compile-datums-checked fresh-instance-budget-program))
              (cons "stack-struct-interop-program" (compile-datums-checked stack-struct-interop-program))
              (cons "boxed-listof-program" (compile-datums-checked boxed-listof-program))
+             (cons "match-values-diff-program" (compile-datums-checked match-values-diff-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])

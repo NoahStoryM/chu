@@ -161,6 +161,12 @@
           [(list a b) (list (f a b))]
           [_ (trap! 'arity)]))
       (case callee
+        [(not)
+         (match arg-vals
+           [(list b)
+            (unless (boolean? b) (trap! 'ownership))
+            (list (not b))]
+           [_ (trap! 'arity)])]
         [(i32+)   (bin2 (λ (a b) (i32-signed (+ a b))))]
         [(i32-)   (bin2 (λ (a b) (i32-signed (- a b))))]
         [(i32*)   (bin2 (λ (a b) (i32-signed (* a b))))]

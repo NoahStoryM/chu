@@ -62,7 +62,8 @@
   (if offset (list opcode (string->symbol (format "offset=~a" offset))) (list opcode)))
 
 (define scalar-ops
-  '((i32+   . i32.add)
+  '((not    . i32.eqz)
+    (i32+   . i32.add)
     (i32-   . i32.sub)
     (i32*   . i32.mul)
     (i32and . i32.and)

@@ -180,11 +180,11 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match/box match/enum match-let* match-let*-values values-at match/values match/values-at inst-at
-                               begin let let* let*-values absurd not and or define-syntax define-syntax-rule syntax-rules)
+                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd match match/box match-let* match-let*-values match/values cond not and or define-syntax define-syntax-rule syntax-rules)))
+                               '(begin let let* let*-values absurd match match/box match-let* match-let*-values match/values cond and or define-syntax define-syntax-rule syntax-rules)))
              (raise-syntax-error 'preracket
                                  (format "~a is not available in preracket/kernel; use #lang preracket/base or #lang preracket"
                                          (syntax-e #'kw))

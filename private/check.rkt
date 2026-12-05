@@ -24,6 +24,7 @@
             'take   (normalize-scheme #'(∀ (t) (→ (Box t) (⊗ (EBox t) t))))
             'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (⊗ (Box t) t))))
             'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
+            'not    (normalize-scheme #'(→ Boolean Boolean))
             'i32+   bin-i32
             'i32-   bin-i32
             'i32*   bin-i32

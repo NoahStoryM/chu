@@ -16,7 +16,7 @@
 (provide (rename-out [preracket-module-begin #%module-begin])
          kernel-module-begin
          base-module-begin
-         begin let let* let*-values absurd match match/box match-let* match-let*-values cond else not and or
+         begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
          (for-syntax ... _))
 
 (define-syntax begin
@@ -94,21 +94,18 @@
      [(_ [test body1 body ...] rest ...)
       (if test (begin body1 body ...) (cond rest ...))])))
 
-(define-syntax not
-  (preracket-rule
-   (syntax-rules ()
-     [(_ e) (if e #f #t)])))
-
 (define-syntax and
   (preracket-rule
    (syntax-rules ()
      [(_) #t]
+     [(_ e) (ann e Boolean)]
      [(_ e1 e2 ...) (if e1 (and e2 ...) #f)])))
 
 (define-syntax or
   (preracket-rule
    (syntax-rules ()
      [(_) #f]
+     [(_ e) (ann e Boolean)]
      [(_ e1 e2 ...) (if e1 #t (or e2 ...))])))
 
 (define-for-syntax (wasm-module->expr mod)
@@ -240,10 +237,10 @@
 
 (module+ expand-base-lang
   (provide (rename-out [base-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd match match/box match-let* match-let*-values cond else not and or
+           begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
            (for-syntax ... _)))
 
 (module+ expand-lang
   (provide (rename-out [preracket-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd match match/box match-let* match-let*-values cond else not and or
+           begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
            (for-syntax ... _)))

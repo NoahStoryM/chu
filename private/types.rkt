@@ -44,7 +44,7 @@
 (define current-preracket-tier (make-parameter 'main))
 
 (define reserved-forms
-  '(let let* let-values let*-values values begin if cond not and or ann ⊗ ⊕ :
+  '(let let* let-values let*-values values begin if cond and or ann ⊗ ⊕ :
         define define-syntax define-syntax-rule syntax-rules
         define-type struct enum match match/box match/enum match-let* match-let*-values
         values-at match/values match/values-at absurd inst-at))
@@ -52,7 +52,7 @@
 (define (reserved-name? name)
   (or (memq name reserved-forms)
       (memq name '(i32 Boolean Box Boxof EBox EBoxof Struct Values Void Nothing
-                   → -> ⊸ ∀ All Type Word Copy ebox debox put take swap peek
+                   → -> ⊸ ∀ All Type Word Copy not ebox debox put take swap peek
                    i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
                    s32shr s32< s32<= s32> s32>=
                    u32shr u32< u32<= u32> u32>=))))

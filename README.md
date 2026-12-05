@@ -183,15 +183,20 @@ as hygienic `syntax-rules` prelude macros.
   multi-value bindings in order with an implicit `begin` body.
 - `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0`.
 - `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
-  matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum).
+  matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
 - `(match/box [eb expr] [pat body ...+] ...)` expands to `(let-values ([(eb val) (take expr)]) (match val [pat body ...+] ...))`,
   unboxing a `Box S` or `Box (⊕ ...)` into its reclaimed `EBox` and matching its payload in one step.
+  Because `match` and `match/box` bind one logical value per arm, use `let-values` with `take`
+  followed by `match/values` (e.g., `[() ...]` and `[(n) ...]`) when matching sums with 0-value (`1`)
+  or multi-value (`⊗`) arms such as `Box (⊕ 1 i32)`.
 
-> **Migration note**: The legacy fused heap-matching form `(match [eb expr] ...)`
-> in `chu/main` has been renamed to `(match/enum [eb expr] ...)`. Bare `match`
-> and `match/box` are now hygienic `syntax-rules` prelude macros in `chu/base`
-> (re-exported by `chu`), and `match/values`, `match/box`, and `match/enum` are
-> reserved identifiers.
+> **Migration note**: The legacy fused heap-matching form in `chu/main`
+> (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)
+> has been renamed to `(match/enum [eb expr] ...)`; nominal `enum` clients
+> should rename `match/box` to `match/enum` (since `match/box` now expands via
+> generic `take`). Bare `match` and `match/box` are now hygienic `syntax-rules`
+> prelude macros in `chu/base` (re-exported by `chu`), and `match/values`,
+> `match/box`, and `match/enum` are reserved identifiers.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/box`,

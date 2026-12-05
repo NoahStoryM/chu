@@ -1,17 +1,17 @@
-# Chu
+# PreRacket
 
 An experimental linear systems language built in Racket, targeting WebAssembly (WAT) linear memory.
 
-`Chu` explores whether a small, strictly linear core—centered on initialized boxes (`Box T`), empty write-once boxes (`EBox T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
+`PreRacket` explores whether a small, strictly linear core—centered on initialized boxes (`Box T` / `Boxof T`), empty write-once boxes (`EBox T` / `EBoxof T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
 
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang chu/kernel` → `#lang chu/base` → `#lang chu`) and per-layer operator tables.
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang preracket/kernel` → `#lang preracket/base` → `#lang preracket`) and per-layer operator tables.
 
 ## Context
 
 This repository is the concrete implementation sandbox for the design discussion in `ideal-computing/genesis#20`.
 
 - **`lang-c`** focuses on a minimal byte-addressed machine and C/Wasm backend.
-- **`chu`** focuses on linear ownership, destination-passing style (DPS), and static resource conservation above linear memory.
+- **`preracket`** focuses on linear ownership, destination-passing style (DPS), and static resource conservation above linear memory.
 
 ## Run the prototype
 
@@ -23,26 +23,26 @@ Racket and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
 raco test tests/
 ```
 
-Link the package to use `#lang chu`, then run the example to emit its WAT.
+Link the package to use `#lang preracket`, then run the example to emit its WAT.
 
 ```sh
 raco pkg install --auto --link "$(pwd)"
-racket examples/demo.rkt > /tmp/chu-demo.wat
-wat2wasm /tmp/chu-demo.wat -o /tmp/chu-demo.wasm
-wasm-interp /tmp/chu-demo.wasm --run-all-exports
+racket examples/demo.rkt > /tmp/preracket-demo.wat
+wat2wasm /tmp/preracket-demo.wat -o /tmp/preracket-demo.wasm
+wasm-interp /tmp/preracket-demo.wasm --run-all-exports
 ```
 
-Requiring a `#lang chu`, `#lang chu/base`, or `#lang chu/kernel` module from
+Requiring a `#lang preracket`, `#lang preracket/base`, or `#lang preracket/kernel` module from
 Racket provides `wat` as a string. All three tiers share a single compiler
 pipeline in `private/`: hygienic expansion (`private/expand.rkt`), core AST
 parsing (`private/ast.rkt`), type/kind/linearity checking (`private/check.rkt`),
 a single lowering pass (`private/lower.rkt`) producing a shared structured
 `wasm-module` IR (`private/wasm-ir.rkt`), and pure WAT serialization
-(`private/wat.rkt`). Programmatic callers can use `compile-chu` for WAT text,
-`compile-chu-wasm` for the lowered `wasm-module`, or `compile-chu-checked` for
+(`private/wat.rkt`). Programmatic callers can use `compile-preracket` for WAT text,
+`compile-preracket-wasm` for the lowered `wasm-module`, or `compile-preracket-checked` for
 the `checked-module` from `main.rkt` (each accepting an optional `#:tier` of
-`'kernel`, `'base`, or `'main`), alongside public forwarding modules `chu/wasm-ir`,
-`chu/eval`, and `chu/wat`. An independent source-level evaluator
+`'kernel`, `'base`, or `'main`), alongside public forwarding modules `preracket/wasm-ir`,
+`preracket/eval`, and `preracket/wat`. An independent source-level evaluator
 (`private/eval.rkt`, Path A)
 interprets `checked-module` directly over an abstract linear heap with dynamic
 ownership and zero-leak checks, using an explicit outcome algebra
@@ -55,38 +55,52 @@ and outputs are all `i32` scalars, including functions with zero inputs or
 multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 `nested-demo`.
 
-## Core Model (v0)
+## Core Model (v0.1.0)
 
 Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), built-in
 booleans (`Boolean`, with literals `#f` and `#t` lowered to `0` and `1`, distinct
 from `i32` and `2`, and not auto-exported as bare host scalars), handles
-(`Box A` and `EBox A`), and 1-field nominal `struct` wrappers whose single
+(`Box A` / `Boxof A` and `EBox A` / `EBoxof A`), and 1-field nominal `struct` wrappers whose single
 instantiated field is itself a `Word` (such as `(struct ascii ([code : i32]) #:type-name ASCII)`
 or `(struct owner ([ptr : (Box i32)]) #:type-name Owner)`) are Word types;
-finite sums like `2` and `Bool = (⊕ False True)` remain non-`Word`. Chu also
-supports 0+ field stack-passable nominal `struct`s, unboxed additive zero (`0`,
+finite sums like `2` and `Bool = (⊕ False True)` remain non-`Word`. PreRacket also
+supports 0+ field stack-passable nominal `struct`s, unboxed additive zero (`0` / `Nothing`,
 also written `(⊕)`), and unboxed n-ary additive sums (`(⊕ T0 T1 ... Tn-1)`),
 occupying `sum(slots(Fi))`, `0`, and `1 + max_i slots(Ti)` `i32` slots on the
 Wasm stack, respectively.
 
-Types use linear logic notation (`⊸`, `⊗`, `1`, `⊕`, `0`, `∀`), while terms
-follow Racket multi-value conventions (`values`, `let-values`, and prelude
-macros `let`, `let*`, `let*-values`, `begin`, `absurd`). All v0 first-order
-functions and primitives use linear arrows `(⊸ Arg ... Ret)`, where multiple
-inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)`. For zero inputs,
-use `(⊸ Ret)`, `(⊸ 1 Ret)`, or `(⊸ (⊗) Ret)`. For zero outputs, use `1` or
-`(⊗)` in the result position.
+Types support both compact mathematical notation (`→`, `⊗`, `1`, `⊕`, `0`, `∀`)
+and Typed Racket–aligned spellings (`->`, `Values`, `Void`, `Nothing`, `Boxof`,
+`EBoxof`, `All`), normalizing to the same canonical internal representation across
+all tiers (including `preracket/kernel`):
+
+| Typed Racket–Aligned | Mathematical / Canonical | Meaning |
+| :--- | :--- | :--- |
+| `(-> Arg ... Ret)` | `(→ Arg ... Ret)` | Reusable top-level function arrow (`⊸` is reserved for future one-shot linear closures) |
+| `(All (t ...) T)` | `(∀ (t ...) T)` | Word-polymorphic type scheme |
+| `(Boxof T)` | `(Box T)` | Linear initialized heap box handle |
+| `(EBoxof T)` | `(EBox T)` | Linear empty write-once heap box handle |
+| `(Values A B ...)` | `(⊗ A B ...)` | Multi-value channel (`(Values)` ≡ `1`, `(Values T)` ≡ `T`) |
+| `Void` | `1` | **0 return values** `(Values)` (note: unlike Racket's 1-value `(void)`) |
+| `Nothing` | `0` | Uninhabited bottom type / empty sum `(⊕)` |
+
+Terms follow Racket multi-value conventions (`values`, `let-values`, and prelude
+macros `let`, `let*`, `let*-values`, `begin`, `cond`, `not`, `and`, `or`, `absurd`). All v0.1 first-order
+functions and primitives use `(→ Arg ... Ret)` / `(-> Arg ... Ret)`, where multiple
+inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)` / `(Values ...)`. For zero inputs,
+use `(→ Ret)`, `(→ 1 Ret)`, `(→ Void Ret)`, or `(→ (⊗) Ret)`. For zero outputs, use `1`, `Void`, or
+`(Values)` / `(⊗)` in the result position.
 
 Internally, every function signature normalizes to a unified **Sum of Products (SOP)**
-form `(⊸ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...))`:
+form `(→ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...))`:
 
-- `0` normalizes to `(⊕)` (0 arms, 0 slots),
-- `1` normalizes to `(⊕ (⊗))` (1 tagless arm, 0 slots),
-- a single-arm product `(⊗ T0 ... Tn-1)` normalizes to `(⊕ (⊗ T0 ... Tn-1))`,
+- `0` / `Nothing` normalizes to `(⊕)` (0 arms, 0 slots),
+- `1` / `Void` normalizes to `(⊕ (⊗))` (1 tagless arm, 0 slots),
+- a single-arm product `(⊗ T0 ... Tn-1)` / `(Values T0 ... Tn-1)` normalizes to `(⊕ (⊗ T0 ... Tn-1))`,
 - a multi-arm sum `(⊕ Arm0 Arm1 ...)` (`n ≥ 2`) wraps each arm as `(⊗ ...)` without
   flattening nested sums or exponentially distributing independent parameters (for
-  example, `(⊸ (⊕ i32 1) i32 (⊕ i32 1))` normalizes to
-  `(⊸ (⊕ (⊗ (⊕ i32 1) i32)) (⊕ (⊗ i32) (⊗)))`).
+  example, `(→ (⊕ i32 1) i32 (⊕ i32 1))` normalizes to
+  `(→ (⊕ (⊗ (⊕ i32 1) i32)) (⊕ (⊗ i32) (⊗)))`).
 
 When an input SOP has 1 arm `(⊕ (⊗ T ...))`, `(define (f x ...) ...)` binds one
 parameter per `T` (0 parameters for `(⊕ (⊗))`). When an input SOP has 0 arms `(⊕)`
@@ -94,14 +108,14 @@ or `n ≥ 2` arms, `(define (f x) ...)` binds 1 parameter of type `0` or `(⊕ .
 Calls and returns follow the same convention.
 
 The checker stores callable signatures as `∀` schemes with explicit kinds, for example
-`(∀ ([t : Type]) (⊸ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀` schemes such as
-`(∀ (a) (∀ (b) (⊸ a b (⊗ b a))))` automatically flatten into a single binder list
+`(∀ ([t : Type]) (→ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀`/`All` schemes such as
+`(∀ (a) (∀ (b) (→ a b (⊗ b a))))` automatically flatten into a single binder list
 `(∀ ([a : Type] [b : Type]) ...)`. A monomorphic entry uses an empty binder list, as in
-`(∀ () (⊸ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `i32+`.
+`(∀ () (→ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `i32+`.
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Type` (default) | Word types in v0 | Exactly once |
+| `Type` (default) | Word types in v0.1 | Exactly once |
 | `Word` | Types that occupy one four-byte Wasm slot | Exactly once |
 | `Copy` | Copyable **Word** types (`i32`, `Boolean`, `[t : Copy]`) | May be used more than once or dropped |
 
@@ -121,52 +135,52 @@ distinct abstract type and can appear in annotations such as
 polymorphically recursive calls.
 
 Primitive declarations use the same compact arrow syntax as user signatures.
-When the primitive table is built, `(∀ (t) (⊸ (EBox t)))` expands to the
+When the primitive table is built, `(∀ (t) (→ (EBox t)))` expands to the
 `ebox` scheme above, and plain arrows are wrapped in an empty `∀`.
 
-| Primitive | Linear Type | Wasm Lowering |
+| Primitive | Type | Wasm Lowering |
 | :--- | :--- | :--- |
 | `ebox` | `(EBox T)` (statically known layout) | Reserve an empty block of `T`'s static size (`i32.const 1` sentinel with zero allocation for 0-slot ZSTs) |
-| `debox` | `(⊸ (EBox T) 1)` | Return an empty block to its size class (`drop` with zero memory traffic for 0-slot ZSTs) |
-| `put` | `(⊸ (EBox T) T ... (Box T))` | Store all canonical slots of stack-passable `T` at offsets `0, 4, ...` |
-| `take` | `(⊸ (Box T) (⊗ (EBox T) T))` | Load all slots of stack-passable `T`, returning `(EBox T)` and unpacked `T` |
-| `swap` | `(⊸ (Box T) T ... (⊗ (Box T) T))` | Load old slots, overwrite all canonical slots with new value, return `(ptr, old ...)` |
-| `peek` | `(⊸ (Box T) (⊗ (Box T) T))` (copyable `T`) | Copy a concrete `copyable-type?` payload alongside the original box handle |
+| `debox` | `(→ (EBox T) Void)` | Return an empty block to its size class (`drop` with zero memory traffic for 0-slot ZSTs) |
+| `put` | `(→ (EBox T) T ... (Box T))` | Store all canonical slots of stack-passable `T` at offsets `0, 4, ...` |
+| `take` | `(→ (Box T) (Values (EBox T) T))` | Load all slots of stack-passable `T`, returning `(EBox T)` and unpacked `T` |
+| `swap` | `(→ (Box T) T ... (Values (Box T) T))` | Load old slots, overwrite all canonical slots with new value, return `(ptr, old ...)` |
+| `peek` | `(→ (Box T) (Values (Box T) T))` (copyable `T`) | Copy a concrete `copyable-type?` payload alongside the original box handle |
 
 Trap-free Wasm 32-bit primitives operate on the single `i32` type with explicit
 sign-agnostic (`i32`), signed (`s32`), and unsigned (`u32`) prefixes; all shift
 counts wrap `mod 32` and all comparisons return `Boolean`:
 
-| Category | Primitives | Linear Type | Wasm Lowering |
+| Category | Primitives | Type | Wasm Lowering |
 | :--- | :--- | :--- | :--- |
-| **Sign-agnostic arithmetic** | `i32+`, `i32-`, `i32*` | `(⊸ i32 i32 i32)` | `i32.add`, `i32.sub`, `i32.mul` (32-bit wrapping) |
-| **Sign-agnostic bitwise** | `i32and`, `i32or`, `i32xor`, `i32shl` | `(⊸ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl` (`mod 32`) |
-| **Sign-agnostic equality** | `i32=`, `i32!=` | `(⊸ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
-| **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(⊸ i32 i32 i32)`; `(⊸ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
-| **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(⊸ i32 i32 i32)`; `(⊸ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
+| **Sign-agnostic arithmetic** | `i32+`, `i32-`, `i32*` | `(→ i32 i32 i32)` | `i32.add`, `i32.sub`, `i32.mul` (32-bit wrapping) |
+| **Sign-agnostic bitwise** | `i32and`, `i32or`, `i32xor`, `i32shl` | `(→ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl` (`mod 32`) |
+| **Sign-agnostic equality** | `i32=`, `i32!=` | `(→ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
+| **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
+| **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
 
 Copy-payload mutation such as `set-box` is derivable directly from `swap` (see
 the examples below).
 
 ### Core Forms vs. Prelude Macros
 
-Chu keeps a small core AST and defines its surface binding and sequencing forms
+PreRacket keeps a small core AST and defines its surface binding and sequencing forms
 as hygienic `syntax-rules` prelude macros.
 
 **Core Forms**:
 - Integer literals (`i32`), boolean literals (`#f`, `#t` of type `Boolean`), lexical variables, and first-order function/primitive calls.
-- `(values e ...)` returns zero or more values left to right; `(values)` produces `1`.
+- `(values e ...)` returns zero or more values left to right; `(values)` produces `1` / `Void`.
 - `(let-values ([(id ...) rhs]) body)` binds zero or more results of one
   expression and evaluates a single body.
 - `(if test then else)` requires a `Boolean` condition (`#t` takes `then`, `#f`
-  takes `else`); both branches must agree on Chu result types and incoming linear
+  takes `else`); both branches must agree on PreRacket result types and incoming linear
   consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
-  `(ann (ebox) (EBox i32))` or `(ann (values-at 0 7) (⊕ i32 1))`).
+  `(ann (ebox) (EBoxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
 - `((inst-at callee k T) arg ...)` explicitly instantiates the `k`-th remaining
   uninstantiated type parameter (0-based) of `callee` in call-head position,
   and composes by nesting `((inst-at (inst-at f 0 i32) 0 (Box i32)) x y)`.
-  Works on user `∀` functions, `ebox`/`debox` (any static-layout object type),
+  Works on user `∀`/`All` functions, `ebox`/`debox` (any static-layout object type),
   `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
   and polymorphic `struct`/`enum` operations (e.g. `((inst-at null 0 i32))`).
 - `(values-at k e ...)` constructs arm `k` (a static non-negative integer literal)
@@ -175,25 +189,25 @@ as hygienic `syntax-rules` prelude macros.
   than degrading to `values`).
 - `(match/values-at expr [(k pat ...) body ...+] ...)` eliminates an unboxed sum
   via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
-  additive zero `0` with 0 branches (`unreachable`). Uninhabited arms (`0`,
+  additive zero `0`/`Nothing` with 0 branches (`unreachable`). Uninhabited arms (`0`,
   `zero-factor?` products, or all-`0` sums) may be omitted and route directly
   to `unreachable` in `br_table`, enabling sparse custom tag layouts such as
-  `(⊕ 0 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
+  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
   variable binder or an arbitrarily nested irrefutable `struct` pattern
   `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
-- `(match/values expr [(pat ...) body ...+] ...)` (`chu/base` and `chu`) is
+- `(match/values expr [(pat ...) body ...+] ...)` (`preracket/base` and `preracket`) is
   type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
   total arms, supplying `K` branches automatically maps them in order to the `K`
   inhabited tags (skipping all uninhabited `0` padding arms), while supplying
   all `N` branches remains accepted for generic macros; `match`, `match/box`,
   `match-let*`, and `match-let*-values` automatically inherit this behavior.
-- `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`chu`)
+- `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`preracket`)
   destructures a `Box` of a nominal `enum` or `struct` while binding the
   reclaimed `EBox` in one fused dispatch (see below).
 
-**Prelude Macros** (`chu/base` and `chu`, expanded hygienically via `syntax-rules` before type checking):
+**Prelude Macros** (`preracket/base` and `preracket`, expanded hygienically via `syntax-rules` before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
-  final expression's results; every earlier expression must return `1`.
+  final expression's results; every earlier expression must return `1` / `Void`.
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
 - `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
   implicit `begin` body.
@@ -202,7 +216,10 @@ as hygienic `syntax-rules` prelude macros.
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.
-- `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0`.
+- `(not e)`, `(and e ...)`, `(or e ...)` provide boolean negation and
+  short-circuiting conjunction/disjunction over `Boolean` (`(and)` → `#t`,
+  `(or)` → `#f`; short-circuiting respects branch linearity).
+- `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0` / `Nothing`.
 - `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
   matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
 - `(match/box [eb expr] [pat body ...+] ...)` expands to `(let-values ([(eb val) (take expr)]) (match val [pat body ...+] ...))`,
@@ -216,37 +233,38 @@ as hygienic `syntax-rules` prelude macros.
   irrefutable patterns via `match/values` with an implicit `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
-> **Migration note**: The legacy fused heap-matching form in `chu/main`
+> **Migration note (`match/enum`)**: The legacy fused heap-matching form in `preracket/main`
 > (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)
 > has been renamed to `(match/enum [eb expr] ...)`; nominal `enum` clients
 > should rename `match/box` to `match/enum` (since `match/box` now expands via
 > generic `take`). Bare `match` and `match/box` are now hygienic `syntax-rules`
-> prelude macros in `chu/base` (re-exported by `chu`), and `match/values`,
+> prelude macros in `preracket/base` (re-exported by `preracket`), and `match/values`,
 > `match/box`, and `match/enum` are reserved identifiers.
 
-> **Migration note (`Boolean` & 32-bit primitives)**: Legacy `+`, `-`, and `<`
+> **Migration note (`Boolean`, `→`, & 32-bit primitives)**: Legacy `+`, `-`, and `<`
 > have been replaced by `i32+`, `i32-`, and `s32<` (alongside the rest of the
 > `i32*`/`s32*`/`u32*` Wasm 32-bit primitive suite). Because `if` now requires a
 > `Boolean` condition and comparisons return `Boolean`, rewrite existing integer
 > truth tests as `(if (i32!= n 0) ...)` and old `0`/`1` comparison results as
-> `(if (s32< a b) 1 0)`.
+> `(if (s32< a b) 1 0)`. Top-level reusable function signatures now use `→` or `->`
+> (with `⊸` reserved for future one-shot linear closures).
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,
 `match/values`, `match/values-at`, and `match/enum` bodies desugar like `begin`.
 
-### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
+### Unboxed Additive Sums (`⊕`) and Additive Zero (`0` / `Nothing`)
 
-- `0` (also written `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
-  constructor, distinct from `1` / `(values)`). Eliminating `e : 0` via
+- `0` (also written `Nothing` or `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
+  constructor, distinct from `1` / `Void` / `(values)`). Eliminating `e : 0` via
   `(match/values-at e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
   vacuously satisfied on that path.
 - `(⊕ T)` normalizes to `T` (tagless 1-ary sum).
 - `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
   `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
-  reorders `0` arms—so `0` acts as uninhabited tag padding for sparse custom tag
+  reorders `0` arms—so `0` / `Nothing` acts as uninhabited tag padding for sparse custom tag
   layouts (e.g., `(define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))` places `i32`
   at tag `2` and `Box i32` at tag `5`, while `match/values-at` and `match`
   omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
@@ -261,13 +279,13 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
   eliminate with `match/values-at`.
 
 ```racket
-#lang chu/base
+#lang preracket/base
 
 (struct false () #:type-name False)
 (struct true () #:type-name True)
 (define-type Bool (⊕ False True))
 
-(: bool->i32 (⊸ Bool i32))
+(: bool->i32 (→ Bool i32))
 (define (bool->i32 b)
   (match b
     [(false) 0]
@@ -275,9 +293,9 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 
 (struct nil () #:type-name Nil)
 (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
-(define-type (Listof a) (Box (⊕ Nil (Cons a))))
+(define-type (Listof a) (Boxof (⊕ Nil (Cons a))))
 
-(: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (match/box [eb xs]
     [(nil)      (debox eb) acc]
@@ -291,21 +309,22 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 `inst-at`, `Box`/`EBox`, `⊗`, `⊕`, `struct` fields, and `enum` variants):
 
 - Nullary: `(define-type Int i32)`
-- Parameterized: `(define-type (Option a) (⊕ a 1))`
+- Parameterized: `(define-type (Option a) (⊕ a Void))`
 - Aliases may reference each other in any order and mutually reference nominal
-  `struct`/`enum` types (e.g., `(define-type (Listof a) (Box (List-Node a)))`
+  `struct`/`enum` types (e.g., `(define-type (Listof a) (Boxof (List-Node a)))`
   with `(enum (a) List-Node (null) (cons a (Listof a)))`), while direct or
   indirect alias-only cycles are rejected.
 
-### Hygienic Macros (`define-syntax` / `syntax-rules`)
+### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules`)
 
-Modules in `#lang chu` can define top-level hygienic macros with
-`(define-syntax name (syntax-rules (literal ...) clause ...))`, reusing Racket's
+Modules in `#lang preracket/base` and `#lang preracket` can define top-level hygienic macros with
+`(define-syntax name (syntax-rules (literal ...) clause ...))` or the single-clause shorthand
+`(define-syntax-rule (name pat ...) template)`, reusing Racket's
 `syntax-rules` transformer and lexical scope system (`...` and `_` are bound at
 phase 1):
 
 - Top-level macros may reference each other in any order (forward and mutual
-  references are supported).
+  references are supported across both `define-syntax` and `define-syntax-rule`).
 - Macro-introduced binders are hygienically α-renamed so they never capture
   caller variables or collide across repeated invocations; free identifiers in a
   template cannot capture caller locals.
@@ -314,15 +333,13 @@ phase 1):
   point to either the offending macro argument or the invoking macro call site.
 
 ```racket
-#lang chu
+#lang preracket
 
-(define-syntax update-box
-  (syntax-rules ()
-    [(_ b val-var expr)
-     (let*-values ([(eb val-var) (take b)])
-       (put eb expr))]))
+(define-syntax-rule (update-box b val-var expr)
+  (let*-values ([(eb val-var) (take b)])
+    (put eb expr)))
 
-(: inc-twice (⊸ (Box i32) (Box i32)))
+(: inc-twice (→ (Boxof i32) (Boxof i32)))
 (define (inc-twice b)
   (let* ([b (update-box b v (i32+ v 1))]
          [b (update-box b v (i32+ v 1))])
@@ -335,7 +352,7 @@ Top-level `struct` declarations define stack-passable nominal product types
 with **0 or more fields**. The type name defaults to the constructor name and
 can be overridden with `#:type-name`. Write a monomorphic type as `Point` (or
 0-field `Nil`, `False`, `True`) and a polymorphic instance as `(Pair i32 (Box i32))`.
-Structure parameters use the same kind binders as `∀`. Each field must be a
+Structure parameters use the same kind binders as `∀`/`All`. Each field must be a
 single-value inhabited stack-passable type (`Word`, nested nominal `struct`,
 `⊕`, finite type `n ≥ 2`, or `Box`/`EBox` handle; wrap 0-slot or multi-slot
 payloads in a nominal `struct` such as `Nil` or `Point` rather than using
@@ -343,7 +360,7 @@ bare `1` or `⊗` fields). Pure-inline cycles across `struct` fields, `define-ty
 aliases, `⊗`, and `⊕` arms are rejected, while boxed recursion such as
 `(define-type (Listof a) (Box (⊕ Nil (Cons a))))` is allowed.
 
-A nominal `struct` is always 1 logical Chu value with inline stack width
+A nominal `struct` is always 1 logical PreRacket value with inline stack width
 `type-slots(S) = sum(type-slots(Fi))` (0 Wasm slots for 0-field `Nil`, `False`,
 `True`), copyable iff every instantiated field is copyable, and distinct from
 structural `1` or other nominal structs (so `(define-type Bool (⊕ False True))`
@@ -363,7 +380,7 @@ Each constructor `s` generates these operations for its declared type `S`:
 | Operation | Effect |
 | :--- | :--- |
 | `s` | Construct a stack value of type `S` from its fields (zero heap allocation) |
-| `s->values` | Unpack a stack value of type `S` into `(⊗ F0 ... Fn-1)` (or `1` for 0 fields) |
+| `s->values` | Unpack a stack value of type `S` into `(Values F0 ... Fn-1)` (or `Void` for 0 fields) |
 | `s-put` | Consume `EBox S` and the fields, then return `Box S` |
 | `s-take` | Consume `Box S` and return `EBox S` followed by all fields |
 | `s-swap-field` | Consume the box and a replacement value, then return the box and the old field |
@@ -371,15 +388,15 @@ Each constructor `s` generates these operations for its declared type `S`:
 | `s-set-field` | Overwrite the field and return the box |
 
 Read and overwrite operations are available for concrete copyable fields (such
-as `i32`, `Nil`, `Point`, `Bool`) and type parameter fields (requiring `Copy` on
+as `i32`, `Boolean`, `Nil`, `Point`, `Bool`) and type parameter fields (requiring `Copy` on
 that parameter). Concrete linear fields support swaps and whole-block moves.
 Calls evaluate arguments left to right before writing, including 0-slot
 side-effecting expressions.
 
 `ebox` and `debox` accept any valid heap object with a statically known layout:
-Word types, `1` (unit), `(⊗ ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
+Word types, `1` / `Void`, `(⊗ ...)` / `(Values ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
 bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`),
-and nominal structures and enums. Zero-slot payloads (`1`, 0-slot nominal
+and nominal structures and enums. Zero-slot payloads (`1` / `Void`, 0-slot nominal
 `struct`s such as `Nil`/`False`/`True`, 0-slot products, and tagless
 single-variant 0-field `enum`s such as `(enum Unit (unit))`) require **zero heap
 allocation and zero memory traffic**: `ebox` / `(unit)` emit the 1-Word sentinel
@@ -387,7 +404,7 @@ allocation and zero memory traffic**: `ebox` / `(unit)` emit the 1-Word sentinel
 sentinel handle through with zero loads or stores—supporting unlimited live ZST
 handles while remaining strictly linear 1-Word values compatible with `∀ (t)` and
 Path A's dynamic linearity/zero-leak oracle. `Box 0` and `EBox 0` (and `⊗`
-containing `0`) remain disallowed in v0, while inhabited sums like
+containing `0`) remain disallowed in v0.1, while inhabited sums like
 `(Box (⊕ 0 i32))` are valid.
 `put`, `take`, `swap`, and `peek` work on any stack-passable payload (`Word`,
 `1`, `⊗`, `⊕`, and nominal `struct`, still rejecting nominal `enum`), unpacking
@@ -440,24 +457,24 @@ an implicit `begin`, consumes its own linear bindings, and agrees with the
 other branches on both outer linear consumption and result types.
 
 ```racket
-#lang chu
+#lang preracket
 
-(define-type (Listof a) (Box (List-Node a)))
+(define-type (Listof a) (Boxof (List-Node a)))
 (enum (a) List-Node (null) (cons a (Listof a)))
 
-(: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All (a) (→ (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (match/enum [eb xs]
     [(null)           (debox eb) acc]
     [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
-(: free-list (∀ ([a : Copy]) (⊸ (Listof a) 1)))
+(: free-list (All ([a : Copy]) (→ (Listof a) Void)))
 (define (free-list xs)
   (match/enum [eb xs]
     [(null)           (debox eb)]
     [(cons head tail) (debox eb) (free-list tail)]))
 
-(: reverse-demo (⊸ 1))
+(: reverse-demo (→ Void))
 (define (reverse-demo)
   (free-list (rev-onto (cons 2 (cons 5 (cons 9 ((inst-at null 0 i32)))))
                        (cons 7 ((inst-at null 0 i32))))))
@@ -469,17 +486,17 @@ cons shells in place and freeing the input's null shell.
 ## Example Functions
 
 ```racket
-#lang chu
+#lang preracket
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
 (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
-(: point-sum (⊸ (Box Point) i32))
+(: point-sum (→ (Box Point) i32))
 (define (point-sum p)
   (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)]))
 
-(: point-demo (⊸ (⊗ i32 i32)))
+(: point-demo (→ (Values i32 i32)))
 (define (point-demo)
   (let*-values ([(p) (point-put (ann (ebox) (EBox Point)) 3 4)]
                 [(p old) (point-swap-x p 5)]
@@ -489,38 +506,38 @@ cons shells in place and freeing the input's null shell.
     (debox eb)
     (values x final-x)))
 
-(: box (∀ (t) (⊸ t (Box t))))
+(: box (∀ (t) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (∀ ([t : Type]) (⊸ (Box t) t)))
+(: unbox (∀ ([t : Type]) (→ (Box t) t)))
 (define (unbox b)
   (let-values ([(eb v) (take b)])
     (begin (debox eb) v)))
 
-(: set-box (∀ ([t : Copy]) (⊸ (Box t) t (Box t))))
+(: set-box (∀ ([t : Copy]) (→ (Box t) t (Box t))))
 (define (set-box b v)
   (let-values ([(b2 _old) (swap b v)])
     b2))
 
-(: inc-box (⊸ (Box i32) (Box i32)))
+(: inc-box (→ (Box i32) (Box i32)))
 (define (inc-box b)
   (let-values ([(eb v) (take b)])
     (put eb (i32+ v 1))))
 
-(: put-abs (⊸ (EBox i32) i32 (Box i32)))
+(: put-abs (→ (EBox i32) i32 (Box i32)))
 (define (put-abs eb x)
   (if (s32< x 0)
       (put eb (i32- 0 x))
       (put eb x)))
 
-(: replace-inner (⊸ (Box (Box i32)) (Box i32) (Box (Box i32))))
+(: replace-inner (→ (Box (Box i32)) (Box i32) (Box (Box i32))))
 (define (replace-inner outer new-inner)
   (let*-values ([(outer2 old-inner) (swap outer new-inner)]
                 [(eb _v) (take old-inner)])
     (debox eb)
     outer2))
 
-(: nested-demo (⊸ i32))
+(: nested-demo (→ i32))
 (define (nested-demo)
   (unbox (unbox (replace-inner (box (box 11)) (box 23)))))
 ```
@@ -532,12 +549,12 @@ cons shells in place and freeing the input's null shell.
 3. **Nested linear ownership (`replace-inner`)**: Swap a `Box i32` inside a `Box (Box i32)` and explicitly `take` + `debox` the displaced inner box, ensuring nested linear resources cannot be silently overwritten or leaked.
 4. **Compile-time rejection suite**: Reject deboxing a full `Box`, reading an `EBox`, peeking a non-scalar `Box (Box i32)`, leaking a handle, aliasing the same `Box` in `swap`, and mismatched branch consumption.
 
-## Explicit Non-Goals for v0
+## Explicit Non-Goals for v0.1
 
 - Splitting an empty box into independently owned field empty boxes
 - Full classical linear logic (`⅋` / general linear continuations $A^\perp$)
-- Separate non-linear function type `→`, first-class closures, and LNL / GC hosting
+- One-shot linear closures (`⊸`), first-class closures, and LNL / GC hosting
 - Region-indexed empty boxes (`EBox r T`) for TRMC list construction
 - General borrow checking or shared read-only views
 
-These will be evaluated only after the `Box`/`EBox` linear memory core is working and verified against WAT output.
+These will be evaluated after the v0.1 `Box`/`EBox` linear memory core.

@@ -81,7 +81,7 @@
      (define storage
        (if tagged?
            (layout (* 4 (add1 arity)) 4 (cons 0 (variant-field-offsets arity #t)))
-           (layout (max 4 (* 4 arity)) 4 (variant-field-offsets arity #f))))
+           (layout (* 4 arity) 4 (variant-field-offsets arity #f))))
      (declaration #f (nominal (declaration-name name) bindings storage 'enum #f) variants source)]
     [_ (raise-syntax-error 'chu "expected (enum [parameters] Name (variant Type ...) ...)" source)]))
 
@@ -182,7 +182,7 @@
 
   ;; Pass 2c: Now that all struct fields are populated and acyclic, run deferred
   ;; inhabitedness and nominal kind checks (independent of declaration order), then
-  ;; compute static heap layouts (prefix-sum slot offsets, 4-byte minimum bucket).
+  ;; compute static heap layouts (prefix-sum slot offsets; 0-byte ZST layout for 0-slot structs).
   (for ([decl (in-list struct-decls)])
     (define head (declaration-head decl))
     (define bindings (nominal-bindings head))
@@ -197,7 +197,7 @@
     (define field-types (nominal-fields head))
     (define total-slots (for/sum ([t (in-list field-types)]) (type-slots t type-names)))
     (define offsets (for/list ([i (in-range total-slots)]) (* 4 i)))
-    (set-nominal-layout! head (layout (max 4 (* 4 total-slots)) 4 offsets)))
+    (set-nominal-layout! head (layout (* 4 total-slots) 4 offsets)))
 
   ;; Validate define-type aliases now that all struct fields and layouts are known.
   (validate-type-aliases aliases nominals)

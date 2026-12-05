@@ -5,7 +5,7 @@
 (provide nominal-declaration? parse-nominals (struct-out nominal-operation)
          (struct-out variant) variant-ref variant-field-types variant-field-offsets)
 
-(struct nominal-operation (scheme action layout offset tag) #:transparent)
+(struct nominal-operation (scheme action layout offset tag field-index) #:transparent)
 ;; A struct or single-variant enum is a single alternative with no tag word.
 (struct variant (name tag fields) #:transparent)
 (struct declaration (ctor head members source))
@@ -107,14 +107,15 @@
     (define box `(Box ,object))
     (define ebox `(EBox ,object))
     (define (register! name action inputs outputs #:offset [offset #f]
-                       #:bindings [parameters bindings] #:tag [tag #f])
+                       #:bindings [parameters bindings] #:tag [tag #f]
+                       #:field-index [field-index #f])
       (when (or (reserved-name? name) (hash-has-key? operations name)
                 (hash-has-key? aliases name)
                 (and (hash-has-key? nominals name)
                      (not (and (eq? name ctor) (eq? (hash-ref nominals name) head)))))
         (raise-syntax-error 'chu (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (⊸ (⊕ (⊗ ,@inputs)) (⊕ (⊗ ,@outputs)))))
-      (hash-set! operations name (nominal-operation scheme action storage offset tag)))
+      (hash-set! operations name (nominal-operation scheme action storage offset tag field-index)))
     (define tagged? (>= (length members) 2))
     (define alternatives
       (if ctor
@@ -150,17 +151,17 @@
   (register! ctor 'construct field-types (list box))
   (register! (operation-name "put") 'put (cons ebox field-types) (list box))
   (register! (operation-name "take") 'take (list box) (cons ebox field-types))
-  (for ([field (in-list fields)] [offset (in-list (layout-offsets storage))])
+  (for ([field (in-list fields)] [offset (in-list (layout-offsets storage))] [idx (in-naturals)])
     (define field-name (car field))
     (define type (cdr field))
     (register! (operation-name (format "swap-~a" field-name)) 'swap (list box type) (list box type)
-               #:offset offset)
+               #:offset offset #:field-index idx)
     (when (symbol? type)
       (define parameters
         (for/list ([binding (in-list bindings)])
           (if (eq? (car binding) type) `(,type : Copy) binding)))
       (register! (operation-name field-name) 'read (list box) (list box type)
-                 #:offset offset #:bindings parameters)
+                 #:offset offset #:bindings parameters #:field-index idx)
       (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
-                 #:offset offset #:bindings parameters)))
+                 #:offset offset #:bindings parameters #:field-index idx)))
   (variant ctor #f field-types))

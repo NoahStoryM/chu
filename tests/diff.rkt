@@ -6,8 +6,8 @@
 ;;   - Path A (eval.rkt): independent source-level interpreter over checked-module
 ;;     with an unbounded abstract linear heap and dynamic ownership/zero-leak checks.
 ;;   - Path C (lower.rkt → wat.rkt → WABT): lowered wasm-module serialized to WAT,
-;;     assembled with wat2wasm, validated with wasm-validate, and executed with
-;;     wasm-interp --run-all-exports.
+;;     assembled with wat2wasm, validated with wasm-validate, and executed per
+;;     zero-arg export on a fresh instance via wasm-interp -r <export>.
 ;;   - Outcomes are compared in the explicit 4-way algebra:
 ;;       (eval-ok (list i32-bits ...)) | (eval-trap 'unreachable) | (eval-limit 'fuel)
 ;;     with source rejection checked separately before evaluation.
@@ -27,6 +27,7 @@
          "../eval.rkt"
          "../lower.rkt"
          "../main.rkt"
+         "../structs.rkt"
          "../wasm-ir.rkt"
          "../wat.rkt"
          "enum-programs.rkt"
@@ -70,7 +71,17 @@
         (cons name (eval-ok vals))])]
     [_ (fail-check (format "unexpected wasm-interp output line: ~a" line))]))
 
+;; Assemble and validate once, then run each zero-arg export in its own fresh
+;; wasm-interp instance so Path C matches Path A's fresh-instance contract.
 (define (run-path-c-module wat2wasm wasm-validate wasm-interp mod)
+  (define func-by-id
+    (for/hasheq ([fn (in-list (wasm-module-functions mod))])
+      (values (wasm-func-id fn) fn)))
+  (define zero-arg-exports
+    (for/list ([exp (in-list (wasm-module-exports mod))]
+               #:when (and (eq? (wasm-export-kind exp) 'func)
+                           (null? (wasm-func-params (hash-ref func-by-id (wasm-export-id exp))))))
+      (wasm-export-name exp)))
   (define dir (make-temporary-file "chu-diff-~a" 'directory))
   (define text-path (build-path dir "program.wat"))
   (define binary-path (build-path dir "program.wasm"))
@@ -80,8 +91,13 @@
       (display-to-file (wasm-module->wat mod) text-path)
       (run-tool wat2wasm text-path "-o" binary-path)
       (when wasm-validate (run-tool wasm-validate binary-path))
-      (define output (run-tool wasm-interp "-V" "200000" "--run-all-exports" binary-path))
-      (map parse-wabt-line (filter non-empty-string? (string-split output "\n"))))
+      (for/list ([name (in-list zero-arg-exports)])
+        (define output
+          (run-tool wasm-interp "-V" "200000" "-r" name binary-path))
+        (define lines (filter non-empty-string? (string-split output "\n")))
+        (unless (= (length lines) 1)
+          (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
+        (parse-wabt-line (car lines))))
     (λ () (delete-directory/files dir))))
 
 (define (compare-a-vs-c checked mod wat2wasm wasm-validate wasm-interp)
@@ -90,7 +106,7 @@
   (values (equal? a-results c-results) a-results c-results))
 
 ;; Shared fixtures covering unboxed sums, generalized Box/EBox, inst-at, define-type,
-;; finite naturals, wrapping i32 arithmetic, and hygienic syntax-rules macros.
+;; finite naturals, wrapping i32 arithmetic, hygienic macros, and fresh-instance page budgets.
 (define sum-diff-program
   '((: box (∀ (t) (⊸ t (Box t))))
     (define (box v) (put (ebox) v))
@@ -205,6 +221,41 @@
               (< -1 0)
               (< -2147483648 2147483647)))))
 
+;; Each export peaks at 33,120 bytes in a distinct bucket (2,760 × 12B and 4,140 × 8B).
+;; Together they exceed the 65,536-byte Wasm page if an instance is reused across exports,
+;; but each fits comfortably when Path C instantiates a fresh Wasm instance per export.
+(define fresh-instance-budget-program
+  `((struct triple ([a : i32] [b : i32] [c : i32]) #:type-name Triple)
+    (struct pair2 ([a : i32] [b : i32]) #:type-name Pair2)
+
+    (: hold-12 (⊸ i32 i32))
+    (define (hold-12 n)
+      (if n
+          (let*-values (,@(for/list ([i (in-range 20)])
+                            `((,(string->symbol (format "t~a" i))) (ann (ebox) (EBox Triple))))
+                        [(r) (hold-12 (- n 1))])
+            ,@(for/list ([i (in-range 20)])
+                `(debox ,(string->symbol (format "t~a" i))))
+            r)
+          12))
+
+    (: hold-8 (⊸ i32 i32))
+    (define (hold-8 n)
+      (if n
+          (let*-values (,@(for/list ([i (in-range 30)])
+                            `((,(string->symbol (format "p~a" i))) (ann (ebox) (EBox Pair2))))
+                        [(r) (hold-8 (- n 1))])
+            ,@(for/list ([i (in-range 30)])
+                `(debox ,(string->symbol (format "p~a" i))))
+            r)
+          8))
+
+    (: alloc-12-probe (⊸ i32))
+    (define (alloc-12-probe) (hold-12 138))
+
+    (: alloc-8-probe (⊸ i32))
+    (define (alloc-8-probe) (hold-8 138))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -274,10 +325,13 @@ SOURCE
                   `(("alias-fin-probe" . ,(eval-ok '(42 21 35)))))
     (check-equal? (eval-chu-exports (compile-datums-checked wrapping-i32-diff-program))
                   `(("wrap-probe" . ,(eval-ok '(-2147483648 -1 1 1)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked fresh-instance-budget-program))
+                  `(("alloc-12-probe" . ,(eval-ok '(12)))
+                    ("alloc-8-probe" . ,(eval-ok '(8)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
-  (test-case "Path A distinguishes traps, fuel limits, and dynamic linearity/leak violations"
+  (test-case "Path A distinguishes traps, fuel limits, and dynamic linearity/leak/generation violations"
     ;; 1. Unreachable trap on 0-arm match/values-at (absurd).
     (define trap-checked
       (compile-datums-checked
@@ -335,7 +389,78 @@ SOURCE
     (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-chu-export dbl-free-mod 'double-free) (eval-trap 'ownership))
 
-    ;; 5. Direct 0-arm match/values-at traps with 'unreachable.
+    ;; 5. Retired handle after full → empty → full cycle must still trap 'ownership.
+    (define b-var (binding 'b #f))
+    (define eb2-var (binding 'eb2 #f))
+    (define v1-var (binding 'v1 #f))
+    (define b2-var (binding 'b2 #f))
+    (define eb3-var (binding 'eb3 #f))
+    (define v2-var (binding 'v2 #f))
+    (define retired-cycle-def
+      (definition 'retired-cycle '()
+                  '(∀ () (⊸ (⊕ (⊗)) (⊕ (⊗ i32))))
+                  (expression
+                   `(let-values (,b-var)
+                                ,(expression `(call put (,(expression '(call ebox ()) #f)
+                                                         ,(expression '(const 10) #f)))
+                                             #f)
+                                ,(expression
+                                  `(let-values (,eb2-var ,v1-var)
+                                               ,(expression `(call take (,(expression `(var ,b-var) #f))) #f)
+                                               ,(expression
+                                                 `(let-values (,b2-var)
+                                                              ,(expression `(call put (,(expression `(var ,eb2-var) #f)
+                                                                                       ,(expression '(const 20) #f)))
+                                                                           #f)
+                                                              ,(expression
+                                                                `(let-values (,eb3-var ,v2-var)
+                                                                             ,(expression `(call take (,(expression `(var ,b-var) #f))) #f)
+                                                                             ,(expression
+                                                                               `(let-values ()
+                                                                                            ,(expression `(call debox (,(expression `(var ,eb3-var) #f))) #f)
+                                                                                            ,(expression `(var ,v2-var) #f))
+                                                                               #f))
+                                                                #f))
+                                                 #f))
+                                  #f))
+                   #f)
+                  #f))
+    (define retired-cycle-mod
+      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (check-equal? (eval-chu-export retired-cycle-mod 'retired-cycle) (eval-trap 'ownership))
+
+    ;; 6. Retired handle after peek (same handle kind) must also trap 'ownership.
+    (define bp-var (binding 'bp #f))
+    (define bp2-var (binding 'bp2 #f))
+    (define vp-var (binding 'vp #f))
+    (define retired-peek-def
+      (definition 'retired-peek '()
+                  '(∀ () (⊸ (⊕ (⊗)) (⊕ (⊗ i32))))
+                  (expression
+                   `(let-values (,bp-var)
+                                ,(expression `(call put (,(expression '(call ebox ()) #f)
+                                                         ,(expression '(const 10) #f)))
+                                             #f)
+                                ,(expression
+                                  `(let-values (,bp2-var ,vp-var)
+                                               ,(expression `(call peek (,(expression `(var ,bp-var) #f))) #f)
+                                               ,(expression
+                                                 `(let-values (,eb3-var ,v2-var)
+                                                              ,(expression `(call take (,(expression `(var ,bp-var) #f))) #f)
+                                                              ,(expression
+                                                                `(let-values ()
+                                                                             ,(expression `(call debox (,(expression `(var ,eb3-var) #f))) #f)
+                                                                             ,(expression `(var ,v2-var) #f))
+                                                                #f))
+                                                 #f))
+                                  #f))
+                   #f)
+                  #f))
+    (define retired-peek-mod
+      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (check-equal? (eval-chu-export retired-peek-mod 'retired-peek) (eval-trap 'ownership))
+
+    ;; 7. Direct 0-arm match/values-at traps with 'unreachable.
     (define absurd-def
       (definition 'hit-absurd '()
                   '(∀ () (⊸ (⊕ (⊗)) (⊕ (⊗ i32))))
@@ -367,6 +492,7 @@ SOURCE
              (cons "generalized-box-diff-program" (compile-datums-checked generalized-box-diff-program))
              (cons "alias-fin-diff-program" (compile-datums-checked alias-fin-diff-program))
              (cons "wrapping-i32-diff-program" (compile-datums-checked wrapping-i32-diff-program))
+             (cons "fresh-instance-budget-program" (compile-datums-checked fresh-instance-budget-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])
@@ -379,7 +505,7 @@ SOURCE
                      (format "A ↔ C mismatch on ~a:\n  Path A: ~s\n  Path C: ~s"
                              label a-res c-res))))
 
-     (test-case "A ↔ C differential harness catches a deliberate spec-valid lowering mutation"
+     (test-case "A ↔ C differential harness catches a deliberate spec-valid return-slot mutation"
        (define checked
          (compile-datums-checked
           '((: swap-probe (⊸ (⊗ i32 i32)))
@@ -390,7 +516,6 @@ SOURCE
                 (debox eb)
                 (values old new))))))
        (define valid-mod (lower-to-wasm checked))
-       ;; Sanity check: unmutated lowering agrees with Path A.
        (define-values (unmutated-ok? _a0 _c0)
          (compare-a-vs-c checked valid-mod wat2wasm wasm-validate wasm-interp))
        (check-true unmutated-ok?)
@@ -402,7 +527,6 @@ SOURCE
            (cond
              [(eq? (wasm-func-id fn) '$f0)
               (match-define (wasm-func id params results locals body) fn)
-              ;; Replace trailing ((local.get a) (local.get b)) with ((local.get b) (local.get a)).
               (define n (length body))
               (define prefix (take body (- n 2)))
               (define last-two (drop body (- n 2)))
@@ -413,11 +537,37 @@ SOURCE
                       (wasm-module-globals valid-mod)
                       mutated-funcs
                       (wasm-module-exports valid-mod)))
-       ;; The mutated module must still assemble & validate in WABT, yet fail A ↔ C equality.
        (define-values (mutated-ok? a-res c-res)
          (compare-a-vs-c checked mutated-mod wat2wasm wasm-validate wasm-interp))
        (check-false mutated-ok?)
        (check-equal? a-res `(("swap-probe" . ,(eval-ok '(10 20)))))
-       (check-equal? c-res `(("swap-probe" . ,(eval-ok '(20 10))))))]
+       (check-equal? c-res `(("swap-probe" . ,(eval-ok '(20 10))))))
+
+     (test-case "A ↔ C differential harness catches a deliberate struct field-offset mutation"
+       (define checked
+         (compile-datums-checked
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: read-y (⊸ i32))
+            (define (read-y)
+              (let*-values ([(p) (point 11 42)]
+                            [(p y) (point-y p)]
+                            [(eb _x _y) (point-take p)])
+                (debox eb)
+                y)))))
+       ;; Mutate point-y's byte offset from 4 to 0 while keeping declaration field-index = 1.
+       (match-define (checked-module defs ops variants results dead) checked)
+       (match-define (nominal-operation scheme action storage _offset tag field-index)
+         (hash-ref ops 'point-y))
+       (define mutated-ops
+         (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
+                   'point-y
+                   (nominal-operation scheme action storage 0 tag field-index)))
+       (define mutated-checked (checked-module defs mutated-ops variants results dead))
+       (define mutated-mod (lower-to-wasm mutated-checked))
+       (define-values (agree? a-res c-res)
+         (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
+       (check-false agree?)
+       (check-equal? a-res `(("read-y" . ,(eval-ok '(42)))))
+       (check-equal? c-res `(("read-y" . ,(eval-ok '(11))))))]
     [else
      (eprintf "Skipping A ↔ C WABT differential checks: wat2wasm and wasm-interp are required.\n")]))

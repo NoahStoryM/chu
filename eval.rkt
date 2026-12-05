@@ -24,11 +24,15 @@
 (struct eval-limit (kind) #:transparent)
 
 ;; Abstract runtime values (strictly independent of Wasm slot/byte representation).
-(struct box-val (id) #:transparent)
-(struct ebox-val (id) #:transparent)
+;; Every linear handle carries a monotonic generation token so retired handles
+;; cannot become valid again if the same cell cycles through empty and full.
+(struct box-val (id gen) #:transparent)
+(struct ebox-val (id gen) #:transparent)
 (struct sum-val (tag payload) #:transparent)
 
-;; Abstract linear heap cell payloads.
+;; Abstract linear heap cell with generation counter and state:
+;;   state : 'empty | (full payload) | 'freed
+(struct heap-cell (gen state) #:transparent)
 (struct full (payload) #:transparent)
 (struct stack-payload (values) #:transparent)
 (struct nominal-payload (variant fields) #:transparent)
@@ -64,10 +68,6 @@
   (if tag
       (findf (λ (v) (eqv? (variant-tag v) tag)) variants)
       (car variants)))
-
-(define (nominal-op-field-index op)
-  (define offsets (layout-offsets (nominal-operation-layout op)))
-  (index-of offsets (nominal-operation-offset op)))
 
 (define (sum-result-type? type)
   (or (match type [`(⊕ ,_ ...) #t] [_ #f])
@@ -113,21 +113,39 @@
     (define (alloc-empty!)
       (define id next-id)
       (set! next-id (add1 next-id))
-      (hash-set! heap id 'empty)
-      (ebox-val id))
+      (hash-set! heap id (heap-cell 0 'empty))
+      (ebox-val id 0))
+
+    (define (alloc-full! payload)
+      (define id next-id)
+      (set! next-id (add1 next-id))
+      (hash-set! heap id (heap-cell 0 (full payload)))
+      (box-val id 0))
 
     (define (require-empty! val)
       (unless (ebox-val? val) (trap! 'ownership))
       (define id (ebox-val-id val))
-      (unless (eq? (hash-ref heap id #f) 'empty) (trap! 'ownership))
-      id)
+      (define cell (hash-ref heap id #f))
+      (unless (and cell
+                   (= (heap-cell-gen cell) (ebox-val-gen val))
+                   (eq? (heap-cell-state cell) 'empty))
+        (trap! 'ownership))
+      (values id (heap-cell-gen cell)))
 
     (define (require-full! val)
       (unless (box-val? val) (trap! 'ownership))
       (define id (box-val-id val))
       (define cell (hash-ref heap id #f))
-      (unless (full? cell) (trap! 'ownership))
-      (values id (full-payload cell)))
+      (unless (and cell
+                   (= (heap-cell-gen cell) (box-val-gen val))
+                   (full? (heap-cell-state cell)))
+        (trap! 'ownership))
+      (values id (heap-cell-gen cell) (full-payload (heap-cell-state cell))))
+
+    (define (advance-cell! id gen next-state)
+      (define next-gen (add1 gen))
+      (hash-set! heap id (heap-cell next-gen next-state))
+      next-gen)
 
     (define (eval-operands exprs env)
       (for/fold ([acc '()]) ([e (in-list exprs)])
@@ -153,40 +171,41 @@
         [(debox)
          (match arg-vals
            [(list eb)
-            (define id (require-empty! eb))
-            (hash-set! heap id 'freed)
+            (define-values (id gen) (require-empty! eb))
+            (advance-cell! id gen 'freed)
             '()]
            [_ (trap! 'arity)])]
         [(put)
          (match arg-vals
            [(cons eb payload-vals)
-            (define id (require-empty! eb))
-            (hash-set! heap id (full (stack-payload payload-vals)))
-            (list (box-val id))]
+            (define-values (id gen) (require-empty! eb))
+            (define next-gen (advance-cell! id gen (full (stack-payload payload-vals))))
+            (list (box-val id next-gen))]
            [_ (trap! 'arity)])]
         [(take)
          (match arg-vals
            [(list b)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (stack-payload? payload) (trap! 'ownership))
-            (hash-set! heap id 'empty)
-            (cons (ebox-val id) (stack-payload-values payload))]
+            (define next-gen (advance-cell! id gen 'empty))
+            (cons (ebox-val id next-gen) (stack-payload-values payload))]
            [_ (trap! 'arity)])]
         [(swap)
          (match arg-vals
            [(cons b new-vals)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (stack-payload? payload) (trap! 'ownership))
             (define old-vals (stack-payload-values payload))
-            (hash-set! heap id (full (stack-payload new-vals)))
-            (cons (box-val id) old-vals)]
+            (define next-gen (advance-cell! id gen (full (stack-payload new-vals))))
+            (cons (box-val id next-gen) old-vals)]
            [_ (trap! 'arity)])]
         [(peek)
          (match arg-vals
            [(list b)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (stack-payload? payload) (trap! 'ownership))
-            (cons (box-val id) (stack-payload-values payload))]
+            (define next-gen (advance-cell! id gen (full payload)))
+            (cons (box-val id next-gen) (stack-payload-values payload))]
            [_ (trap! 'arity)])]
         [else #f]))
 
@@ -194,54 +213,55 @@
       (case (nominal-operation-action op)
         [(construct)
          (define vname (variant-name (nominal-op-variant op match-variants)))
-         (define id (ebox-val-id (alloc-empty!)))
-         (hash-set! heap id (full (nominal-payload vname arg-vals)))
-         (list (box-val id))]
+         (list (alloc-full! (nominal-payload vname arg-vals)))]
         [(put)
          (match arg-vals
            [(cons eb field-vals)
-            (define id (require-empty! eb))
+            (define-values (id gen) (require-empty! eb))
             (define vname (variant-name (nominal-op-variant op match-variants)))
-            (hash-set! heap id (full (nominal-payload vname field-vals)))
-            (list (box-val id))]
+            (define next-gen (advance-cell! id gen (full (nominal-payload vname field-vals))))
+            (list (box-val id next-gen))]
            [_ (trap! 'arity)])]
         [(take)
          (match arg-vals
            [(list b)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (nominal-payload? payload) (trap! 'ownership))
-            (hash-set! heap id 'empty)
-            (cons (ebox-val id) (nominal-payload-fields payload))]
+            (define next-gen (advance-cell! id gen 'empty))
+            (cons (ebox-val id next-gen) (nominal-payload-fields payload))]
            [_ (trap! 'arity)])]
         [(read)
          (match arg-vals
            [(list b)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (nominal-payload? payload) (trap! 'ownership))
-            (define idx (nominal-op-field-index op))
-            (list (box-val id) (list-ref (nominal-payload-fields payload) idx))]
+            (define idx (nominal-operation-field-index op))
+            (define next-gen (advance-cell! id gen (full payload)))
+            (list (box-val id next-gen) (list-ref (nominal-payload-fields payload) idx))]
            [_ (trap! 'arity)])]
         [(set)
          (match arg-vals
            [(list b new-val)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (nominal-payload? payload) (trap! 'ownership))
-            (define idx (nominal-op-field-index op))
+            (define idx (nominal-operation-field-index op))
             (define updated (list-set (nominal-payload-fields payload) idx new-val))
-            (hash-set! heap id (full (nominal-payload (nominal-payload-variant payload) updated)))
-            (list (box-val id))]
+            (define next-gen
+              (advance-cell! id gen (full (nominal-payload (nominal-payload-variant payload) updated))))
+            (list (box-val id next-gen))]
            [_ (trap! 'arity)])]
         [(swap)
          (match arg-vals
            [(list b new-val)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (nominal-payload? payload) (trap! 'ownership))
-            (define idx (nominal-op-field-index op))
+            (define idx (nominal-operation-field-index op))
             (define fields (nominal-payload-fields payload))
             (define old-val (list-ref fields idx))
             (define updated (list-set fields idx new-val))
-            (hash-set! heap id (full (nominal-payload (nominal-payload-variant payload) updated)))
-            (list (box-val id) old-val)]
+            (define next-gen
+              (advance-cell! id gen (full (nominal-payload (nominal-payload-variant payload) updated))))
+            (list (box-val id next-gen) old-val)]
            [_ (trap! 'arity)])]))
 
     (define (call-definition def arg-vals)
@@ -284,19 +304,19 @@
         [`(match ,ebox-binder ,scrutinee ,arms)
          (match (eval-expr scrutinee env)
            [(list b)
-            (define-values (id payload) (require-full! b))
+            (define-values (id gen payload) (require-full! b))
             (unless (nominal-payload? payload) (trap! 'ownership))
             (define vname (nominal-payload-variant payload))
             (define fields (nominal-payload-fields payload))
-            ;; Transition handle to 'empty before entering the arm body so
-            ;; snapshotted fields remain valid even if the arm reuses or frees eb.
-            (hash-set! heap id 'empty)
+            ;; Transition handle to 'empty with a fresh generation before entering the arm body
+            ;; so snapshotted fields remain valid even if the arm reuses or frees eb.
+            (define next-gen (advance-cell! id gen 'empty))
             (define arm (findf (λ (a) (eq? (match-arm-name a) vname)) arms))
             (unless arm (trap! 'unreachable))
             (define binders (match-arm-binders arm))
             (unless (= (length binders) (length fields)) (trap! 'arity))
             (define arm-env
-              (for/fold ([e (hash-set env ebox-binder (ebox-val id))])
+              (for/fold ([e (hash-set env ebox-binder (ebox-val id next-gen))])
                         ([binder (in-list binders)] [val (in-list fields)])
                 (hash-set e binder val)))
             (eval-expr (match-arm-body arm) arm-env)]
@@ -336,8 +356,8 @@
     ;; Zero-leak invariant: on normal return of a monomorphic scalar export,
     ;; every allocated heap handle must have been explicitly freed via debox.
     (when (scalar-export-definition? target-def)
-      (for ([(_id state) (in-hash heap)])
-        (unless (eq? state 'freed)
+      (for ([(_id cell) (in-hash heap)])
+        (unless (eq? (heap-cell-state cell) 'freed)
           (trap! 'leak))))
     (eval-ok final-vals)))
 

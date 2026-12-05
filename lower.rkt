@@ -396,7 +396,7 @@
 
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
-      [(nominal-operation _ action storage offset tag)
+      [(nominal-operation _ action storage offset tag _field-index)
        (define offsets
          (if tag
              (variant-field-offsets (- (length args) (if (eq? action 'put) 1 0)))

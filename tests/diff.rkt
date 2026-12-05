@@ -208,13 +208,13 @@
 
     (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
-      (match [eb xs]
+      (match/box [eb xs]
         [(null) (debox eb) acc]
         [(cons h t) (rev-onto t (cons-put eb h acc))]))
 
     (: sum-list (⊸ (Listof Int) Int))
     (define (sum-list xs)
-      (match [eb xs]
+      (match/box [eb xs]
         [(null) (debox eb) 0]
         [(cons h t) (debox eb) (+ h (sum-list t))]))
 
@@ -337,7 +337,7 @@
                     [(p2 rx) (point-x p2)]
                     [(p2) (point-set-x p2 7)]
                     [(p2 old-y) (point-swap-y p2 8)]
-                    [(mx my) (match [eb2 p2]
+                    [(mx my) (match/box [eb2 p2]
                                [(point x y)
                                 (let*-values ([(p3) (point-put eb2 (+ x 1) (+ y 2))]
                                               [(eb3 t1 t2) (point-take p3)])
@@ -367,7 +367,7 @@
                     [(osx osy) (point->values old-start)]
                     [(sb e0) (segment-end sb)]
                     [(e0x e0y) (point->values e0)]
-                    [(mt) (match [seb sb]
+                    [(mt) (match/box [seb sb]
                             [(segment _tag st en)
                              (let*-values ([(sx sy) (point->values st)]
                                            [(ex ey) (point->values en)])
@@ -435,6 +435,45 @@
              [ys (mk-cons 7 (mk-nil))]
              [zs (rev-onto xs ys)])
         (fold-digits zs 0 0)))))
+
+
+(define single-value-match-diff-program
+  '((struct false () #:type-name False)
+    (struct true () #:type-name True)
+    (define-type Bool (⊕ False True))
+    (struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct nil () #:type-name Nil)
+    (struct (a) cons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+    (: make-bool (⊸ i32 Bool))
+    (define (make-bool n)
+      (if n (values-at 1 (true)) (values-at 0 (false))))
+
+    (: sum-point (⊸ Point i32))
+    (define (sum-point p)
+      (match p
+        [(point x y) (+ x y)]))
+
+    (: sum-list (⊸ (Listof i32) i32 i32))
+    (define (sum-list xs acc)
+      (let*-values ([(eb node) (take xs)])
+        (match node
+          [(nil) (debox eb) acc]
+          [(cons h t) (debox eb) (sum-list t (+ acc h))])))
+
+    (: match-probe (⊸ (⊗ i32 i32 i32)))
+    (define (match-probe)
+      (let ([xs (ann (put (ebox)
+                          (values-at 1 (cons 10 (put (ebox)
+                                                     (values-at 1 (cons 20 (put (ebox)
+                                                                                (values-at 0 (nil)))))))))
+                     (Listof i32))])
+        (values
+         (+ (match (make-bool 0) [(false) 100] [(true) 200])
+            (match (make-bool 1) [(false) 100] [(true) 200]))
+         (sum-point (point 13 29))
+         (sum-list xs 0))))))
 
 (define match-values-diff-program
   '((struct false () #:type-name False)
@@ -565,6 +604,8 @@ SOURCE
                     ("nested-pattern-probe" . ,(eval-ok '(37 55)))))
     (check-equal? (eval-chu-exports (compile-datums-checked boxed-listof-program))
                   `(("rev-onto-probe" . ,(eval-ok '(9527 4)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked single-value-match-diff-program))
+                  `(("match-probe" . ,(eval-ok '(300 42 30)))))
     (check-equal? (eval-chu-exports (compile-datums-checked match-values-diff-program))
                   `(("match-values-probe" . ,(eval-ok '(30 37 88 9527)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
@@ -735,6 +776,7 @@ SOURCE
              (cons "stack-struct-interop-program" (compile-datums-checked stack-struct-interop-program))
              (cons "boxed-listof-program" (compile-datums-checked boxed-listof-program))
              (cons "match-values-diff-program" (compile-datums-checked match-values-diff-program))
+             (cons "single-value-match-diff-program" (compile-datums-checked single-value-match-diff-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])
@@ -818,7 +860,7 @@ SOURCE
           '((enum Choice (first i32) (second i32))
             (: probe (⊸ i32))
             (define (probe)
-              (match [eb (first 42)]
+              (match/box [eb (first 42)]
                 [(first x) (debox eb) x]
                 [(second y) (debox eb) 11])))))
        ;; Mutate first's physical Wasm tag from 0 to 1 while keeping declaration variant-name = 'first.

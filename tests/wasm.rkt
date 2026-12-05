@@ -483,13 +483,13 @@ SOURCE
 
            (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
-             (match [eb xs]
+             (match/box [eb xs]
                [(null) (debox eb) acc]
                [(cons h t) (rev-onto t (cons-put eb h acc))]))
 
            (: sum-list (⊸ (Listof Int) Int))
            (define (sum-list xs)
-             (match [eb xs]
+             (match/box [eb xs]
                [(null) (debox eb) 0]
                [(cons h t) (debox eb) (+ h (sum-list t))]))
 

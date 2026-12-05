@@ -485,6 +485,7 @@
          [(ebox)
           (define size (ebox-size expr))
           (if (zero? size) '((i32.const 1)) (list (allocator-call 'alloc size)))]
+         [(void) '()]
          [(debox)
           (define size (ebox-size (car args)))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]

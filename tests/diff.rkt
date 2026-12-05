@@ -764,7 +764,9 @@
     (: drop-void-box (-> (Empty-Boxof Void) Void))
     (define (drop-void-box eb)
       (begin (debox eb) (void)))
-    (: unwrap-nothing-sum (-> (⊕ Nothing i32) i32))
+    (: unwrap-nothing-sum (-> (U Nothing i32) i32))
+    (: unwrap-disjoint-sum (-> (⊎ Nothing i32) i32))
+    (define (unwrap-disjoint-sum s) (match s [n n]))
     (define (unwrap-nothing-sum s) (match s [n n]))
     (: surface-polish-probe (-> (Values i32 i32 i32 i32)))
     (define (surface-polish-probe)
@@ -780,7 +782,7 @@
                                                  (i32+ (i32shl (b2i (and #t (not #f) (i32= 3 3))) 4)
                                                        (i32shl (b2i (or #f (s32< 5 2) (u32> -1 0))) 5))))))])
         (values (unbox-val b)
-                (unwrap-nothing-sum (values-at 1 19))
+                (i32+ (unwrap-nothing-sum (values-at 1 10)) (unwrap-disjoint-sum (values-at 1 9)))
                 logic-bits
                 (b2i (and (or #f #t) (not (or #f #f)))))))))
 

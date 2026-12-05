@@ -71,7 +71,7 @@
     (raise-argument-error 'eval-chu-export "(or/c string? symbol?)" export-name))
   (unless (and (exact-nonnegative-integer? initial-fuel) (positive? initial-fuel))
     (raise-argument-error 'eval-chu-export "exact-positive-integer?" initial-fuel))
-  (match-define (checked-module definitions operations _match-variants results _dead) checked)
+  (match-define (checked-module definitions operations _match-variants results _dead resolved-matches) checked)
   ;; Note: _dead is intentionally unused so Path A independently verifies
   ;; left-to-right evaluation order and side effects before dead expressions.
   (define def-by-name
@@ -331,7 +331,8 @@
                 (hash-set e binder val)))
             (eval-expr (match-arm-body arm) arm-env)]
            [_ (trap! 'arity)])]
-        [`(match/values-at ,scrutinee ,arms)
+        [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
+         (define resolved-arms (hash-ref resolved-matches expr arms))
          (define (bind-pattern-val pat val e)
            (match pat
              [(? binding?) (hash-set e pat val)]
@@ -344,10 +345,10 @@
                 [_ (trap! 'ownership)])]))
          (define svals (eval-expr scrutinee env))
          (cond
-           [(null? arms) (trap! 'unreachable)]
+           [(null? resolved-arms) (trap! 'unreachable)]
            [(and (= (length svals) 1) (sum-val? (car svals)))
             (match-define (sum-val tag payload-vals) (car svals))
-            (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) arms))
+            (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) resolved-arms))
             (unless arm (trap! 'unreachable))
             (define pats (variant-arm-binders arm))
             (unless (= (length pats) (length payload-vals)) (trap! 'arity))
@@ -356,7 +357,7 @@
                 (bind-pattern-val pat val e)))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
-            (define arm (car arms))
+            (define arm (car resolved-arms))
             (define pats (variant-arm-binders arm))
             (unless (= (length pats) (length svals)) (trap! 'arity))
             (define arm-env

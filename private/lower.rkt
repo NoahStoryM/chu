@@ -75,7 +75,7 @@
 (define (lower-to-wasm checked)
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
-  (match-define (checked-module definitions operations match-variants results dead) checked)
+  (match-define (checked-module definitions operations match-variants results dead resolved-matches) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
@@ -85,7 +85,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations match-variants results dead allocator-call)))
+      (lower-function def names operations match-variants results dead resolved-matches allocator-call)))
   ;; Automatic Wasm host exports are restricted to monomorphic scalar (i32) signatures.
   ;; Export names are stored as raw Racket strings; WAT serialization handles escaping.
   (define exports
@@ -105,7 +105,7 @@
   (define all-functions (append bucket-funcs functions))
   (wasm-module (wasm-memory 1 1) all-globals all-functions exports))
 
-(define (lower-function def names operations match-variants results dead allocator-call)
+(define (lower-function def names operations match-variants results dead resolved-matches allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names (map car type-bindings))
@@ -211,7 +211,7 @@
                     (then ,@yes-code)
                     (else ,@no-code))))])]
       [`(match/enum ,ebox-binder ,scrutinee ,arms) (lower-match expr ebox-binder scrutinee arms env)]
-      [`(match/values-at ,scrutinee ,arms) (lower-match-variant expr scrutinee arms env)]
+      [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms)) (lower-match-variant expr scrutinee (hash-ref resolved-matches expr arms) env)]
       [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
        (define-values (operands dead?) (lower-operands args env))
        (if dead? operands (append operands (lower-call callee expr args)))]))
@@ -282,7 +282,7 @@
     (define scrutinee-code (lower scrutinee env))
     (cond
       [(or (dead-expr? scrutinee) (eq? scrutinee-types 'dead)) scrutinee-code]
-      [(equal? scrutinee-types '(0))
+      [(or (equal? scrutinee-types '(0)) (null? arms))
        `(,@scrutinee-code (unreachable))]
       [(and (= (length scrutinee-types) 1)
             (let ([t (car scrutinee-types)])
@@ -299,7 +299,15 @@
                 (values (variant-arm-tag arm) arm)))
             (define done-label (fresh-label! 'done))
             (define trap-label (fresh-label! 'trap))
-            (define arm-labels (for/list ([_ (in-range count)]) (fresh-label! 'arm)))
+            (define present-tags
+              (for/list ([tag (in-range count)] #:when (hash-has-key? arm-by-tag tag))
+                tag))
+            (define label-by-tag
+              (for/hasheqv ([tag (in-list present-tags)])
+                (values tag (fresh-label! 'arm))))
+            (define table-targets
+              (for/list ([tag (in-range count)])
+                (hash-ref label-by-tag tag trap-label)))
             (define expr-types (hash-ref results expr))
             (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
             (define result (if dead-result? '() (result-clause expr-types type-names)))
@@ -319,11 +327,11 @@
                 (for/fold ([env env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
                   (bind-pattern-locals pat group ft env)))
               (lower body arm-env))
-            (define inner `((local.get ,tag-local) (br_table ,@arm-labels ,trap-label)))
+            (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
             (define dispatched
               (for/fold ([body inner])
-                        ([tag (in-range count)]
-                         [label (in-list arm-labels)])
+                        ([tag (in-list present-tags)])
+                (define label (hash-ref label-by-tag tag))
                 (define arm (hash-ref arm-by-tag tag))
                 `((block ,label ,@body)
                   ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '1))

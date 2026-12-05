@@ -85,7 +85,7 @@ all tiers (including `preracket/kernel`):
 | `Nothing` | `0` | Uninhabited bottom type / empty sum `(⊕)` |
 
 Terms follow Racket multi-value conventions (`values`, `let-values`, and prelude
-macros `let`, `let*`, `let*-values`, `begin`, `cond`, `not`, `and`, `or`, `absurd`). All v0.1 first-order
+macros `let`, `let*`, `let*-values`, `begin`, `cond`, `and`, `or`, `absurd`). All v0.1 first-order
 functions and primitives use `(→ Arg ... Ret)` / `(-> Arg ... Ret)`, where multiple
 inputs omit the outer `⊗` and multiple outputs use `(⊗ ...)` / `(Values ...)`. For zero inputs,
 use `(→ Ret)`, `(→ 1 Ret)`, `(→ Void Ret)`, or `(→ (⊗) Ret)`. For zero outputs, use `1`, `Void`, or
@@ -158,6 +158,7 @@ counts wrap `mod 32` and all comparisons return `Boolean`:
 | **Sign-agnostic equality** | `i32=`, `i32!=` | `(→ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
 | **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
 | **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
+| **Boolean negation** | `not` | `(→ Boolean Boolean)` | `i32.eqz` |
 
 Copy-payload mutation such as `set-box` is derivable directly from `swap` (see
 the examples below).
@@ -216,9 +217,10 @@ as hygienic `syntax-rules` prelude macros.
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.
-- `(not e)`, `(and e ...)`, `(or e ...)` provide boolean negation and
-  short-circuiting conjunction/disjunction over `Boolean` (`(and)` → `#t`,
-  `(or)` → `#f`; short-circuiting respects branch linearity).
+- `(and e ...)` and `(or e ...)` provide short-circuiting conjunction and
+  disjunction over `Boolean` (`(and)` → `#t`, `(or)` → `#f`, single-operand
+  `(and e)` / `(or e)` checks `(ann e Boolean)` with zero runtime overhead;
+  short-circuiting respects branch linearity).
 - `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0` / `Nothing`.
 - `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
   matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).

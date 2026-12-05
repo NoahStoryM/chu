@@ -81,7 +81,7 @@
         (let-values ([() (debox eb2)])
           (let-values ([(x y) (point->values p)])
             (values (i32+ x y)
-                    (if (s32< -1 0) (bool->i32 (values-at 1 (true))) 0)
+                    (if (not (s32< 0 -1)) (bool->i32 (values-at 1 (true))) 0)
                     (unwrap-sparse (values-at 2 7)))))))))
 SOURCE
   )
@@ -193,8 +193,6 @@ SOURCE
                    "#lang preracket/kernel\n(: f (→ i32))\n(define (f) (begin (values) 1))")
     (reject-kernel "cond in kernel" #rx"cond is not available in preracket/kernel"
                    "#lang preracket/kernel\n(: f (→ i32))\n(define (f) (cond [else 1]))")
-    (reject-kernel "not in kernel" #rx"not is not available in preracket/kernel"
-                   "#lang preracket/kernel\n(: f (→ Boolean))\n(define (f) (not #f))")
     (reject-kernel "and in kernel" #rx"and is not available in preracket/kernel"
                    "#lang preracket/kernel\n(: f (→ Boolean))\n(define (f) (and #t #f))")
     (reject-kernel "or in kernel" #rx"or is not available in preracket/kernel"

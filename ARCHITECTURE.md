@@ -7,7 +7,7 @@ flowchart TB
   subgraph Public["Public Language Tower"]
     direction TB
     Main["preracket/main (#lang preracket)<br/>High-level heap ADTs: enum, match/enum"]
-    Base["preracket/base (#lang preracket/base)<br/>Macros (define-syntax, define-syntax-rule), define-type, Fin n,<br/>cond/not/and/or, match, match/box, match/values, fast-path ops"]
+    Base["preracket/base (#lang preracket/base)<br/>Macros (define-syntax, define-syntax-rule), define-type, Fin n,<br/>cond/and/or, match, match/box, match/values, fast-path ops"]
     Kernel["preracket/kernel (#lang preracket/kernel)<br/>Irreducible linear core, 0+ field stack structs &amp; TR-aligned type aliases"]
     Main --> Base --> Kernel
   end
@@ -35,7 +35,7 @@ The irreducible linear core. Every higher-level construct in PreRacket either de
 | **Declarations** | `:`, `define`, `struct` | Function signatures, first-order definitions, 0+ field stack-passable nominal products |
 | **Struct Ops** | `<ctor>`, `<ctor>->values` | Zero-allocation stack construction and unpacking of nominal `struct` values |
 | **Core Terms** | `#f`, `#t`, `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Boolean literals, multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns and optional omission of uninhabited `0`/`Nothing` arms), `Boolean`-conditioned branching, type annotations, positional type instantiation |
-| **Primitives** | `i32+`, `i32-`, `i32*`, `i32and`, `i32or`, `i32xor`, `i32shl`, `i32=`, `i32!=`, `s32shr`, `s32<`, `s32<=`, `s32>`, `s32>=`, `u32shr`, `u32<`, `u32<=`, `u32>`, `u32>=`, `ebox`, `debox`, `put`, `take` | Trap-free Wasm 32-bit arithmetic/bitwise/shift/comparison primitives (`i32` sign-agnostic, `s32` signed, `u32` unsigned; comparisons return `Boolean`), explicit linear heap allocation/release and box fill/empty |
+| **Primitives** | `not`, `i32+`, `i32-`, `i32*`, `i32and`, `i32or`, `i32xor`, `i32shl`, `i32=`, `i32!=`, `s32shr`, `s32<`, `s32<=`, `s32>`, `s32>=`, `u32shr`, `u32<`, `u32<=`, `u32>`, `u32>=`, `ebox`, `debox`, `put`, `take` | Boolean negation (`i32.eqz`), trap-free Wasm 32-bit arithmetic/bitwise/shift/comparison primitives (`i32` sign-agnostic, `s32` signed, `u32` unsigned; comparisons return `Boolean`), explicit linear heap allocation/release and box fill/empty |
 
 ---
 
@@ -46,7 +46,7 @@ Re-exports all of `preracket/kernel` and adds hygienic macros, type aliases, seq
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Macros** | `define-syntax`, `define-syntax-rule`, `syntax-rules`, `(for-syntax ... _)` | Front-end expander (`private/expand.rkt`) | Top-level hygienic macro definitions and single-clause shorthand |
-| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `cond` (`else`), `not`, `and`, `or`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`preracket/kernel` `let-values`, `if`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, total multi-way branching (`cond`), short-circuiting boolean logic (`not`, `and`, `or`), `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
+| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `cond` (`else`), `and`, `or`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`preracket/kernel` `let-values`, `if`, `ann`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, total multi-way branching (`cond`), short-circuiting boolean logic (`and`, `or`), `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
 | **Sum Matching** | `match/values` | Type-directed tag resolution (`private/check.rkt`) | Multi-value untagged sequential matching that automatically skips uninhabited `0` arms when `K` inhabited arms are given (while still accepting all `N` arms) |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
@@ -71,7 +71,7 @@ Re-exports all of `preracket/base` and adds heap-allocated nominal sum types wit
 
 All three tiers execute through the same parameterized pipeline in `private/language.rkt`:
 
-1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion (`define-syntax` and `define-syntax-rule`), prelude macros (`begin`, `let`, `let*`, `let*-values`, `cond`, `not`, `and`, `or`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), and lexical α-renaming.
+1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion (`define-syntax` and `define-syntax-rule`), prelude macros (`begin`, `let`, `let*`, `let*-values`, `cond`, `and`, `or`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), and lexical α-renaming.
 2. **`private/types.rkt` & `private/structs.rkt`** — Type normalization (shallow SOP + Typed Racket–aligned built-in aliases), `define-type` alias validation, inline struct cycle checking, and nominal operation registration.
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.

@@ -2069,7 +2069,7 @@
                 [((true)) 1]))))
 
   (reject "match/values rejects non-exhaustive arms"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -2260,7 +2260,7 @@
               (+ sum diff))))))))
 
   (reject "match-let* rejects refutable multi-arm ⊕ as non-exhaustive"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -2269,7 +2269,7 @@
               (match-let* ([(false) b]) 0))))
 
   (reject "match-let*-values rejects refutable multi-arm ⊕ as non-exhaustive"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -2319,5 +2319,91 @@
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
             `((: ,kw (⊸ i32)) (define (,kw) 0))))
+
+  ;; --- Uninhabited arm omission & type-directed match/values ---
+
+  (test-case "uninhabited-type? identifies 0, zero-factor products, and all-0 sums"
+    (check-true (uninhabited-type? '0))
+    (check-true (uninhabited-type? '(⊗ 0 i32)))
+    (check-true (uninhabited-type? '(⊕ 0 0)))
+    (check-true (uninhabited-type? '(⊕ 0 (⊗ 0 i32))))
+    (check-false (uninhabited-type? '1))
+    (check-false (uninhabited-type? 2))
+    (check-false (uninhabited-type? 'i32))
+    (check-false (uninhabited-type? '(⊕ 0 i32)))
+    (check-false (uninhabited-type? (unknown)))
+    (check-false (uninhabited-type? (rigid 'a 'Type))))
+
+  (test-case "Sparse tag sums route omitted uninhabited arms directly to trap in br_table"
+    (define wat
+      (compile-datums
+       '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
+         (: eval-at (⊸ Sparse i32))
+         (define (eval-at s)
+           (match/values-at s
+             [(2 n) n]
+             [(5 b)
+              (match-let*-values ([(eb v) (take b)])
+                (debox eb)
+                v)]))
+         (: eval-match (⊸ Sparse i32))
+         (define (eval-match s)
+           (match s
+             [n n]
+             [b
+              (match-let*-values ([(eb v) (take b)])
+                (debox eb)
+                v)])))))
+    ;; br_table should have 6 tag entries + default trap, routing tags 0, 1, 3, 4 straight to trap.
+    (check-regexp-match #rx"br_table [$]trap[0-9]+ [$]trap[0-9]+ [$]arm[0-9]+ [$]trap[0-9]+ [$]trap[0-9]+ [$]arm[0-9]+ [$]trap[0-9]+" wat))
+
+  (test-case "Result ok 0, zero-factor arms, and all-uninhabited sums work with match/values-at, match, and match-let*"
+    (define wat
+      (compile-datums
+       '((define-type (Result ok err) (⊕ err ok))
+         (: unwrap-at (⊸ (Result i32 0) i32))
+         (define (unwrap-at r)
+           (match/values-at r [(1 v) v]))
+         (: unwrap-match (⊸ (Result i32 0) i32))
+         (define (unwrap-match r)
+           (match r [v v]))
+         (: unwrap-match-let (⊸ (Result i32 0) i32))
+         (define (unwrap-match-let r)
+           (match-let* ([v r]) (+ v 1)))
+         (: unwrap-generic-2arm (⊸ (Result i32 0) i32))
+         (define (unwrap-generic-2arm r)
+           (match r
+             [e (absurd e)]
+             [v v]))
+         (: omit-zero-factor-at (⊸ (⊕ (⊗ 0 i32) i32) i32))
+         (define (omit-zero-factor-at s)
+           (match/values-at s [(1 n) n]))
+         (: omit-zero-factor-match (⊸ (⊕ (⊗ 0 i32) i32) i32))
+         (define (omit-zero-factor-match s)
+           (match s [n n]))
+         (: all-dead-at (⊸ (⊕ 0 0) (Box i32) i32))
+         (define (all-dead-at s b)
+           (match/values-at s))
+         (: all-dead-match (⊸ (⊕ 0 0) (Box i32) i32))
+         (define (all-dead-match s b)
+           (match s)))))
+    (check-regexp-match #rx"unreachable" wat))
+
+  (reject "Omitting an inhabited arm in match/values-at still fails non-exhaustive check"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 5"
+          '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
+            (: bad (⊸ Sparse i32))
+            (define (bad s)
+              (match/values-at s [(2 n) n]))))
+
+  (reject "Wrong arm count in match/values on sparse sum (neither K nor N) is rejected clearly"
+          #rx"match/values on 6-arm sum [(]⊕ 0 0 i32 0 0 [(]Box i32[)][)] requires 2 inhabited branch[(]es[)] [(]or all 6[)], got 3"
+          '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
+            (: bad (⊸ Sparse i32))
+            (define (bad s)
+              (match s
+                [a 0]
+                [b 1]
+                [c 2]))))
 
 )

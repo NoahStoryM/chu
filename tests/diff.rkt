@@ -1021,6 +1021,29 @@ SOURCE
     (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-preracket-export absurd-mod 'hit-absurd) (eval-trap 'unreachable)))
 
+  (test-case "eval-preracket-export enforces monomorphic i32-only host-export contract"
+    (define checked
+      (compile-datums-checked
+       '((: hidden-id (-> (Box i32) (Box i32)))
+         (define (hidden-id b) b)
+         (: branch (-> Boolean i32))
+         (define (branch b) (if b 11 22))
+         (: poly-id (All (t) (-> t t)))
+         (define (poly-id x) x)
+         (: add-sub (-> i32 i32 (Values i32 i32)))
+         (define (add-sub a b) (values (i32+ a b) (i32- a b))))))
+    (define mod (lower-to-wasm checked))
+    (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("add-sub"))
+    (check-equal? (eval-preracket-exports checked) '())
+    (check-exn exn:fail:contract?
+               (λ () (eval-preracket-export checked 'hidden-id '(7))))
+    (check-exn exn:fail:contract?
+               (λ () (eval-preracket-export checked 'branch '(0))))
+    (check-exn exn:fail:contract?
+               (λ () (eval-preracket-export checked 'poly-id '(7))))
+    (check-equal? (eval-preracket-export checked 'add-sub '(10 3))
+                  (eval-ok '(13 7))))
+
   ;; --- Full A ↔ C Differential Suite (when WABT is available) ---
 
   (define wat2wasm (find-executable-path "wat2wasm"))

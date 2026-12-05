@@ -53,6 +53,8 @@ Re-exports all of `preracket/kernel` and adds hygienic macros, type aliases, seq
 | **Heap Fast Paths** | `swap`, `peek` | Derivable from `take` + `put` (fast-pathed in `private/lower.rkt`) | In-place box replacement and copyable box reads without intermediate `EBox` churn |
 | **Struct Fast Paths** | `<ctor>-put`, `<ctor>-take`, `<ctor>-<field>`, `<ctor>-set-<field>`, `<ctor>-swap-<field>` | Derivable from `put`/`take` + `<ctor>`/`<ctor>->values` (fast-pathed in `private/lower.rkt`) | Direct field-offset loads/stores on `Box S` / `EBox S` without copying untouched fields |
 
+`match/box` contract: `scrutinee` evaluates once, active fields are snapshotted before the branch body can reuse or free `eb`, and every reachable branch agrees on outer linear consumption and result types.
+
 ---
 
 ## Layer 3: `preracket/main` (`#lang preracket`)
@@ -76,4 +78,5 @@ All three tiers execute through the same parameterized pipeline in `private/lang
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.
 5. **Path C (`private/lower.rkt` → `private/wasm-ir.rkt` → `private/wat.rkt`)** — Single lowering pass to a structured `wasm-module` IR (fixed-page bucket allocator, zero-allocation `i32.const 1` + `drop` lowering for ZST boxes, `br_table` sum dispatch, prefix-sum struct offsets) followed by pure WAT serialization.
-6. **Path A (`private/eval.rkt`)** — Independent source-level evaluator over `checked-module` with an abstract generation-tracked linear heap and dynamic ownership/zero-leak oracle, compared against WABT (`wat2wasm` / `wasm-validate` / `wasm-interp`) in `tests/diff.rkt`.
+6. **Path A (`private/eval.rkt`)** — Independent source-level evaluator over `checked-module` with an abstract generation-tracked linear heap and dynamic ownership/zero-leak oracle, sharing `scalar-export-scheme?` (`private/types.rkt`) with Path C at the host boundary and compared against WABT (`wat2wasm` / `wasm-validate` / `wasm-interp`) in `tests/diff.rkt`.
+   - **ZST observational boundary**: Source programs cannot compare or host-export handle addresses, every owner must consume its ZST handle independently, and 0-slot argument side effects still execute left to right; Path C's sentinel `1` is strictly a backend detail equivalent to Path A's distinct ZST identities on normal-return `i32` bit patterns (with Path A fuel exhaustion, Path C fixed-page OOM, and static rejection tracked separately).

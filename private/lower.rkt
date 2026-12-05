@@ -110,10 +110,7 @@
   ;; Export names are stored as raw Racket strings; WAT serialization handles escaping.
   (define exports
     (for/list ([def (in-list definitions)]
-               #:do [(define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
-                     (define-values (inputs outputs) (signature-parts arrow))]
-               #:when (and (null? type-bindings)
-                           (andmap scalar-type? (append inputs outputs))))
+               #:when (scalar-export-scheme? (definition-scheme def)))
       (define name (definition-name def))
       (wasm-export (symbol->string name) 'func (hash-ref names name))))
   (define-values (bucket-globals bucket-funcs)

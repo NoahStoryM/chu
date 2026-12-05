@@ -116,15 +116,22 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
 | `Type` (default) | Word types in v0.1 | Exactly once |
-| `Word` | Types that occupy one four-byte Wasm slot | Exactly once |
-| `Copy` | Copyable **Word** types (`i32`, `Boolean`, `[t : Copy]`) | May be used more than once or dropped |
+| `Word` | Single-word types (`Word(T) ⇒ slots(T) = 1`: `i32`, `Boolean`, `Box`/`EBox`, 1-field `Word` structs) | Exactly once |
+| `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 
-Concrete copyability is distinct from the Word-sized `[t : Copy]` quantifier:
-`0` is copyable, and `(⊕ T0 ... Tn-1)` is copyable iff every `Ti` is copyable,
-so copyable unboxed sums such as `(⊕ i32 i32)` can be duplicated or dropped in
-concrete code, while still being rejected by `∀ ([t : Copy])` (which requires a
-single-Word representation). Handles (`Box`, `EBox`) are linear even when they
-contain a copyable value.
+Four predicates remain strictly distinct across the type system and host boundary—slot
+width (`type-slots`), `Word` membership, concrete `copyable-type?`, and host scalar
+export (`scalar-type?`):
+
+- `Word(T) ⇒ slots(T) = 1` is a **one-way implication**, not an equivalence: finite
+  type `2` and `Boolean` are both 1-slot and copyable, yet only `Boolean` satisfies
+  `Word` (and `[t : Copy]`), and neither is auto-exported as a bare host `i32`.
+- Concrete `copyable-type?` is distinct from the Word-sized `[t : Copy]` quantifier:
+  `0`, multi-field copyable structs such as `Point(i32, i32)`, and copyable unboxed
+  sums such as `(⊕ i32 i32)` can be duplicated or dropped in concrete code, while
+  still being rejected by `∀ ([t : Copy])` (which requires a single `Word`).
+- Handles (`Box`, `EBox`) satisfy `Word` (`1` slot) but are strictly linear even
+  when they contain a copyable value.
 
 A bare binder `t` means `[t : Type]`. `Copy` satisfies both `Word` and `Type`,
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
@@ -401,11 +408,18 @@ bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`)
 and nominal structures and enums. Zero-slot payloads (`1` / `Void`, 0-slot nominal
 `struct`s such as `Nil`/`False`/`True`, 0-slot products, and tagless
 single-variant 0-field `enum`s such as `(enum Unit (unit))`) require **zero heap
-allocation and zero memory traffic**: `ebox` / `(unit)` emit the 1-Word sentinel
-`(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass the
-sentinel handle through with zero loads or stores—supporting unlimited live ZST
-handles while remaining strictly linear 1-Word values compatible with `∀ (t)` and
-Path A's dynamic linearity/zero-leak oracle. `Box 0` and `EBox 0` (and `⊗`
+allocation and zero memory traffic**: in Path C, `ebox` / `(unit)` emit the 1-Word
+sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
+the sentinel handle through with zero loads or stores—supporting unlimited live ZST
+handles while remaining strictly linear 1-Word values compatible with `∀ (t)`.
+**ZST observational boundary**: Path A tracks distinct generation-stamped ZST handle
+identities while Path C shares the backend sentinel `1`; observational equivalence
+holds because source programs cannot compare, inspect, or host-export handle
+addresses, every ZST owner must still consume its handle independently, and 0-slot
+argument expressions still execute their side effects left to right (the sentinel `1`
+is strictly a Path C backend detail). Differential equivalence compares normal-return
+`i32` bit patterns; Path A fuel exhaustion, Path C fixed-page OOM, and static
+rejection are recorded separately. `Box 0` and `EBox 0` (and `⊗`
 containing `0`) remain disallowed in v0.1, while inhabited sums like
 `(Box (⊕ 0 i32))` are valid.
 `put`, `take`, `swap`, and `peek` work on any stack-passable payload (`Word`,

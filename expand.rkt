@@ -191,16 +191,46 @@
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
                          (raise-syntax-error 'chu "match/values-at branch requires at least one body expression" arm-site))
-                       (define fields-raw (syntax->list #'(field ...)))
+                       (define pats-raw (syntax->list #'(field ...)))
                        (define arm-ctx (syntax-local-make-definition-context ctx))
-                       (define fields-in
-                         (map (λ (f) (internal-definition-context-add-scopes arm-ctx f)) fields-raw))
+                       (define leaf-ids '())
+                       (define (collect-leaves! pat)
+                         (define pat-site (or (syntax-property pat source-key) call pat))
+                         (cond
+                           [(identifier? pat)
+                            (define leaf (internal-definition-context-add-scopes arm-ctx pat))
+                            (set! leaf-ids (cons leaf leaf-ids))]
+                           [(syntax->list pat)
+                            => (λ (parts)
+                                 (match parts
+                                   [(cons (? identifier?) sub-pats)
+                                    (for ([sp (in-list sub-pats)]) (collect-leaves! sp))]
+                                   [_ (raise-syntax-error 'chu "expected a pattern identifier or (ctor pattern ...)"
+                                                          pat-site)]))]
+                           [else
+                            (raise-syntax-error 'chu "expected a pattern identifier or (ctor pattern ...)"
+                                                pat-site)]))
+                       (for ([p (in-list pats-raw)]) (collect-leaves! p))
+                       (define renamed-leaves (bind-group! (reverse leaf-ids) arm-ctx call))
+                       (define remaining-renamed renamed-leaves)
+                       (define (rebuild-pat pat)
+                         (define pat-site (or (syntax-property pat source-key) call pat))
+                         (cond
+                           [(identifier? pat)
+                            (begin0 (car remaining-renamed)
+                              (set! remaining-renamed (cdr remaining-renamed)))]
+                           [else
+                            (define parts (syntax->list pat))
+                            (define ctor (car parts))
+                            (define ctor* (datum->syntax ctor (syntax-e ctor)
+                                                         (or (syntax-property ctor source-key) call ctor)))
+                            (datum->syntax pat (cons ctor* (map rebuild-pat (cdr parts))) pat-site)]))
+                       (define pats* (map rebuild-pat pats-raw))
                        (define bodies-in
                          (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
-                       (define fields* (bind-group! fields-in arm-ctx call))
                        (define k* (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k)))
                        (datum->syntax arm
-                                      (list (datum->syntax #'k (cons k* fields*) arm-site)
+                                      (list (datum->syntax #'k (cons k* pats*) arm-site)
                                             (walk-body bodies-in arm-ctx call))
                                       arm-site)]
                       [(pattern body ...)

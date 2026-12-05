@@ -3,9 +3,10 @@
 (require racket/list racket/match "types.rkt")
 
 (provide nominal-declaration? parse-nominals (struct-out nominal-operation)
-         (struct-out variant) variant-ref variant-field-types variant-field-offsets)
+         (struct-out variant) variant-ref variant-field-types variant-field-offsets
+         struct-field-slot-offsets)
 
-(struct nominal-operation (scheme action layout offset tag field-index variant-name) #:transparent)
+(struct nominal-operation (scheme action layout offset tag field-index variant-name field-slots) #:transparent)
 ;; A struct or single-variant enum is a single alternative with no tag word.
 (struct variant (name tag fields) #:transparent)
 (struct declaration (ctor head members source))
@@ -23,6 +24,16 @@
   (if tagged?
       (for/list ([index (in-range 1 (add1 arity))]) (* 4 index))
       (for/list ([index (in-range arity)]) (* 4 index))))
+
+;; Prefix-sum byte offsets for each field of a struct (a list of slot-offset lists).
+(define (struct-field-slot-offsets field-types [names '()])
+  (let loop ([remaining field-types] [byte-offset 0] [acc '()])
+    (match remaining
+      ['() (reverse acc)]
+      [(cons type rest)
+       (define slots (type-slots type names))
+       (define offsets (for/list ([k (in-range slots)]) (+ byte-offset (* 4 k))))
+       (loop rest (+ byte-offset (* 4 slots)) (cons offsets acc))])))
 
 (define (nominal-declaration? source)
   (match (syntax-e source)
@@ -67,7 +78,7 @@
        (if tagged?
            (layout (* 4 (add1 arity)) 4 (cons 0 (variant-field-offsets arity #t)))
            (layout (max 4 (* 4 arity)) 4 (variant-field-offsets arity #f))))
-     (declaration #f (nominal (declaration-name name) bindings storage) variants source)]
+     (declaration #f (nominal (declaration-name name) bindings storage 'enum #f) variants source)]
     [_ (raise-syntax-error 'chu "expected (enum [parameters] Name (variant Type ...) ...)" source)]))
 
 (define (parse-struct-header source bindings tail)
@@ -78,14 +89,48 @@
       [_ (raise-syntax-error 'chu "expected (struct [parameters] name ([field : type] ...) [#:type-name TypeName])"
                              source)]))
   (define fields (syntax->list raw-fields))
-  (unless (pair? fields)
-    (raise-syntax-error 'chu "expected a structure with at least one field" raw-fields))
-  (define offsets (for/list ([index (in-range (length fields))]) (* 4 index)))
+  (unless fields
+    (raise-syntax-error 'chu "expected a list of structure fields" raw-fields))
+  ;; Struct layout and fields are populated after all headers are registered and
+  ;; inline layout dependencies are proven acyclic.
   (declaration (declaration-name ctor)
-               (nominal (declaration-name type-name) bindings (layout (* 4 (length fields)) 4 offsets))
+               (nominal (declaration-name type-name) bindings #f 'struct #f)
                fields source))
 
+;; Check inline layout dependencies across struct fields, ⊗, and ⊕ arms,
+;; stopping at Box/EBox (fixed 1-Word handles). Rejects any pure-inline cycle,
+;; including direct, mutual, through aliases, through ⊕ arms, and parameterized
+;; declaration-level inline recursion (e.g. F(a) → F(Box a)).
+(define (check-inline-cycles! struct-decls)
+  (define visited (make-hasheq))
+  (define (walk-type type visiting source)
+    (match type
+      [`(Box ,_) (void)]
+      [`(EBox ,_) (void)]
+      [`(,(? nominal-struct-head? head) ,args ...)
+       (when (memq head visiting)
+         (raise-syntax-error 'chu
+                             (format "cyclic inline struct layout: ~a" (nominal-name head))
+                             source))
+       (walk-struct head visiting source)
+       (for ([arg (in-list args)])
+         (walk-type arg visiting source))]
+      [`(⊗ ,parts ...)
+       (for ([part (in-list parts)]) (walk-type part visiting source))]
+      [`(⊕ ,arms ...)
+       (for ([arm (in-list arms)]) (walk-type arm visiting source))]
+      [_ (void)]))
+  (define (walk-struct head visiting source)
+    (unless (hash-has-key? visited head)
+      (define next-visiting (cons head visiting))
+      (for ([field-type (in-list (nominal-fields head))])
+        (walk-type field-type next-visiting source))
+      (hash-set! visited head #t)))
+  (for ([decl (in-list struct-decls)])
+    (walk-struct (declaration-head decl) '() (declaration-source decl))))
+
 (define (parse-nominals forms [aliases (hasheq)])
+  ;; Pass 1: Register all nominal struct/enum headers before expanding any fields.
   (define declarations
     (for/list ([form (in-list forms)] #:when (nominal-declaration? form))
       (parse-header form)))
@@ -96,7 +141,63 @@
       (when (hash-has-key? types name)
         (raise-syntax-error 'chu (format "duplicate nominal type: ~a" name) (declaration-source decl)))
       (hash-set types name head)))
+
+  ;; Pass 2a: Parse and normalize struct fields (0+ single-value stack-passable fields)
+  ;; with deferred inhabitedness and nominal kind checks until all struct fields are
+  ;; populated and proven acyclic.
+  (define struct-decls (filter declaration-ctor declarations))
+  (define struct-parsed-fields (make-hasheq))
+  (define struct-field-sources (make-hasheq))
+  (for ([decl (in-list struct-decls)])
+    (match-define (declaration _ctor head raw-fields source) decl)
+    (define bindings (nominal-bindings head))
+    (define fields+stx
+      (for/list ([field (in-list raw-fields)])
+        (match (syntax->list field)
+          [(list name (app syntax-e ':) type-stx)
+           (define fname (declaration-name name))
+           (define ftype (normalize-stack-type type-stx bindings nominals aliases #:defer-checks? #t))
+           (when (or (eq? ftype '1) (match ftype [`(⊗ ,_ ...) #t] [_ #f]))
+             (raise-syntax-error 'chu
+                                 (format "struct field must be a single-value type, got ~s; wrap in a nominal struct instead"
+                                         (type-datum ftype))
+                                 type-stx))
+           (list fname ftype type-stx)]
+          [_ (raise-syntax-error 'chu "expected [field : type]" field)])))
+    (define fields (map (λ (entry) (cons (car entry) (cadr entry))) fields+stx))
+    (define duplicate (check-duplicates (map car fields)))
+    (when duplicate
+      (raise-syntax-error 'chu (format "duplicate structure field: ~a" duplicate) source))
+    (hash-set! struct-parsed-fields head fields)
+    (hash-set! struct-field-sources head fields+stx)
+    (set-nominal-fields! head (map cdr fields)))
+
+  ;; Pass 2b: Reject pure-inline cycles across structs, aliases, ⊗, and ⊕.
+  (check-inline-cycles! struct-decls)
+
+  ;; Pass 2c: Now that all struct fields are populated and acyclic, run deferred
+  ;; inhabitedness and nominal kind checks (independent of declaration order), then
+  ;; compute static heap layouts (prefix-sum slot offsets, 4-byte minimum bucket).
+  (for ([decl (in-list struct-decls)])
+    (define head (declaration-head decl))
+    (define bindings (nominal-bindings head))
+    (for ([entry (in-list (hash-ref struct-field-sources head))])
+      (match-define (list _fname _ftype type-stx) entry)
+      (define ftype (normalize-stack-type type-stx bindings nominals aliases))
+      (when (zero-factor? ftype)
+        (raise-syntax-error 'chu
+                            (format "struct field cannot have uninhabited type ~s" (type-datum ftype))
+                            type-stx)))
+    (define type-names (map car bindings))
+    (define field-types (nominal-fields head))
+    (define total-slots (for/sum ([t (in-list field-types)]) (type-slots t type-names)))
+    (define offsets (for/list ([i (in-range total-slots)]) (* 4 i)))
+    (set-nominal-layout! head (layout (max 4 (* 4 total-slots)) 4 offsets)))
+
+  ;; Validate define-type aliases now that all struct fields and layouts are known.
   (validate-type-aliases aliases nominals)
+
+  ;; Pass 3: Register generated nominal operations and match variants.
   (define operations (make-hasheq))
   (define match-variants (make-hasheq))
   (for ([decl (in-list declarations)])
@@ -108,7 +209,8 @@
     (define ebox `(EBox ,object))
     (define (register! name action inputs outputs #:offset [offset #f]
                        #:bindings [parameters bindings] #:tag [tag #f]
-                       #:field-index [field-index #f] #:variant-name [variant-name #f])
+                       #:field-index [field-index #f] #:variant-name [variant-name #f]
+                       #:field-slots [field-slots #f])
       (when (or (reserved-name? name) (hash-has-key? operations name)
                 (hash-has-key? aliases name)
                 (and (hash-has-key? nominals name)
@@ -116,11 +218,12 @@
         (raise-syntax-error 'chu (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (⊸ (⊕ (⊗ ,@inputs)) (⊕ (⊗ ,@outputs)))))
       (hash-set! operations name
-                 (nominal-operation scheme action storage offset tag field-index variant-name)))
+                 (nominal-operation scheme action storage offset tag field-index variant-name field-slots)))
     (define tagged? (>= (length members) 2))
     (define alternatives
       (if ctor
-          (list (register-structure! decl box ebox nominals aliases register!))
+          (list (register-structure! decl (hash-ref struct-parsed-fields head)
+                                     object box ebox register!))
           (for/list ([member (in-list members)] [index (in-naturals)])
             (define tag (and tagged? index))
             (define name (car member))
@@ -135,35 +238,41 @@
 (define (suffix-name name suffix)
   (string->symbol (format "~a-~a" name suffix)))
 
-(define (register-structure! decl box ebox nominals aliases register!)
-  (match-define (declaration ctor head raw-fields source) decl)
+(define (register-structure! decl fields object box ebox register!)
+  (match-define (declaration ctor head _raw-fields _source) decl)
   (define bindings (nominal-bindings head))
-  (define storage (nominal-layout head))
-  (define fields
-    (for/list ([field (in-list raw-fields)])
-      (match (syntax->list field)
-        [(list name (app syntax-e ':) type)
-         (cons (declaration-name name) (normalize-type type bindings nominals aliases))]
-        [_ (raise-syntax-error 'chu "expected [field : type]" field)])))
-  (define duplicate (check-duplicates (map car fields)))
-  (when duplicate
-    (raise-syntax-error 'chu (format "duplicate structure field: ~a" duplicate) source))
+  (define type-names (map car bindings))
   (define field-types (map cdr fields))
   (define (operation-name suffix) (suffix-name ctor suffix))
-  (register! ctor 'construct field-types (list box) #:variant-name ctor)
+  ;; Stack constructor and unpack: bare <ctor> constructs S, <ctor>->values unpacks S.
+  (register! ctor 'pack field-types (list object) #:variant-name ctor)
+  (register! (string->symbol (format "~a->values" ctor)) 'unpack (list object) field-types #:variant-name ctor)
+  ;; Explicit heap operations on Box S / EBox S.
   (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
   (register! (operation-name "take") 'take (list box) (cons ebox field-types))
-  (for ([field (in-list fields)] [offset (in-list (layout-offsets storage))] [idx (in-naturals)])
+  ;; Field-level operations using prefix-sum byte offsets and slot counts.
+  (define field-offset-groups (struct-field-slot-offsets field-types type-names))
+  (for ([field (in-list fields)] [offsets (in-list field-offset-groups)] [idx (in-naturals)])
     (define field-name (car field))
     (define type (cdr field))
+    (define fslots (length offsets))
+    (define start-offset (if (null? offsets) 0 (car offsets)))
     (register! (operation-name (format "swap-~a" field-name)) 'swap (list box type) (list box type)
-               #:offset offset #:field-index idx)
-    (when (symbol? type)
-      (define parameters
-        (for/list ([binding (in-list bindings)])
-          (if (eq? (car binding) type) `(,type : Copy) binding)))
-      (register! (operation-name field-name) 'read (list box) (list box type)
-                 #:offset offset #:bindings parameters #:field-index idx)
-      (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
-                 #:offset offset #:bindings parameters #:field-index idx)))
+               #:offset start-offset #:field-index idx #:field-slots fslots)
+    (cond
+      [(and (symbol? type) (assq type bindings))
+       ;; Type-parameter field: read/set require Copy on that parameter.
+       (define parameters
+         (for/list ([binding (in-list bindings)])
+           (if (eq? (car binding) type) `(,type : Copy) binding)))
+       (register! (operation-name field-name) 'read (list box) (list box type)
+                  #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)
+       (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
+                  #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)]
+      [(copyable-type? (apply-kind-env type bindings))
+       ;; Concrete copyable field (e.g. i32, Nil, Point, Bool): allow read/set.
+       (register! (operation-name field-name) 'read (list box) (list box type)
+                  #:offset start-offset #:field-index idx #:field-slots fslots)
+       (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
+                  #:offset start-offset #:field-index idx #:field-slots fslots)]))
   (variant ctor #f field-types))

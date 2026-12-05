@@ -11,6 +11,8 @@
          (struct-out binding)
          (struct-out match-arm)
          (struct-out variant-arm)
+         (struct-out struct-pattern)
+         pattern-binders
          (struct-out expression))
 
 (struct definition (name params scheme body source) #:transparent)
@@ -20,6 +22,26 @@
 (struct program (definitions operations match-variants) #:transparent)
 (struct match-arm (name binders body source) #:transparent)
 (struct variant-arm (tag binders body source) #:transparent)
+(struct struct-pattern (ctor patterns source) #:transparent)
+
+(define (pattern-binders pats)
+  (append-map (λ (pat)
+                (match pat
+                  [(? binding?) (list pat)]
+                  [(struct-pattern _ sub-pats _) (pattern-binders sub-pats)]))
+              pats))
+
+(define (parse-pattern pat-stx)
+  (cond
+    [(identifier? pat-stx) (binding (syntax-e pat-stx) pat-stx)]
+    [(syntax->list pat-stx)
+     => (λ (parts)
+          (match parts
+            [(cons (? identifier? ctor) sub-pats)
+             (struct-pattern (syntax-e ctor) (map parse-pattern sub-pats) pat-stx)]
+            [_ (raise-syntax-error 'chu "expected a pattern identifier or (ctor pattern ...)" pat-stx)]))]
+    [else
+     (raise-syntax-error 'chu "expected a pattern identifier or (ctor pattern ...)" pat-stx)]))
 
 (define (parse-binders names source)
   (unless (andmap identifier? names)
@@ -67,9 +89,13 @@
         (define tag (syntax-e tag-stx))
         (unless (exact-nonnegative-integer? tag)
           (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal" tag-stx))
-        (define binders (parse-binders fields pattern))
-        (variant-arm tag binders
-                     (parse-expression body (extend-scope scope binders) type-bindings nominals aliases) source)]
+        (define pats (map parse-pattern fields))
+        (define leaves (pattern-binders pats))
+        (define dup (check-duplicates (map binding-name leaves)))
+        (when dup
+          (raise-syntax-error 'chu (format "duplicate binding: ~a" dup) pattern))
+        (variant-arm tag pats
+                     (parse-expression body (extend-scope scope leaves) type-bindings nominals aliases) source)]
        [_ (raise-syntax-error 'chu "expected (tag field ...)" pattern)])]
     [_ (raise-syntax-error 'chu "expected [(tag field ...) body]" source)]))
 

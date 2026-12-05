@@ -564,5 +564,38 @@ SOURCE
        (check-equal? (map wasm-export-name (wasm-module-exports br-table-mod))
                      '("probe"))
        (check-exports (compile-and-run (wasm-module->wat br-table-mod))
-                      '("probe() => i32:19, i32:20")))]
+                      '("probe() => i32:19, i32:20")))
+
+     (test-case "Stack-passable 0+ field structs and boxed Listof rev-onto assemble, validate, and run"
+       (define listof-program
+         '((struct nil () #:type-name Nil)
+           (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+           (: mk-nil (∀ (a) (⊸ (Listof a))))
+           (define (mk-nil) (put (ebox) (values-at 0 (nil))))
+           (: mk-cons (∀ (a) (⊸ a (Listof a) (Listof a))))
+           (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
+           (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+           (define (rev-onto xs acc)
+             (let-values ([(eb node) (take xs)])
+               (match/values-at node
+                 [(0 (nil)) (debox eb) acc]
+                 [(1 (cons h t))
+                  (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+           (: fold-digits (⊸ (Listof i32) i32 (⊗ i32)))
+           (define (fold-digits xs acc)
+             (let-values ([(eb node) (take xs)])
+               (match/values-at node
+                 [(0 (nil)) (debox eb) acc]
+                 [(1 (cons h t))
+                  (debox eb)
+                  (fold-digits t (+ (+ (+ acc acc) (+ (+ acc acc) (+ acc acc)))
+                                    (+ (+ acc acc) (+ (+ acc acc) h))))])))
+           (: rev-onto-probe (⊸ i32))
+           (define (rev-onto-probe)
+             (fold-digits (rev-onto (mk-cons 2 (mk-cons 5 (mk-cons 9 (mk-nil))))
+                                    (mk-cons 7 (mk-nil)))
+                          0))))
+       (check-exports (compile-and-run (compile-datums listof-program))
+                      '("rev-onto-probe() => i32:9527")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

@@ -29,6 +29,7 @@
 (struct box-val (id gen) #:transparent)
 (struct ebox-val (id gen) #:transparent)
 (struct sum-val (tag payload) #:transparent)
+(struct struct-val (variant fields) #:transparent)
 
 ;; Abstract linear heap cell with generation counter and state:
 ;;   state : 'empty | (full payload) | 'freed
@@ -137,6 +138,19 @@
       (hash-set! heap id (heap-cell next-gen next-state))
       next-gen)
 
+    ;; Convert between stack values and box payloads so generic put/take/swap/peek
+    ;; interoperate seamlessly with nominal struct constructors, field ops, and match.
+    (define (pack-box-payload vals)
+      (match vals
+        [(list (struct-val vname fields)) (nominal-payload vname fields)]
+        [_ (stack-payload vals)]))
+
+    (define (unpack-box-payload payload)
+      (match payload
+        [(stack-payload vals) vals]
+        [(nominal-payload vname fields) (list (struct-val vname fields))]
+        [_ (trap! 'ownership)]))
+
     (define (eval-operands exprs env)
       (for/fold ([acc '()]) ([e (in-list exprs)])
         (append acc (eval-expr e env))))
@@ -169,38 +183,44 @@
          (match arg-vals
            [(cons eb payload-vals)
             (define-values (id gen) (require-empty! eb))
-            (define next-gen (advance-cell! id gen (full (stack-payload payload-vals))))
+            (define next-gen (advance-cell! id gen (full (pack-box-payload payload-vals))))
             (list (box-val id next-gen))]
            [_ (trap! 'arity)])]
         [(take)
          (match arg-vals
            [(list b)
             (define-values (id gen payload) (require-full! b))
-            (unless (stack-payload? payload) (trap! 'ownership))
+            (define out-vals (unpack-box-payload payload))
             (define next-gen (advance-cell! id gen 'empty))
-            (cons (ebox-val id next-gen) (stack-payload-values payload))]
+            (cons (ebox-val id next-gen) out-vals)]
            [_ (trap! 'arity)])]
         [(swap)
          (match arg-vals
            [(cons b new-vals)
             (define-values (id gen payload) (require-full! b))
-            (unless (stack-payload? payload) (trap! 'ownership))
-            (define old-vals (stack-payload-values payload))
-            (define next-gen (advance-cell! id gen (full (stack-payload new-vals))))
+            (define old-vals (unpack-box-payload payload))
+            (define next-gen (advance-cell! id gen (full (pack-box-payload new-vals))))
             (cons (box-val id next-gen) old-vals)]
            [_ (trap! 'arity)])]
         [(peek)
          (match arg-vals
            [(list b)
             (define-values (id gen payload) (require-full! b))
-            (unless (stack-payload? payload) (trap! 'ownership))
+            (define out-vals (unpack-box-payload payload))
             (define next-gen (advance-cell! id gen (full payload)))
-            (cons (box-val id next-gen) (stack-payload-values payload))]
+            (cons (box-val id next-gen) out-vals)]
            [_ (trap! 'arity)])]
         [else #f]))
 
     (define (apply-nominal-op op arg-vals)
       (case (nominal-operation-action op)
+        [(pack)
+         (define vname (nominal-operation-variant-name op))
+         (list (struct-val vname arg-vals))]
+        [(unpack)
+         (match arg-vals
+           [(list (struct-val _ fields)) fields]
+           [_ (trap! 'ownership)])]
         [(construct)
          (define vname (nominal-operation-variant-name op))
          (list (alloc-full! (nominal-payload vname arg-vals)))]
@@ -312,6 +332,16 @@
             (eval-expr (match-arm-body arm) arm-env)]
            [_ (trap! 'arity)])]
         [`(match/values-at ,scrutinee ,arms)
+         (define (bind-pattern-val pat val e)
+           (match pat
+             [(? binding?) (hash-set e pat val)]
+             [(struct-pattern ctor sub-pats _)
+              (match val
+                [(struct-val vname fields)
+                 #:when (and (eq? vname ctor) (= (length fields) (length sub-pats)))
+                 (for/fold ([e e]) ([sp (in-list sub-pats)] [fv (in-list fields)])
+                   (bind-pattern-val sp fv e))]
+                [_ (trap! 'ownership)])]))
          (define svals (eval-expr scrutinee env))
          (cond
            [(null? arms) (trap! 'unreachable)]
@@ -319,19 +349,19 @@
             (match-define (sum-val tag payload-vals) (car svals))
             (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) arms))
             (unless arm (trap! 'unreachable))
-            (define binders (variant-arm-binders arm))
-            (unless (= (length binders) (length payload-vals)) (trap! 'arity))
+            (define pats (variant-arm-binders arm))
+            (unless (= (length pats) (length payload-vals)) (trap! 'arity))
             (define arm-env
-              (for/fold ([e env]) ([binder (in-list binders)] [val (in-list payload-vals)])
-                (hash-set e binder val)))
+              (for/fold ([e env]) ([pat (in-list pats)] [val (in-list payload-vals)])
+                (bind-pattern-val pat val e)))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
             (define arm (car arms))
-            (define binders (variant-arm-binders arm))
-            (unless (= (length binders) (length svals)) (trap! 'arity))
+            (define pats (variant-arm-binders arm))
+            (unless (= (length pats) (length svals)) (trap! 'arity))
             (define arm-env
-              (for/fold ([e env]) ([binder (in-list binders)] [val (in-list svals)])
-                (hash-set e binder val)))
+              (for/fold ([e env]) ([pat (in-list pats)] [val (in-list svals)])
+                (bind-pattern-val pat val e)))
             (eval-expr (variant-arm-body arm) arm-env)])]
         [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
          (define arg-vals (eval-operands args env))

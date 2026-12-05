@@ -546,6 +546,36 @@
                                0)])
         (values (+ b0 b1) seg-sum (unwrap-live (values-at 1 88)) rev)))))
 
+(define match-let-diff-program
+  '((struct nil () #:type-name Nil)
+    (struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+    (struct owner ([ptr : (Box i32)]) #:type-name Owner)
+
+    (: unbox-point-sum (⊸ (Box Point) i32))
+    (define (unbox-point-sum bp)
+      (match-let*-values ([(eb (point x y)) (take bp)]
+                          [() (debox eb)]
+                          [(a b) (values (+ x 1) (+ y 2))])
+        (+ a b)))
+
+    (: segment-and-owner (⊸ Segment Owner i32))
+    (define (segment-and-owner seg own)
+      (match-let* ()
+        (values)
+        (match-let* ([(segment (nil) (point x y) end) seg]
+                     [(point ex ey) end]
+                     [(owner b) own])
+          (match-let*-values ([(eb v) (take b)])
+            (debox eb)
+            (+ (+ x y) (+ (+ ex ey) v))))))
+
+    (: match-let-probe (⊸ (⊗ i32 i32)))
+    (define (match-let-probe)
+      (values (unbox-point-sum (put (ebox) (point 19 20)))
+              (segment-and-owner (segment (nil) (point 1 2) (point 3 4))
+                                 (owner (put (ebox) 32)))))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -629,6 +659,8 @@ SOURCE
                   `(("match-probe" . ,(eval-ok '(300 42 52 9527)))))
     (check-equal? (eval-chu-exports (compile-datums-checked match-values-diff-program))
                   `(("match-values-probe" . ,(eval-ok '(30 37 88 9527)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked match-let-diff-program))
+                  `(("match-let-probe" . ,(eval-ok '(42 42)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -798,6 +830,7 @@ SOURCE
              (cons "boxed-listof-program" (compile-datums-checked boxed-listof-program))
              (cons "match-values-diff-program" (compile-datums-checked match-values-diff-program))
              (cons "single-value-match-diff-program" (compile-datums-checked single-value-match-diff-program))
+             (cons "match-let-diff-program" (compile-datums-checked match-let-diff-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])

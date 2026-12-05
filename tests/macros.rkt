@@ -217,7 +217,7 @@ SOURCE
      5 2 #rx"unused linear binding: eb"))
 
   (test-case "Reserved macro names and malformed define-syntax forms are rejected"
-    (for ([name (in-list '(if let begin ebox match define-syntax))])
+    (for ([name (in-list '(if let begin ebox match match/box match-let* match-let*-values define-syntax))])
       (check-exn
        (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"reserved macro name" (exn-message e))))
        (λ ()
@@ -382,6 +382,36 @@ SOURCE
   (+ (outer-val (put (ebox) (point 1 2)))
      (+ (eb-named-val (put (ebox) (point 3 4)))
         (pat-named-val (put (ebox) (point 5 6))))))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat))
+
+  (test-case "Hygienic macros wrapping match-let* and match-let*-values preserve hygiene"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(struct point ([x : i32] [y : i32]) #:type-name Point)
+
+(define-syntax with-unboxed-point
+  (syntax-rules ()
+    [(_ bp x-id body)
+     (match-let*-values ([(eb (point x-id tmp)) (take bp)]
+                         [() (debox eb)])
+       (+ body tmp))]))
+
+(define-syntax shift-point-sum
+  (syntax-rules ()
+    [(_ p-expr dx body)
+     (match-let* ([(point tmp y) p-expr]
+                  [shifted (+ tmp dx)])
+       (+ body (+ shifted y)))]))
+
+(: probe (⊸ i32))
+(define (probe)
+  (let ([tmp 100])
+    (+ (with-unboxed-point (put (ebox) (point 3 4)) px (+ px tmp))
+       (shift-point-sum (point 10 20) 5 tmp))))
 SOURCE
        ))
     (check-regexp-match #rx"probe" wat))

@@ -4,11 +4,11 @@
          syntax/parse
          "types.rkt")
 
-(provide (struct-out chu-rule)
+(provide (struct-out preracket-rule)
          expand-module)
 
 ;; Only prelude and user rules registered by the module front end are transformers here.
-(struct chu-rule (transform))
+(struct preracket-rule (transform))
 
 (define (collect-top-level-names forms)
   (define names (make-hasheq))
@@ -52,7 +52,7 @@
           stx))
     (syntax-property marked source-key stx))
   (define used (make-hasheq))
-  ;; Preserve any module-level chu-rule shadowed by a local value binding so
+  ;; Preserve any module-level preracket-rule shadowed by a local value binding so
   ;; value names and syntax-head names stay in separate namespaces.
   (define shadowed-rules (make-hasheq))
   (define (binding id ctx)
@@ -60,7 +60,7 @@
   (define (head-rule id ctx)
     (define found (binding id ctx))
     (cond
-      [(chu-rule? found) found]
+      [(preracket-rule? found) found]
       [(symbol? found) (hash-ref shadowed-rules found #f)]
       [else #f]))
   (define (fresh-name! base)
@@ -80,10 +80,10 @@
     (define seen '())
     (for/list ([id (in-list ids)])
       (unless (identifier? id)
-        (raise-syntax-error 'chu "expected binding identifiers" (or (syntax-property id source-key) call id)))
+        (raise-syntax-error 'preracket "expected binding identifiers" (or (syntax-property id source-key) call id)))
       (define binder (syntax-local-identifier-as-binding id ctx))
       (when (ormap (λ (prev) (bound-identifier=? prev binder)) seen)
-        (raise-syntax-error 'chu (format "duplicate binding: ~a" (syntax-e id))
+        (raise-syntax-error 'preracket (format "duplicate binding: ~a" (syntax-e id))
                             (or (syntax-property id source-key) call id)))
       (set! seen (cons binder seen))
       (define rule (head-rule id ctx))
@@ -94,7 +94,7 @@
   (define (reference id ctx [call #f])
     (define site (or (syntax-property id source-key) call id))
     (define name (binding id ctx))
-    (unless (symbol? name) (raise-syntax-error 'chu "unbound variable" site))
+    (unless (symbol? name) (raise-syntax-error 'preracket "unbound variable" site))
     (datum->syntax id name site))
   (define (walk-inst-at form call)
     (define site (or (syntax-property form source-key) call form))
@@ -103,16 +103,16 @@
       [(inst-at callee k type)
        (define idx (syntax-e #'k))
        (unless (exact-nonnegative-integer? idx)
-         (raise-syntax-error 'chu "inst-at requires a non-negative integer literal index"
+         (raise-syntax-error 'preracket "inst-at requires a non-negative integer literal index"
                              (or (syntax-property #'k source-key) call #'k)))
        (define callee*
          (cond
            [(identifier? #'callee) #'callee]
            [(inst-at-head? #'callee) (walk-inst-at #'callee call)]
-           [else (raise-syntax-error 'chu "expected (inst-at callee k Type)" site)]))
+           [else (raise-syntax-error 'preracket "expected (inst-at callee k Type)" site)]))
        (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
        (datum->syntax form (list #'inst-at callee* k* #'type) site)]
-      [_ (raise-syntax-error 'chu "expected (inst-at callee k Type)" site)]))
+      [_ (raise-syntax-error 'preracket "expected (inst-at callee k Type)" site)]))
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
@@ -136,10 +136,10 @@
               (match parts
                 [(cons (? identifier?) sub-pats)
                  (for ([sp (in-list sub-pats)]) (collect-leaves! sp))]
-                [_ (raise-syntax-error 'chu "expected a pattern identifier or (ctor pattern ...)"
+                [_ (raise-syntax-error 'preracket "expected a pattern identifier or (ctor pattern ...)"
                                        pat-site)]))]
         [else
-         (raise-syntax-error 'chu "expected a pattern identifier or (ctor pattern ...)"
+         (raise-syntax-error 'preracket "expected a pattern identifier or (ctor pattern ...)"
                              pat-site)]))
     (for ([p (in-list pats-raw)]) (collect-leaves! p))
     (define renamed-leaves (bind-group! (reverse leaf-ids) arm-ctx call))
@@ -174,19 +174,19 @@
        (define rule (head-rule #'head ctx))
        (cond
          [rule
-          (walk (syntax-local-apply-transformer (chu-rule-transform rule) #'head
+          (walk (syntax-local-apply-transformer (preracket-rule-transform rule) #'head
                                                 'expression ctx form)
                 ctx site)]
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match/box match/enum match-let* match-let*-values values-at match/values match/values-at inst-at
-                              begin let let* let*-values absurd define-syntax syntax-rules)
+                               begin let let* let*-values absurd not and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd match match/box match-let* match-let*-values match/values cond define-syntax syntax-rules)))
-             (raise-syntax-error 'chu
-                                 (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu"
+                               '(begin let let* let*-values absurd match match/box match-let* match-let*-values match/values cond not and or define-syntax define-syntax-rule syntax-rules)))
+             (raise-syntax-error 'preracket
+                                 (format "~a is not available in preracket/kernel; use #lang preracket/base or #lang preracket"
                                          (syntax-e #'kw))
                                  site)]
             [(let-values parts ...)
@@ -200,9 +200,9 @@
                 (define xs* (bind-group! xs child call))
                 (rebuild (list #'let-values (list (list xs* rhs*)) (walk body-stx child call)))]
                [(([pattern rhs]) body)
-                (raise-syntax-error 'chu "expected (id ...)"
+                (raise-syntax-error 'preracket "expected (id ...)"
                                     (or (syntax-property #'pattern source-key) call #'pattern))]
-               [_ (raise-syntax-error 'chu
+               [_ (raise-syntax-error 'preracket
                                       "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
                                       site)])]
             [(values arg ...)
@@ -212,18 +212,18 @@
             [(ann value type)
              (rebuild (list #'ann (sub #'value) #'type))]
             [(inst-at . _)
-             (raise-syntax-error 'chu "inst-at is only allowed in call-head position" site)]
+             (raise-syntax-error 'preracket "inst-at is only allowed in call-head position" site)]
             [(values-at parts ...)
              (syntax-parse #'(parts ...)
                [(k arg ...)
                 (define tag (syntax-e #'k))
                 (unless (exact-nonnegative-integer? tag)
-                  (raise-syntax-error 'chu "values-at requires a non-negative integer literal tag"
+                  (raise-syntax-error 'preracket "values-at requires a non-negative integer literal tag"
                                       (or (syntax-property #'k source-key) call #'k)))
                 (rebuild (list* #'values-at
                                 (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
                                 (map sub (syntax->list #'(arg ...)))))]
-               [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" site)])]
+               [_ (raise-syntax-error 'preracket "expected (values-at k expr ...)" site)])]
             [(match/values parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
@@ -235,18 +235,18 @@
                       [((field ...) body ...)
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'chu "match/values branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'preracket "match/values branch requires at least one body expression" arm-site))
                        (define-values (pats* body*)
                          (expand-pattern-arm (syntax->list #'(field ...)) bodies ctx call))
                        (datum->syntax arm
                                       (list (datum->syntax arm pats* arm-site) body*)
                                       arm-site)]
                       [(pattern body ...)
-                       (raise-syntax-error 'chu "expected (pattern ...)"
+                       (raise-syntax-error 'preracket "expected (pattern ...)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'chu "expected [(pattern ...) body ...+]" arm-site)])))
+                      [_ (raise-syntax-error 'preracket "expected [(pattern ...) body ...+]" arm-site)])))
                 (rebuild (list* #'match/values scrutinee* arms*))]
-               [_ (raise-syntax-error 'chu "expected (match/values expr [(pattern ...) body ...+] ...)"
+               [_ (raise-syntax-error 'preracket "expected (match/values expr [(pattern ...) body ...+] ...)"
                                       site)])]
             [(match/values-at parts ...)
              (syntax-parse #'(parts ...)
@@ -259,11 +259,11 @@
                       [((k field ...) body ...)
                        (define tag (syntax-e #'k))
                        (unless (exact-nonnegative-integer? tag)
-                         (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal"
+                         (raise-syntax-error 'preracket "match/values-at tag must be a non-negative integer literal"
                                              (or (syntax-property #'k source-key) call #'k)))
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'chu "match/values-at branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'preracket "match/values-at branch requires at least one body expression" arm-site))
                        (define-values (pats* body*)
                          (expand-pattern-arm (syntax->list #'(field ...)) bodies ctx call))
                        (define k* (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k)))
@@ -271,21 +271,21 @@
                                       (list (datum->syntax #'k (cons k* pats*) arm-site) body*)
                                       arm-site)]
                       [(pattern body ...)
-                       (raise-syntax-error 'chu "expected (tag field ...)"
+                       (raise-syntax-error 'preracket "expected (tag field ...)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'chu "expected [(tag field ...) body ...+]" arm-site)])))
+                      [_ (raise-syntax-error 'preracket "expected [(tag field ...) body ...+]" arm-site)])))
                 (rebuild (list* #'match/values-at scrutinee* arms*))]
-               [_ (raise-syntax-error 'chu "expected (match/values-at expr [(tag field ...) body ...+] ...)"
+               [_ (raise-syntax-error 'preracket "expected (match/values-at expr [(tag field ...) body ...+] ...)"
                                       site)])]
             [(match/enum parts ...)
              (unless (eq? tier 'main)
-               (raise-syntax-error 'chu
-                                   (format "match/enum is not available in chu/~a; use #lang chu" tier)
+               (raise-syntax-error 'preracket
+                                   (format "match/enum is not available in preracket/~a; use #lang preracket" tier)
                                    site))
              (syntax-parse #'(parts ...)
                [([eb scrutinee] arm ...)
                 (unless (identifier? #'eb)
-                  (raise-syntax-error 'chu "expected binding identifiers"
+                  (raise-syntax-error 'preracket "expected binding identifiers"
                                       (or (syntax-property #'eb source-key) call #'eb)))
                 (define scrutinee* (sub #'scrutinee))
                 (define match-ctx (syntax-local-make-definition-context ctx))
@@ -299,14 +299,14 @@
                       [((variant:id field ...) body ...)
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'chu "match/enum branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'preracket "match/enum branch requires at least one body expression" arm-site))
                        (define fields-raw (syntax->list #'(field ...)))
                        (for ([f (in-list fields-raw)])
                          (unless (identifier? f)
-                           (raise-syntax-error 'chu "expected binding identifiers"
+                           (raise-syntax-error 'preracket "expected binding identifiers"
                                                (or (syntax-property f source-key) call f)))
                          (when (bound-identifier=? eb-in f)
-                           (raise-syntax-error 'chu (format "duplicate binding: ~a" (syntax-e f))
+                           (raise-syntax-error 'preracket (format "duplicate binding: ~a" (syntax-e f))
                                                (or (syntax-property f source-key) call f))))
                        (define arm-ctx (syntax-local-make-definition-context match-ctx))
                        (define fields-in
@@ -319,18 +319,18 @@
                                             (walk-body bodies-in arm-ctx call))
                                       arm-site)]
                       [(pattern body ...)
-                       (raise-syntax-error 'chu "expected (variant field ...)"
+                       (raise-syntax-error 'preracket "expected (variant field ...)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'chu "expected [(variant field ...) body ...+]" arm-site)])))
+                      [_ (raise-syntax-error 'preracket "expected [(variant field ...) body ...+]" arm-site)])))
                 (rebuild (list* #'match/enum (list eb* scrutinee*) arms*))]
-               [_ (raise-syntax-error 'chu "expected (match/enum [eb expr] [(variant field ...) body ...+] ...)"
+               [_ (raise-syntax-error 'preracket "expected (match/enum [eb expr] [(variant field ...) body ...+] ...)"
                                       site)])]
             [(_ arg ...)
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
-            [_ (raise-syntax-error 'chu "invalid expression" site)])])]
+            [_ (raise-syntax-error 'preracket "invalid expression" site)])])]
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
        (rebuild (cons (walk-inst-at #'head-form call) (map sub (syntax->list #'(arg ...)))))]
-      [_ (raise-syntax-error 'chu "invalid expression" site)]))
+      [_ (raise-syntax-error 'preracket "invalid expression" site)]))
   (define ctx (syntax-local-make-definition-context))
   (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))
     [((~datum define) (name:id param ...) body ...+)
@@ -341,7 +341,7 @@
                     def)]
     [_ def]))
 
-(define (expand-module forms #:tier [tier (current-chu-tier)])
+(define (expand-module forms #:tier [tier (current-preracket-tier)])
   (define top-level-names (collect-top-level-names forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form

@@ -46,7 +46,7 @@ Re-exports all of `chu/kernel` and adds hygienic macros, type aliases, sequentia
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Macros** | `define-syntax`, `syntax-rules`, `(for-syntax ... _)` | Front-end expander (`private/expand.rkt`) | Top-level hygienic macro definitions |
-| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box` | Derivable `syntax-rules` sugar (`chu/kernel` `let-values`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, `0`-elimination, single-value stack matching (`match`), and boxed value/sum matching with `EBox` reclamation (`match/box`) |
+| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`chu/kernel` `let-values`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
 | **Sum Matching** | `match/values` | Derivable sugar (`expand.rkt`: `match/values` → `match/values-at`) | Multi-value untagged sequential arm numbering (`0, 1, ..., n-1`) with nested struct patterns |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
@@ -71,7 +71,7 @@ Re-exports all of `chu/base` and adds heap-allocated nominal sum types with fuse
 
 All three tiers execute through the same parameterized pipeline in `private/language.rkt`:
 
-1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`), `match/values` → `match/values-at` desugaring, and lexical α-renaming.
+1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), `match/values` → `match/values-at` desugaring, and lexical α-renaming.
 2. **`private/types.rkt` & `private/structs.rkt`** — Type normalization (shallow SOP), `define-type` alias validation, inline struct cycle checking, and nominal operation registration.
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.

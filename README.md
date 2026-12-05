@@ -189,6 +189,11 @@ as hygienic `syntax-rules` prelude macros.
   Because `match` and `match/box` bind one logical value per arm, use `let-values` with `take`
   followed by `match/values` (e.g., `[() ...]` and `[(n) ...]`) when matching sums with 0-value (`1`)
   or multi-value (`⊗`) arms such as `Box (⊕ 1 i32)`.
+- `(match-let* ([pat rhs] ...) body ...+)` sequentially binds single-value irrefutable
+  patterns (variables or nested `struct` patterns) via `match` with an implicit `begin` body.
+- `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
+  irrefutable patterns via `match/values` with an implicit `begin` body—for example,
+  `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (+ x y))`.
 
 > **Migration note**: The legacy fused heap-matching form in `chu/main`
 > (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)

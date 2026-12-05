@@ -81,23 +81,33 @@
        [_ (raise-syntax-error 'chu "expected (variant field ...)" pattern)])]
     [_ (raise-syntax-error 'chu "expected [(variant field ...) body]" source)]))
 
-(define (parse-variant-arm source scope type-bindings nominals aliases)
+(define (parse-variant-arm source scope type-bindings nominals aliases [tagged? #t])
   (match (syntax->list source)
     [(list pattern body)
-     (match (syntax->list pattern)
-       [(cons tag-stx fields)
-        (define tag (syntax-e tag-stx))
-        (unless (exact-nonnegative-integer? tag)
-          (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal" tag-stx))
-        (define pats (map parse-pattern fields))
-        (define leaves (pattern-binders pats))
-        (define dup (check-duplicates (map binding-name leaves)))
-        (when dup
-          (raise-syntax-error 'chu (format "duplicate binding: ~a" dup) pattern))
-        (variant-arm tag pats
-                     (parse-expression body (extend-scope scope leaves) type-bindings nominals aliases) source)]
-       [_ (raise-syntax-error 'chu "expected (tag field ...)" pattern)])]
-    [_ (raise-syntax-error 'chu "expected [(tag field ...) body]" source)]))
+     (define parts (syntax->list pattern))
+     (unless parts
+       (raise-syntax-error 'chu (if tagged? "expected (tag field ...)" "expected (pattern ...)") pattern))
+     (define-values (tag fields)
+       (cond
+         [tagged?
+          (when (null? parts)
+            (raise-syntax-error 'chu "expected (tag field ...)" pattern))
+          (define tag-stx (car parts))
+          (define tag (syntax-e tag-stx))
+          (unless (exact-nonnegative-integer? tag)
+            (raise-syntax-error 'chu "match/values-at tag must be a non-negative integer literal" tag-stx))
+          (values tag (cdr parts))]
+         [else (values #f parts)]))
+     (define pats (map parse-pattern fields))
+     (define leaves (pattern-binders pats))
+     (define dup (check-duplicates (map binding-name leaves)))
+     (when dup
+       (raise-syntax-error 'chu (format "duplicate binding: ~a" dup) pattern))
+     (variant-arm tag pats
+                  (parse-expression body (extend-scope scope leaves) type-bindings nominals aliases) source)]
+    [_ (raise-syntax-error 'chu
+                           (if tagged? "expected [(tag field ...) body]" "expected [(pattern ...) body]")
+                           source)]))
 
 (define (inst-at-form? stx)
   (match (syntax->list stx)
@@ -172,12 +182,25 @@
           (raise-syntax-error 'chu "values-at requires a non-negative integer literal tag" tag-stx))
         (expression `(values-at ,tag ,(map subexpression args)) source)]
        [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values)
+     (when (eq? (current-chu-tier) 'kernel)
+       (raise-syntax-error 'chu
+                           "match/values is not available in chu/kernel; use #lang chu/base or #lang chu"
+                           source))
+     (match parts
+       [(cons scrutinee arms)
+        (expression `(match/values ,(subexpression scrutinee)
+                                   ,(for/list ([arm (in-list arms)])
+                                      (parse-variant-arm arm scope type-bindings nominals aliases #f)))
+                    source)]
+       [_ (raise-syntax-error 'chu "expected (match/values expr [(pattern ...) body ...+] ...)"
+                              source)])]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values-at)
      (match parts
        [(cons scrutinee arms)
         (expression `(match/values-at ,(subexpression scrutinee)
-                                   ,(for/list ([arm (in-list arms)])
-                                      (parse-variant-arm arm scope type-bindings nominals aliases)))
+                                      ,(for/list ([arm (in-list arms)])
+                                         (parse-variant-arm arm scope type-bindings nominals aliases #t)))
                     source)]
        [_ (raise-syntax-error 'chu "expected (match/values-at expr [(tag field ...) body ...+] ...)"
                               source)])]

@@ -11,7 +11,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations match-variants results dead) #:transparent)
+(struct checked-module (definitions operations match-variants results dead resolved-matches) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -40,12 +40,13 @@
       (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
   (define dead (make-hasheq))
+  (define resolved-matches (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations match-variants results dead))
-    (check-linearity def inputs match-variants results))
-  (checked-module definitions operations match-variants results dead)))
+    (define inputs (check-types def schemes operations match-variants results dead resolved-matches))
+    (check-linearity def inputs match-variants results resolved-matches))
+  (checked-module definitions operations match-variants results dead resolved-matches)))
 
-(define (check-types def schemes operations match-variants results dead)
+(define (check-types def schemes operations match-variants results dead resolved-matches)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
@@ -302,7 +303,8 @@
       (hash-set! dead expr #t))
     (or merged 'dead))))
 
-  (define (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)
+  (define (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? [tagged? #t])
+    (define form-name (if tagged? "match/values-at" "match/values"))
     (define (bind-pattern pat type env)
       (match pat
         [(? binding?) (hash-set env pat type)]
@@ -332,86 +334,152 @@
     (cond
       [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
        (hash-set! dead expr #t)
+       (hash-set! resolved-matches expr '())
        'dead]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
-       (raise-syntax-error 'chu "match/values-at: cannot infer scrutinee type; add a type annotation" source)]
+       (raise-syntax-error 'chu
+                           (format "~a: cannot infer scrutinee type; add a type annotation" form-name)
+                           source)]
       [(and (= (length scrutinee-types) 1) (eq? (resolve (car scrutinee-types)) '0))
        (unless (null? arms)
-         (raise-syntax-error 'chu "match/values-at on 0 requires 0 branches" source))
+         (raise-syntax-error 'chu (format "~a on 0 requires 0 branches" form-name) source))
        (hash-set! dead expr #t)
+       (hash-set! resolved-matches expr '())
        'dead]
       [(and (= (length scrutinee-types) 1)
             (let ([t (resolve (car scrutinee-types))])
               (and (exact-nonnegative-integer? t) (>= t 2) t)))
        => (λ (count)
-            (define seen (mutable-seteqv))
-            (for ([arm (in-list arms)])
-              (match-define (variant-arm tag binders _ arm-source) arm)
-              (unless (< tag count)
-                (raise-syntax-error 'chu
-                                    (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
-                                            tag count count)
-                                    arm-source))
-              (when (set-member? seen tag)
-                (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
-              (set-add! seen tag)
-              (unless (null? binders)
-                (raise-syntax-error 'chu
-                                    (format "match/values-at tag ~a requires 0 field binding(s), got ~a"
-                                            tag (length binders))
-                                    arm-source)))
-            (unless (= (set-count seen) count)
-              (define missing
-                (for/list ([tag (in-range (min count 10))] #:unless (set-member? seen tag))
-                  (number->string tag)))
-              (define suffix (if (> (- count (set-count seen)) (length missing)) ", ..." ""))
-              (raise-syntax-error 'chu
-                                  (format "non-exhaustive match/values-at; missing tag(s): ~a~a"
-                                          (string-join missing ", ") suffix)
-                                  source))
+            (define resolved-arms
+              (cond
+                [tagged?
+                 (define seen (mutable-seteqv))
+                 (for ([arm (in-list arms)])
+                   (match-define (variant-arm tag binders _ arm-source) arm)
+                   (unless (< tag count)
+                     (raise-syntax-error 'chu
+                                         (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
+                                                 tag count count)
+                                         arm-source))
+                   (when (set-member? seen tag)
+                     (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
+                   (set-add! seen tag)
+                   (unless (null? binders)
+                     (raise-syntax-error 'chu
+                                         (format "match/values-at tag ~a requires 0 field binding(s), got ~a"
+                                                 tag (length binders))
+                                         arm-source)))
+                 (unless (= (set-count seen) count)
+                   (define missing
+                     (for/list ([tag (in-range (min count 10))] #:unless (set-member? seen tag))
+                       (number->string tag)))
+                   (define suffix (if (> (- count (set-count seen)) (length missing)) ", ..." ""))
+                   (raise-syntax-error 'chu
+                                       (format "non-exhaustive match/values-at; missing tag(s): ~a~a"
+                                               (string-join missing ", ") suffix)
+                                       source))
+                 arms]
+                [else
+                 (unless (= (length arms) count)
+                   (raise-syntax-error 'chu
+                                       (format "non-exhaustive match/values: ~a-arm sum ~s requires ~a branch(es), got ~a"
+                                               count count count (length arms))
+                                       source))
+                 (for/list ([arm (in-list arms)] [tag (in-naturals)])
+                   (match-define (variant-arm _ binders _ arm-source) arm)
+                   (unless (null? binders)
+                     (raise-syntax-error 'chu
+                                         (format "match/values tag ~a requires 0 field binding(s), got ~a"
+                                                 tag (length binders))
+                                         arm-source))
+                   (struct-copy variant-arm arm [tag tag]))]))
+            (hash-set! resolved-matches expr resolved-arms)
             (define merged
-              (for/fold ([branch-expected #f]) ([arm (in-list arms)])
+              (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
                 (define arm-body (variant-arm-body arm))
                 (define target (combine-expected branch-expected expected))
                 (define actual (infer arm-body env target reachable?))
                 (define actual-live (if (dead-expr? arm-body) 'dead actual))
-                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/values-at branch result")))
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm)
+                                    (format "~a branch result" form-name))))
             (when (or (not merged) (eq? merged 'dead))
               (hash-set! dead expr #t))
             (or merged 'dead))]
       [(and (= (length scrutinee-types) 1)
             (match (resolve (car scrutinee-types)) [`(⊕ ,sum-arms ...) sum-arms] [_ #f]))
        => (λ (sum-arms)
+            (define sum-type (resolve (car scrutinee-types)))
             (define count (length sum-arms))
-            (define seen (mutable-seteq))
-            (define inputs
-              (for/list ([arm (in-list arms)])
-                (match-define (variant-arm tag binders _ arm-source) arm)
-                (unless (< tag count)
-                  (raise-syntax-error 'chu
-                                      (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
-                                              tag count (type-datum (resolve (car scrutinee-types))))
-                                      arm-source))
-                (when (set-member? seen tag)
-                  (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
-                (set-add! seen tag)
-                (define types (unpack-channel-type (list-ref sum-arms tag)))
-                (unless (= (length types) (length binders))
-                  (raise-syntax-error 'chu
-                                      (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
-                                              tag (length types) (length binders))
-                                      arm-source))
-                types))
-            (define missing
-              (for/list ([tag (in-range count)] #:unless (set-member? seen tag))
-                (number->string tag)))
-            (unless (null? missing)
-              (raise-syntax-error 'chu
-                                  (format "non-exhaustive match/values-at; missing tag(s): ~a"
-                                          (string-join missing ", "))
-                                  source))
+            (define inhabited-tags
+              (for/list ([arm-type (in-list sum-arms)]
+                         [tag (in-naturals)]
+                         #:unless (uninhabited-type? arm-type))
+                tag))
+            (define inhabited-count (length inhabited-tags))
+            (define-values (resolved-arms inputs)
+              (cond
+                [tagged?
+                 (define seen (mutable-seteq))
+                 (define arm-inputs
+                   (for/list ([arm (in-list arms)])
+                     (match-define (variant-arm tag binders _ arm-source) arm)
+                     (unless (< tag count)
+                       (raise-syntax-error 'chu
+                                           (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
+                                                   tag count (type-datum sum-type))
+                                           arm-source))
+                     (when (set-member? seen tag)
+                       (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
+                     (set-add! seen tag)
+                     (define types (unpack-channel-type (list-ref sum-arms tag)))
+                     (unless (= (length types) (length binders))
+                       (raise-syntax-error 'chu
+                                           (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
+                                                   tag (length types) (length binders))
+                                           arm-source))
+                     types))
+                 (define missing
+                   (for/list ([tag (in-list inhabited-tags)] #:unless (set-member? seen tag))
+                     (number->string tag)))
+                 (unless (null? missing)
+                   (raise-syntax-error 'chu
+                                       (format "non-exhaustive match/values-at; missing tag(s): ~a"
+                                               (string-join missing ", "))
+                                       source))
+                 (values arms arm-inputs)]
+                [else
+                 (define arm-count (length arms))
+                 (define assigned-tags
+                   (cond
+                     [(= arm-count inhabited-count) inhabited-tags]
+                     [(and (< inhabited-count count) (= arm-count count)) (range count)]
+                     [(< inhabited-count count)
+                      (raise-syntax-error 'chu
+                                          (format "match/values on ~a-arm sum ~s requires ~a inhabited branch(es) (or all ~a), got ~a"
+                                                  count (type-datum sum-type) inhabited-count count arm-count)
+                                          source)]
+                     [else
+                      (raise-syntax-error 'chu
+                                          (format "non-exhaustive match/values: ~a-arm sum ~s requires ~a branch(es), got ~a"
+                                                  count (type-datum sum-type) count arm-count)
+                                          source)]))
+                 (define resolved
+                   (for/list ([arm (in-list arms)] [tag (in-list assigned-tags)])
+                     (struct-copy variant-arm arm [tag tag])))
+                 (define arm-inputs
+                   (for/list ([arm (in-list resolved)])
+                     (match-define (variant-arm tag binders _ arm-source) arm)
+                     (define types (unpack-channel-type (list-ref sum-arms tag)))
+                     (unless (= (length types) (length binders))
+                       (raise-syntax-error 'chu
+                                           (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
+                                                   tag (length types) (length binders))
+                                           arm-source))
+                     types))
+                 (values resolved arm-inputs)]))
+            (hash-set! resolved-matches expr resolved-arms)
             (define merged
-              (for/fold ([branch-expected #f]) ([arm (in-list arms)] [types (in-list inputs)])
+              (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)] [types (in-list inputs)])
                 (define branch-env
                   (for/fold ([env env]) ([pat (in-list (variant-arm-binders arm))] [type (in-list types)])
                     (bind-pattern pat type env)))
@@ -419,7 +487,8 @@
                 (define target (combine-expected branch-expected expected))
                 (define actual (infer arm-body branch-env target reachable?))
                 (define actual-live (if (dead-expr? arm-body) 'dead actual))
-                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match/values-at branch result")))
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm)
+                                    (format "~a branch result" form-name))))
             (when (or (not merged) (eq? merged 'dead))
               (hash-set! dead expr #t))
             (or merged 'dead))]
@@ -432,22 +501,25 @@
              [(list t) (type-datum t)]
              [ts `(⊗ ,@(map type-datum ts))]))
          (raise-syntax-error 'chu
-                             (format "match/values-at with 0 branches requires a scrutinee of type 0, got ~s" got)
+                             (format "~a with 0 branches requires a scrutinee of type 0, got ~s" form-name got)
                              source))
        (unless (= (length arms) 1)
          (raise-syntax-error 'chu
-                             (format "match/values-at on non-sum type requires exactly 1 branch, got ~a" (length arms))
+                             (format "~a on non-sum type requires exactly 1 branch, got ~a" form-name (length arms))
                              source))
        (match-define (variant-arm tag binders arm-body arm-source) (car arms))
-       (unless (zero? tag)
-         (raise-syntax-error 'chu
-                             (format "match/values-at tag ~a out of range for 1-arm type" tag)
-                             arm-source))
+       (when tagged?
+         (unless (zero? tag)
+           (raise-syntax-error 'chu
+                               (format "match/values-at tag ~a out of range for 1-arm type" tag)
+                               arm-source)))
        (unless (= (length binders) (length resolved-types))
          (raise-syntax-error 'chu
                              (format "match/values-at tag 0 requires ~a field binding(s), got ~a"
                                      (length resolved-types) (length binders))
                              arm-source))
+       (define resolved-arm (if tagged? (car arms) (struct-copy variant-arm (car arms) [tag 0])))
+       (hash-set! resolved-matches expr (list resolved-arm))
        (define branch-env
          (for/fold ([env env]) ([pat (in-list binders)] [type (in-list resolved-types)])
            (bind-pattern pat type env)))
@@ -625,7 +697,10 @@
          (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
         [`(match/values-at ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable?))
-         (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)]
+         (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? #t)]
+        [`(match/values ,scrutinee ,arms)
+         (define scrutinee-types (infer scrutinee env #f reachable?))
+         (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? #f)]
         [`(let-values ,bindings ,rhs ,body)
          (define rhs-values (infer rhs env #f reachable?))
          (cond
@@ -861,7 +936,7 @@
                                source))])))
   inputs)
 
-(define (check-linearity def inputs match-variants results)
+(define (check-linearity def inputs match-variants results resolved-matches)
   (define (dead? state) (eq? state 'dead))
 
   (define (available-add available binders types)
@@ -943,15 +1018,16 @@
                       (check-exit after-body branch-binders))
                     (cons after-body arm-source)))
                 (merge-arms arm-states "match/enum branches consume different outer linear bindings")])]
-            [`(match/values-at ,scrutinee ,arms)
+            [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
              (define after-scrutinee (use scrutinee state))
+             (define resolved-arms (hash-ref resolved-matches expr arms))
              (cond
                [(dead? after-scrutinee) 'dead]
-               [(null? arms) 'dead]
+               [(null? resolved-arms) 'dead]
                [else
                 (define scrutinee-types (hash-ref results scrutinee))
                 (define arm-states
-                  (for/list ([arm (in-list arms)])
+                  (for/list ([arm (in-list resolved-arms)])
                     (match-define (variant-arm tag binders body arm-source) arm)
                     (define field-types
                       (match scrutinee-types

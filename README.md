@@ -162,13 +162,18 @@ as hygienic `syntax-rules` prelude macros.
   than degrading to `values`).
 - `(match/values-at expr [(k pat ...) body ...+] ...)` eliminates an unboxed sum
   via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
-  additive zero `0` with 0 branches (`unreachable`). Each `pat` is either a
+  additive zero `0` with 0 branches (`unreachable`). Uninhabited arms (`0`,
+  `zero-factor?` products, or all-`0` sums) may be omitted and route directly
+  to `unreachable` in `br_table`, enabling sparse custom tag layouts such as
+  `(⊕ 0 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
   variable binder or an arbitrarily nested irrefutable `struct` pattern
   `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
 - `(match/values expr [(pat ...) body ...+] ...)` (`chu/base` and `chu`) is
-  sequential untagged sugar over `match/values-at` that numbers arms
-  `0, 1, ..., n-1` in source order (for example `[((nil)) ...]` and
-  `[((cons h t)) ...]`), while `match/values-at` remains strictly explicit.
+  type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
+  total arms, supplying `K` branches automatically maps them in order to the `K`
+  inhabited tags (skipping all uninhabited `0` padding arms), while supplying
+  all `N` branches remains accepted for generic macros; `match`, `match/box`,
+  `match-let*`, and `match-let*-values` automatically inherit this behavior.
 - `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`chu`)
   destructures a `Box` of a nominal `enum` or `struct` while binding the
   reclaimed `EBox` in one fused dispatch (see below).
@@ -194,10 +199,6 @@ as hygienic `syntax-rules` prelude macros.
 - `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
   irrefutable patterns via `match/values` with an implicit `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (+ x y))`.
-  Because both forms expand to single-arm matches, a clause whose sole result is a multi-arm
-  sum (such as `(⊕ 1 i32)`) is rejected as non-exhaustive even with a bare variable pattern;
-  bind a whole multi-arm sum with `let`, `let*`, or `let*-values` before eliminating it with
-  `match` or `match/values`.
 
 > **Migration note**: The legacy fused heap-matching form in `chu/main`
 > (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)
@@ -221,7 +222,10 @@ wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/
 - `(⊕ T)` normalizes to `T` (tagless 1-ary sum).
 - `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
   `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
-  reorders `0` arms. Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
+  reorders `0` arms—so `0` acts as uninhabited tag padding for sparse custom tag
+  layouts (e.g., `(define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))` places `i32`
+  at tag `2` and `Box i32` at tag `5`, while `match/values-at` and `match`
+  omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
   nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
   followed by active payload slots and zero padding.
 - **Finite type literals (`Fin n`)**: An exact nonnegative integer `n` in type

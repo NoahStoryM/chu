@@ -9,7 +9,7 @@
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          current-chu-tier reserved-forms reserved-name?
-         word-type? stack-type? zero-factor? copyable-type? scalar-type? kind-allows?
+         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? scalar-type? kind-allows?
          apply-kind-env
          type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
@@ -84,6 +84,17 @@
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
           (ormap (λ (f) (zero-factor? f (cons type seen)))
+                 (nominal-instantiated-fields head args)))]
+    [_ #f]))
+
+(define (uninhabited-type? type [seen '()])
+  (match type
+    ['0 #t]
+    [`(⊗ ,parts ...) (ormap (λ (p) (uninhabited-type? p seen)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (a) (uninhabited-type? a seen)) arms)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (and (not (member type seen))
+          (ormap (λ (f) (uninhabited-type? f (cons type seen)))
                  (nominal-instantiated-fields head args)))]
     [_ #f]))
 

@@ -306,7 +306,7 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 `inst-at`, `Box`/`EBox`, `⊗`, `⊕`, `struct` fields, and `enum` variants):
 
 - Nullary: `(define-type Int i32)`
-- Parameterized: `(define-type (Option a) (U a Void))`
+- Parameterized: `(struct false () #:type-name False)` with `(define-type (Option a) (U a False))`
 - Aliases may reference each other in any order and mutually reference nominal
   `struct`/`enum` types (e.g., `(define-type (Listof a) (Boxof (List-Node a)))`
   with `(enum (a) List-Node (null) (cons a (Listof a)))`), while direct or

@@ -24,6 +24,7 @@
             'take   (normalize-scheme #'(∀ (t) (→ (Box t) (⊗ (EBox t) t))))
             'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (⊗ (Box t) t))))
             'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
+            'void   (normalize-scheme #'(→ Void))
             'not    (normalize-scheme #'(→ Boolean Boolean))
             'i32+   bin-i32
             'i32-   bin-i32
@@ -203,6 +204,10 @@
     (hash-has-key? dead expr))
 
   (define (call-signature expr name source reachable? [insts '()])
+    (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(void not)))
+      (raise-syntax-error 'pre-racket
+                          (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
+                          source))
     (define op (hash-ref operations name #f))
     (when (and op
                (eq? (current-pre-racket-tier) 'kernel)

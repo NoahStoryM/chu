@@ -376,9 +376,14 @@
             [_ arg-code])])]
       [`(let-values ,bindings ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
-       (define-values (take-box-arg take-offsets) (extract-take-rhs rhs))
+       (define rhs-dead? (or (dead-expr? rhs) (eq? rhs-types 'dead)))
+       ;; Non-returning operands need not have a box layout.
+       (define-values (take-box-arg take-offsets)
+         (if rhs-dead?
+             (values #f #f)
+             (extract-take-rhs rhs)))
        (cond
-         [(and take-box-arg (not (dead-expr? rhs)) (not (eq? rhs-types 'dead)))
+         [take-box-arg
           (define box-code (lower take-box-arg env facts))
           (define groups
             (for/list ([type (in-list rhs-types)])
@@ -398,7 +403,7 @@
          [else
           (define rhs-code (lower rhs env facts))
           (cond
-            [(or (dead-expr? rhs) (eq? rhs-types 'dead)) rhs-code]
+            [rhs-dead? rhs-code]
             [else
              (define groups
                (for/list ([type (in-list rhs-types)])
@@ -436,7 +441,9 @@
       [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
        (lower-match-variant expr scrutinee (hash-ref resolved-matches expr arms) env facts)]
       [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
-       (or (try-lower-elided-put callee expr args env facts)
+       ;; A non-returning call may have the enclosing context's result type.
+       (or (and (not (dead-expr? expr))
+                (try-lower-elided-put callee expr args env facts))
            (let ()
              (define-values (operands dead?) (lower-operands args env facts))
              (if dead? operands (append operands (lower-call callee expr args)))))]))

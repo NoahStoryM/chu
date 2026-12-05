@@ -870,7 +870,29 @@ SOURCE
   (port-count-lines! in)
   (port->list (λ (p) (read-syntax 'macro-diff in)) in))
 
+(define (non-returning-box-operand-program arm)
+  `((: boom (→ (⊕ 0 i32) i32))
+    (define (boom s)
+      (match/values-at s
+        [(0 z) ,arm]
+        [(1 n) n]))
+    (: run-live (→ i32))
+    (define (run-live) (boom (values-at 1 99)))))
+
+(define non-returning-box-operand-fixtures
+  (list (cons "put" (non-returning-box-operand-program
+                    '(put (ann (ebox) (Empty-Boxof i32)) (absurd z))))
+        (cons "take" (non-returning-box-operand-program
+                     '(let-values ([(d x) ((inst-at take 0 i32) (absurd z))])
+                        0)))))
+
 (module+ test
+  (for ([fixture (in-list non-returning-box-operand-fixtures)])
+    (test-case (format "Lowering accepts a non-returning ~a operand" (car fixture))
+      (define checked (compile-datums-checked (cdr fixture)))
+      (check-equal? (eval-pre-racket-export checked 'run-live) (eval-ok '(99)))
+      (check-not-exn (λ () (lower-to-wasm checked)))))
+
   ;; --- Unconditional Path A checks (run even without WABT) ---
 
   (test-case "Path A evaluates all positive fixtures with exact scalar outputs and zero leaks"
@@ -1147,6 +1169,12 @@ SOURCE
              (cons "writeback-elision-diff-program"
                    (compile-datums-checked writeback-elision-diff-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
+
+     (for ([fixture (in-list non-returning-box-operand-fixtures)])
+       (test-case (format "Wasm runs the live branch beside a non-returning ~a operand" (car fixture))
+         (define mod (lower-to-wasm (compile-datums-checked (cdr fixture))))
+         (check-equal? (run-path-c-module wat2wasm wasm-validate wasm-interp mod)
+                       `(("run-live" . ,(eval-ok '(99)))))))
 
      (for ([fixture (in-list diff-fixtures)])
        (match-define (cons label checked) fixture)

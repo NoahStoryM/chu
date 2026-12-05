@@ -1,0 +1,560 @@
+#lang racket/base
+
+(require racket/list racket/match)
+
+(provide normalize-type normalize-stack-type normalize-inst-type normalize-signature normalize-scheme
+         normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
+         (struct-out type-alias)
+         scheme-parts signature-parts substitute-type instantiate-signature
+         (struct-out unknown) (struct-out rigid) (struct-out layout)
+         (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
+         current-chu-tier reserved-forms reserved-name?
+         word-type? stack-type? zero-factor? copyable-type? scalar-type? kind-allows?
+         apply-kind-env
+         type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
+
+;; Both forms of type variable range over Word types.
+(struct unknown ())
+(struct rigid (name kind))
+(struct layout (size align offsets) #:transparent)
+
+;; A nominal application is a list headed by its module-local descriptor.
+;; kind is 'struct (stack-passable nominal product) or 'enum (heap-only nominal sum).
+;; layout and fields are populated during Pass 2 of parse-nominals so recursive
+;; nominal types remain finite terms and type equality compares heads by eq?.
+(struct nominal (name bindings [layout #:mutable] kind [fields #:mutable]))
+
+(define (nominal-struct-head? head)
+  (and (nominal? head) (eq? (nominal-kind head) 'struct)))
+
+(define (nominal-instantiated-fields head args)
+  (define fields (nominal-fields head))
+  (cond
+    [(not fields) '()]
+    [(null? args) fields]
+    [else
+     (define subs
+       (for/hasheq ([b (in-list (nominal-bindings head))] [a (in-list args)])
+         (values (car b) a)))
+     (map (λ (f) (substitute-type f subs)) fields)]))
+
+;; A transparent parameterized type alias (non-recursive across aliases).
+(struct type-alias (name params body source) #:transparent)
+
+(define current-chu-tier (make-parameter 'main))
+
+(define reserved-forms
+  '(let let* let-values let*-values values begin if ann ⊗ ⊕ : define define-syntax syntax-rules
+        define-type struct enum match values-at match/values match/values-at absurd inst-at))
+
+(define (reserved-name? name)
+  (or (memq name reserved-forms)
+      (memq name '(i32 Box EBox Struct ⊸ ∀ Type Word Copy ebox debox put take swap peek + - <))))
+
+(define (kind? kind)
+  (memq kind '(Type Word Copy)))
+
+;; A handle's representation is independent of its pointee's layout.
+;; Conservative single-Word inheritance: a 1-field nominal struct inherits Word
+;; when its single instantiated field type is a Word type.
+;; Additive zero 0, finite sums, and multi-branch sums (⊕ ...) are not Word types.
+(define (word-type? type [names '()] [seen '()])
+  (match type
+    [(or 'i32 `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
+    [(? symbol? name) (and (memq name names) #t)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (and (not (member type seen))
+          (let ([fields (nominal-instantiated-fields head args)])
+            (and (= (length fields) 1) (word-type? (car fields) names (cons type seen)))))]
+    [_ #f]))
+
+;; Valid stack channel types (Word, 0, 1, ⊗, ⊕, and nominal structs; excludes nominal enums).
+(define (channel-type? type [names '()])
+  (match type
+    [(? exact-nonnegative-integer?) #t]
+    [`(⊗ ,parts ...) (andmap (λ (part) (channel-type? part names)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (arm) (channel-type? arm names)) arms)]
+    [`(,(? nominal-struct-head? head) ,_ ...) #t]
+    [_ (word-type? type names)]))
+
+(define (zero-factor? type [seen '()])
+  (match type
+    ['0 #t]
+    [`(⊗ ,parts ...) (ormap (λ (p) (zero-factor? p seen)) parts)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (and (not (member type seen))
+          (ormap (λ (f) (zero-factor? f (cons type seen)))
+                 (nominal-instantiated-fields head args)))]
+    [_ #f]))
+
+;; Stack-passable types valid for value passing and generalized Box/EBox operations
+;; (excludes 0, 0-factor products/structs, and nominal enums).
+(define (stack-type? type [names '()])
+  (and (channel-type? type names)
+       (not (zero-factor? type))))
+
+;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
+;; A nominal struct is copyable iff all of its instantiated fields are copyable.
+(define (copyable-type? type [seen '()])
+  (match type
+    [(or 'i32 (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [`(⊗ ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (a) (copyable-type? a seen)) arms)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (and (not (member type seen))
+          (andmap (λ (f) (copyable-type? f (cons type seen)))
+                  (nominal-instantiated-fields head args)))]
+    [_ #f]))
+
+(define (apply-kind-env type kind-env)
+  (if (null? kind-env)
+      type
+      (let ([subs (for/hasheq ([b (in-list kind-env)])
+                    (match-define `(,name : ,kind) b)
+                    (values name (rigid name kind)))])
+        (let loop ([t type])
+          (match t
+            [(? symbol? name) (hash-ref subs name name)]
+            [`(,head ,args ...) `(,head ,@(map loop args))]
+            [_ t])))))
+
+
+(define (scalar-type? type)
+  (eq? type 'i32))
+
+;; Quantifier [t : Copy] means copyable AND 1 Word; Type/Word mean 1 Word.
+(define (kind-allows? kind type)
+  (if (eq? kind 'Copy)
+      (and (word-type? type) (copyable-type? type))
+      (word-type? type)))
+
+(define (type-datum type)
+  (match type
+    [(rigid name _) name]
+    [(? unknown?) '?]
+    [`(,(? nominal? head)) (nominal-name head)]
+    [`(,(? nominal? head) ,args ...) `(,(nominal-name head) ,@(map type-datum args))]
+    [`(,head ,args ...) `(,head ,@(map type-datum args))]
+    [_ type]))
+
+(define (type-layout type [names '()])
+  (match type
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (cond
+       [(zero-factor? type) #f]
+       [(nominal-layout head) => values]
+       [else
+        (let ([slots (type-slots type names)])
+          (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i))))])]
+    [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
+    ['0 #f]
+    ['1 (layout 4 4 '())]
+    [(? exact-nonnegative-integer?) (layout 4 4 '(0))]
+    [`(⊗ ,_ ...)
+     (and (stack-type? type names)
+          (let ([slots (type-slots type names)])
+            (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
+    [`(⊕ ,_ ...)
+     (and (stack-type? type names)
+          (let ([slots (type-slots type names)])
+            (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
+    [_ (and (word-type? type names) (layout 4 4 '()))]))
+
+(define (fixed-slot-layout? type)
+  (match (type-layout type)
+    [(layout 4 4 _) #t]
+    [_ #f]))
+
+(define (type-slots type [names '()])
+  (match type
+    [(or '0 '1) 0]
+    [(? exact-nonnegative-integer?) 1]
+    [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
+    [`(⊕ ,arms ...)
+     (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (for/sum ([field (in-list (nominal-instantiated-fields head args))])
+       (type-slots field names))]
+    [_
+     (unless (word-type? type names)
+       (raise-argument-error 'type-slots "stack-passable type" type))
+     1]))
+
+(define (unpack-channel-type type)
+  (match type
+    ['1 '()]
+    [`(⊗ ,parts ...) parts]
+    [_ (list type)]))
+
+(define (pack-product parts)
+  (match parts
+    ['() '1]
+    [(list single) single]
+    [_ `(⊗ ,@parts)]))
+
+(define (sop-type? type)
+  (or (and (exact-nonnegative-integer? type) (>= type 2))
+      (match type
+        [`(⊕ (⊗ ,_ ...) ...) #t]
+        [_ #f])))
+
+(define (channel->sop type)
+  (match type
+    ['0 '(⊕)]
+    ['1 '(⊕ (⊗))]
+    [(? exact-nonnegative-integer? n) n]
+    [`(⊗ ,parts ...) `(⊕ (⊗ ,@parts))]
+    [`(⊕ ,arms ...)
+     `(⊕ ,@(map (λ (arm) `(⊗ ,@(unpack-channel-type arm))) arms))]
+    [_ `(⊕ (⊗ ,type))]))
+
+(define (sop->channel-list sop)
+  (match sop
+    ['(⊕) '(0)]
+    [(? exact-nonnegative-integer? n) (list n)]
+    [`(⊕ (⊗ ,parts ...)) parts]
+    [`(⊕ (⊗ ,arm-parts ...) ...)
+     (list (if (andmap null? arm-parts)
+               (length arm-parts)
+               `(⊕ ,@(map pack-product arm-parts))))]
+    [_ (raise-argument-error 'sop->channel-list "(⊕ (⊗ ...) ...) or natural >= 2" sop)]))
+
+(define (make-signature in-sop out-sop)
+  `(⊸ ,in-sop ,out-sop))
+
+;; --- Parameterized define-type aliases ---
+
+(define (type-alias-declaration? source)
+  (match (syntax-e source)
+    [(cons head _) (eq? (syntax-e head) 'define-type)]
+    [_ #f]))
+
+(define (parse-type-aliases forms #:tier [tier (current-chu-tier)])
+  (define aliases (make-hasheq))
+  (for ([source (in-list forms)] #:when (type-alias-declaration? source))
+    (when (eq? tier 'kernel)
+      (raise-syntax-error 'chu
+                          "define-type is not available in chu/kernel; use #lang chu/base or #lang chu"
+                          source))
+    (match (syntax->list source)
+      [(list _ header body)
+       (define-values (name-stx param-stxs)
+         (cond
+           [(identifier? header) (values header '())]
+           [(syntax->list header)
+            => (λ (parts)
+                 (match parts
+                   [(list (? identifier? name) (? identifier? p0) (? identifier? ps) ...)
+                    (values name (cons p0 ps))]
+                   [_ (raise-syntax-error
+                       'chu
+                       "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
+                       header)]))]
+           [else
+            (raise-syntax-error
+             'chu
+             "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
+             header)]))
+       (define name (syntax-e name-stx))
+       (when (reserved-name? name)
+         (raise-syntax-error 'chu (format "reserved type name: ~a" name) name-stx))
+       (when (hash-has-key? aliases name)
+         (raise-syntax-error 'chu (format "duplicate type alias: ~a" name) name-stx))
+       (define params (map syntax-e param-stxs))
+       (define dup (check-duplicates params))
+       (when dup
+         (raise-syntax-error 'chu (format "duplicate type variable: ~a" dup) header))
+       (for ([p (in-list params)] [p-stx (in-list param-stxs)] #:when (reserved-name? p))
+         (raise-syntax-error 'chu (format "reserved type name: ~a" p) p-stx))
+       (hash-set! aliases name (type-alias name params body source))]
+      [_ (raise-syntax-error
+          'chu
+          "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
+          source)]))
+  aliases)
+
+(define (bindings->type-env bindings)
+  (for/hasheq ([b (in-list bindings)])
+    (values (car b) (car b))))
+
+;; Evaluate an alias reference in its own lexical scope (no capture from caller ∀
+;; or enclosing alias parameters), after validating all supplied type arguments
+;; in the caller's environment.
+(define (apply-type-alias name args type-env kind-env nominals aliases source active normalize-body
+                          #:defer-checks? [defer-checks? #f])
+  (define alias (hash-ref aliases name))
+  (when (memq name active)
+    (raise-syntax-error 'chu (format "cyclic type alias: ~a" name) source))
+  (define params (type-alias-params alias))
+  (define body-datum (syntax->datum (type-alias-body alias)))
+  (cond
+    [(not args)
+     (unless (null? params)
+       (raise-syntax-error 'chu
+                           (format "type alias ~a expects ~a type argument(s), got 0"
+                                   name (length params))
+                           source))
+     (normalize-body body-datum (hasheq) (cons name active))]
+    [else
+     (when (null? params)
+       (raise-syntax-error 'chu
+                           (format "write the nullary type alias ~a without parentheses" name)
+                           source))
+     (unless (= (length params) (length args))
+       (raise-syntax-error 'chu
+                           (format "type alias ~a expects ~a type argument(s), got ~a"
+                                   name (length params) (length args))
+                           source))
+     (define normalized-args
+       (map (λ (arg)
+              (normalize-inst-datum arg type-env kind-env nominals aliases source active
+                                    #:defer-checks? defer-checks?))
+            args))
+     (define alias-env
+       (for/hasheq ([p (in-list params)] [v (in-list normalized-args)])
+         (values p v)))
+     (normalize-body body-datum alias-env (cons name active))]))
+
+(define (validate-type-aliases aliases nominals)
+  (for ([(name alias) (in-hash aliases)])
+    (when (hash-has-key? nominals name)
+      (raise-syntax-error 'chu (format "type alias conflicts with nominal type: ~a" name)
+                          (type-alias-source alias)))
+    (define bindings (for/list ([p (in-list (type-alias-params alias))]) `(,p : Copy)))
+    (define body-stx (type-alias-body alias))
+    (normalize-inst-datum (syntax->datum body-stx)
+                          (bindings->type-env bindings)
+                          bindings nominals aliases body-stx (list name))))
+
+;; --- Normalization ---
+
+(define (normalize-value-type datum type-env kind-env nominals aliases source [active '()]
+                              #:defer-checks? [defer-checks? #f])
+  (define (normalize d [te type-env] [act active])
+    (normalize-value-type d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
+  (define (nominal-instance head args)
+    (define parameters (nominal-bindings head))
+    (unless (= (length parameters) (length args))
+      (raise-syntax-error 'chu
+                          (format "~a expects ~a type argument(s), got ~a"
+                                  (nominal-name head) (length parameters) (length args)) source))
+    (unless defer-checks?
+      (for ([arg (in-list args)] [parameter (in-list parameters)])
+        (match-define `(,_ : ,kind) parameter)
+        (define kind-type (apply-kind-env arg kind-env))
+        (unless (kind-allows? kind kind-type)
+          (raise-syntax-error 'chu
+                              (format "~a requires a ~a type argument, got ~s"
+                                      (nominal-name head) (if (eq? kind 'Type) 'Word kind) (type-datum arg))
+                              source))))
+    (cons head args))
+  (match datum
+    ['i32 'i32]
+    [(? symbol? name) #:when (hash-has-key? type-env name)
+     (hash-ref type-env name)]
+    [(? symbol? name) #:when (hash-has-key? aliases name)
+     (apply-type-alias name #f type-env kind-env nominals aliases source active normalize
+                       #:defer-checks? defer-checks?)]
+    [`(,(? symbol? name) ,args ...)
+     #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
+     (apply-type-alias name args type-env kind-env nominals aliases source active normalize
+                       #:defer-checks? defer-checks?)]
+    [`(,constructor ,element) #:when (memq constructor '(Box EBox))
+     `(,constructor ,(normalize-object-datum element type-env kind-env nominals aliases source active
+                                             #:defer-checks? defer-checks?))]
+    [(? symbol? name) #:when (hash-has-key? nominals name)
+     (nominal-instance (hash-ref nominals name) '())]
+    [`(,name ,args ...)
+     #:when (and (not (hash-has-key? type-env name)) (hash-has-key? nominals name))
+     (define head (hash-ref nominals name))
+     (when (null? (nominal-bindings head))
+       (raise-syntax-error 'chu (format "write the monomorphic type ~a without parentheses" name) source))
+     (nominal-instance head (map normalize args))]
+    [_ (raise-syntax-error 'chu "expected i32, (Box T), (EBox T), a declared structure type, or a bound type variable"
+                           source)]))
+
+(define (normalize-word-type datum type-env kind-env nominals aliases source [active '()])
+  (define type (normalize-value-type datum type-env kind-env nominals aliases source active))
+  (unless (word-type? type (map car kind-env))
+    (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
+                        source))
+  type)
+
+;; Canonical shallow Sum of Products (SOP) normalization for channel types:
+;; 0, 1, finite type literal n ≥ 2 (= (⊕ 1 ... 1)), single Word, nominal struct,
+;; (⊗ T0 ... Tn-1), or non-flattening (⊕ Arm0 Arm1 ...).
+(define (normalize-channel-datum datum type-env kind-env nominals aliases source [active '()]
+                                 #:defer-checks? [defer-checks? #f])
+  (define (norm d [te type-env] [act active])
+    (normalize-channel-datum d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
+  (match datum
+    [(? exact-nonnegative-integer? n)
+     (when (and (eq? (current-chu-tier) 'kernel) (>= n 2))
+       (raise-syntax-error 'chu
+                           (format "finite type literal ~a is not available in chu/kernel; use #lang chu/base or #lang chu" n)
+                           source))
+     (when (> n (expt 2 32))
+       (raise-syntax-error 'chu
+                           "finite type literal exceeds 32-bit tag limit (max 4294967296)"
+                           source))
+     n]
+    [(? symbol? name) #:when (hash-has-key? type-env name)
+     (define val (hash-ref type-env name))
+     (unless (channel-type? val (map car kind-env))
+       (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum val))
+                           source))
+     val]
+    [(? symbol? name) #:when (hash-has-key? aliases name)
+     (apply-type-alias name #f type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
+    [`(,(? symbol? name) ,args ...)
+     #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
+     (apply-type-alias name args type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
+    [`(⊗) '1]
+    [`(⊗ ,single) (norm single)]
+    [`(⊗ ,parts ...)
+     (define flat
+       (append-map (λ (part) (unpack-channel-type (norm part))) parts))
+     (match flat
+       ['() '1]
+       [(list single) single]
+       [_ `(⊗ ,@flat)])]
+    [`(⊕) '0]
+    [`(⊕ ,single) (norm single)]
+    [`(⊕ ,arms ...)
+     (define normalized-arms (map norm arms))
+     (if (andmap (λ (arm) (eq? arm '1)) normalized-arms)
+         (length normalized-arms)
+         `(⊕ ,@normalized-arms))]
+    [_
+     (define type (normalize-value-type datum type-env kind-env nominals aliases source active
+                                        #:defer-checks? defer-checks?))
+     (unless (channel-type? type (map car kind-env))
+       (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
+                           source))
+     type]))
+
+(define (normalize-inst-datum datum type-env kind-env nominals aliases source [active '()]
+                              #:defer-checks? [defer-checks? #f])
+  (define (norm d [te type-env] [act active])
+    (normalize-inst-datum d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
+  (match datum
+    [(? symbol? name) #:when (hash-has-key? type-env name)
+     (hash-ref type-env name)]
+    [(? symbol? name) #:when (hash-has-key? aliases name)
+     (apply-type-alias name #f type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
+    [`(,(? symbol? name) ,args ...)
+     #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
+     (apply-type-alias name args type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
+    [(? symbol? name) #:when (hash-has-key? nominals name)
+     (normalize-value-type datum type-env kind-env nominals aliases source active
+                           #:defer-checks? defer-checks?)]
+    [`(,name ,_ ...)
+     #:when (and (not (hash-has-key? type-env name)) (hash-has-key? nominals name))
+     (normalize-value-type datum type-env kind-env nominals aliases source active
+                           #:defer-checks? defer-checks?)]
+    [_ (normalize-channel-datum datum type-env kind-env nominals aliases source active
+                                #:defer-checks? defer-checks?)]))
+
+(define (normalize-object-datum datum type-env kind-env nominals aliases source [active '()]
+                                #:defer-checks? [defer-checks? #f])
+  (define normalized (normalize-inst-datum datum type-env kind-env nominals aliases source active
+                                           #:defer-checks? defer-checks?))
+  (unless defer-checks?
+    (when (zero-factor? normalized)
+      (raise-syntax-error 'chu
+                          (format "Box and EBox cannot contain uninhabited type ~s" (type-datum normalized))
+                          source)))
+  normalized)
+
+(define (normalize-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (normalize-word-type (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source))
+
+(define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
+                              #:defer-checks? [defer-checks? #f])
+  (normalize-channel-datum (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source
+                           #:defer-checks? defer-checks?))
+
+(define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (normalize-inst-datum (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source))
+
+(define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
+  (define type-env (bindings->type-env bindings))
+  (define (normalize-channel datum) (normalize-channel-datum datum type-env bindings nominals aliases source))
+  (match (syntax->datum source)
+    [`(⊸ ,args ... ,result)
+     (define in-sop
+       (match args
+         ['() '(⊕ (⊗))]
+         [(list single) (channel->sop (normalize-channel single))]
+         [_
+          (define flat
+            (append-map (λ (arg) (unpack-channel-type (normalize-channel arg))) args))
+          `(⊕ (⊗ ,@flat))]))
+     (define out-sop (channel->sop (normalize-channel result)))
+     (make-signature in-sop out-sop)]
+    [_ (raise-syntax-error 'chu "expected (⊸ Arg ... Ret)" source)]))
+
+(define (normalize-binders parameters)
+  (define binders (syntax->list parameters))
+  (unless binders (raise-syntax-error 'chu "expected a list of type parameters" parameters))
+  (define bindings
+    (for/list ([binder (in-list binders)])
+      (match (syntax->datum binder)
+        [(? symbol? name) `(,name : Type)]
+        [(and binding `(,(? symbol?) : ,(? kind?))) binding]
+        [_ (raise-syntax-error 'chu "expected a type variable or a Type, Word, or Copy binding" binder)])))
+  (define names (map car bindings))
+  (define duplicate (check-duplicates names))
+  (when duplicate
+    (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
+  (for ([name (in-list names)] #:when (reserved-name? name))
+    (raise-syntax-error 'chu (format "reserved type name: ~a" name) parameters))
+  bindings)
+
+;; Auto-flatten nested (∀ (b1 ...) (∀ (b2 ...) body)) schemes into a single binder list.
+(define (normalize-scheme source [nominals (hasheq)] [aliases (hasheq)])
+  (let loop ([stx source] [acc '()])
+    (match (syntax->list stx)
+      [`(,head ,parameters ,body) #:when (eq? (syntax-e head) '∀)
+       (define more (normalize-binders parameters))
+       (define combined (append acc more))
+       (define duplicate (check-duplicates (map car combined)))
+       (when duplicate
+         (raise-syntax-error 'chu (format "duplicate type variable: ~a" duplicate) parameters))
+       (loop body combined)]
+      [_ `(∀ ,acc ,(normalize-signature stx acc nominals aliases))])))
+
+(define (signature-parts type)
+  (match type
+    [`(⊸ ,(? sop-type? in-sop) ,(? sop-type? out-sop))
+     (values (sop->channel-list in-sop) (sop->channel-list out-sop))]
+    [_ (raise-argument-error 'signature-parts "(⊸ SOP SOP)" type)]))
+
+(define (scheme-parts scheme)
+  (match scheme
+    [`(∀ ,(and bindings (list `(,(? symbol?) : ,(? kind?)) ...)) ,arrow)
+     (values bindings arrow)]
+    [_ (raise-argument-error 'scheme-parts
+                             "(∀ ([variable : kind] ...) (⊸ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...)))" scheme)]))
+
+(define (substitute-type type substitutions)
+  (let substitute ([type type])
+    (match type
+      [(or 'i32 (? exact-nonnegative-integer?) (? unknown?) (? rigid?)) type]
+      [(? symbol? name)
+       (hash-ref substitutions name
+                 (λ ()
+                   (raise-arguments-error 'substitute-type "unbound type variable"
+                                          "variable" name)))]
+      [`(,constructor ,types ...) `(,constructor ,@(map substitute types))])))
+
+(define (instantiate-signature scheme fresh-type)
+  (define-values (bindings arrow) (scheme-parts scheme))
+  (define-values (_inputs _outputs) (signature-parts arrow))
+  (substitute-type arrow (for/hasheq ([binding (in-list bindings)])
+                           (match-define `(,name : ,kind) binding)
+                           (values name (fresh-type kind)))))

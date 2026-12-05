@@ -90,7 +90,7 @@
                #:when (and (eq? (wasm-export-kind exp) 'func)
                            (null? (wasm-func-params (hash-ref func-by-id (wasm-export-id exp))))))
       exp))
-  (define dir (make-temporary-file "preracket-diff-~a" 'directory))
+  (define dir (make-temporary-file "pre-racket-diff-~a" 'directory))
   (define text-path (build-path dir "program.wat"))
   (define binary-path (build-path dir "program.wasm"))
   (dynamic-wind
@@ -127,7 +127,7 @@
     (λ () (delete-directory/files dir))))
 
 (define (compare-a-vs-c checked mod wat2wasm wasm-validate wasm-interp)
-  (define a-results (normalize-export-results (eval-preracket-exports checked)))
+  (define a-results (normalize-export-results (eval-pre-racket-exports checked)))
   (define c-results (run-path-c-module wat2wasm wasm-validate wasm-interp mod))
   (values (equal? a-results c-results) a-results c-results))
 
@@ -811,76 +811,76 @@ SOURCE
   ;; --- Unconditional Path A checks (run even without WABT) ---
 
   (test-case "Path A evaluates all positive fixtures with exact scalar outputs and zero leaks"
-    (check-equal? (eval-preracket-exports (demo-checked))
+    (check-equal? (eval-pre-racket-exports (demo-checked))
                   `(("lifecycle" . ,(eval-ok '(42 42 7)))
                     ("abs-demo" . ,(eval-ok '(7 5)))
                     ("nested-demo" . ,(eval-ok '(23)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked polymorphic-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked polymorphic-program))
                   `(("polymorphic-demo" . ,(eval-ok '(17 31 23)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked climb-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked climb-program))
                   `(("probe" . ,(eval-ok '(11 37)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked copy-kind-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked copy-kind-program))
                   `(("copy-probe" . ,(eval-ok '(7 7 33)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked structure-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked structure-program))
                   `(("bucket-probe" . ,(eval-ok '(41 72 101 102)))
                     ("point-probe" . ,(eval-ok '(10 14 19 39 10)))
                     ("pair-probe" . ,(eval-ok '(7 31 42)))
                     ("node-probe" . ,(eval-ok '(77)))
                     ("recycle-point" . ,(eval-ok '()))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked struct-match-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked struct-match-program))
                   `(("point-match-probe" . ,(eval-ok '(10 20 31 42)))
                     ("pair-match-probe" . ,(eval-ok '(7 31 9 42)))
                     ("node-match-probe" . ,(eval-ok '(77)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked option-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked option-program))
                   `(("option-probe" . ,(eval-ok '(0 13 29)))
                     ("once-probe" . ,(eval-ok '(41)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked snapshot-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked snapshot-program))
                   `(("tags-probe" . ,(eval-ok '(1 2 3 77)))
                     ("rewrite-probe" . ,(eval-ok '(11 12 81 82)))
                     ("recycle-probe" . ,(eval-ok '(21 22 31 32)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked tagless-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked tagless-program))
                   `(("tagless-snapshot" . ,(eval-ok '(112 201 37 51)))
                     ("tagless-unit-probe" . ,(eval-ok '(23)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked list-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked list-program))
                   `(("reverse-probe" . ,(eval-ok '(9 5 2 7)))
                     ("mixed-probe" . ,(eval-ok '(41 43 47 97)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked sum-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked sum-diff-program))
                   `(("sum-probe" . ,(eval-ok '(10 20 13 7 105 41)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked generalized-box-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked generalized-box-diff-program))
                   `(("box-overwrite-probe" . ,(eval-ok '(333 1000 1000 55)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked alias-fin-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked alias-fin-diff-program))
                   `(("alias-fin-probe" . ,(eval-ok '(42 21 35)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked wrapping-i32-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked wrapping-i32-diff-program))
                   `(("wrap-probe" . ,(eval-ok '(-2147483648 -1 1 1)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked fresh-instance-budget-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked fresh-instance-budget-program))
                   `(("alloc-12-probe" . ,(eval-ok '(12)))
                     ("alloc-8-probe" . ,(eval-ok '(8)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked stack-struct-interop-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked stack-struct-interop-program))
                   `(("bool-and-word-probe" . ,(eval-ok '(1 130 9)))
                     ("box-point-interop-probe" . ,(eval-ok '(30 30 70 25)))
                     ("nil-and-side-effect-probe" . ,(eval-ok '(73)))
                     ("nested-pattern-probe" . ,(eval-ok '(37 55)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked boxed-listof-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked boxed-listof-program))
                   `(("rev-onto-probe" . ,(eval-ok '(9527 4)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked single-value-match-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked single-value-match-diff-program))
                   `(("match-probe" . ,(eval-ok '(300 42 52 9527)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked match-values-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked match-values-diff-program))
                   `(("match-values-probe" . ,(eval-ok '(30 37 88 9527)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked match-let-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked match-let-diff-program))
                   `(("match-let-probe" . ,(eval-ok '(42 42)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked sparse-sums-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked sparse-sums-diff-program))
                   `(("sparse-sums-probe" . ,(eval-ok '(15 27 105 207 44 42)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked zst-boxes-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked zst-boxes-diff-program))
                   `(("zst-boxes-probe" . ,(eval-ok '(1 2 3)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked bool-cond-primitives-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked bool-cond-primitives-diff-program))
                   `(("bool-and-cond-probe" . ,(eval-ok '(3 -10 7 107)))
                     ("arith-bitwise-probe" . ,(eval-ok '(-2147483648 2147483647 -2147483648 0 -1 -2147483648)))
                     ("shift-edge-probe" . ,(eval-ok '(1 -2147483648 1 2 -2147483648 -1 -2147483648 1 2147483647)))
                     ("signed-cmp-probe" . ,(eval-ok '(5 3 3 3 3 1)))
                     ("unsigned-cmp-probe" . ,(eval-ok '(7 3 3 3)))))
-    (check-equal? (eval-preracket-exports (compile-datums-checked surface-polish-diff-program))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked surface-polish-diff-program))
                   `(("surface-polish-probe" . ,(eval-ok '(42 19 61 1)))))
-    (check-equal? (eval-preracket-exports (compile-preracket-checked (read-source-forms macro-diff-source)))
+    (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
   (test-case "Path A distinguishes traps, fuel limits, and dynamic linearity/leak/generation violations"
@@ -894,7 +894,7 @@ SOURCE
              [(1 n) n]))
          (: run-live (→ i32))
          (define (run-live) (boom (values-at 1 99))))))
-    (check-equal? (eval-preracket-export trap-checked 'run-live) (eval-ok '(99)))
+    (check-equal? (eval-pre-racket-export trap-checked 'run-live) (eval-ok '(99)))
 
     ;; 2. Fuel exhaustion returns (eval-limit 'fuel), distinct from traps.
     (define loop-checked
@@ -903,7 +903,7 @@ SOURCE
          (define (spin n) (spin (i32+ n 1)))
          (: run-spin (→ i32))
          (define (run-spin) (spin 0)))))
-    (check-equal? (eval-preracket-export loop-checked 'run-spin #:fuel 100)
+    (check-equal? (eval-pre-racket-export loop-checked 'run-spin #:fuel 100)
                   (eval-limit 'fuel))
 
     ;; 3. Dynamic zero-leak oracle detects an unfreed handle in a synthetic unchecked module.
@@ -917,7 +917,7 @@ SOURCE
                    #f)
                   #f))
     (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
-    (check-equal? (eval-preracket-export leak-mod 'leak) (eval-trap 'leak))
+    (check-equal? (eval-pre-racket-export leak-mod 'leak) (eval-trap 'leak))
 
     ;; 4. Dynamic ownership oracle detects double-debox in a synthetic unchecked module.
     (define eb-var (binding 'eb #f))
@@ -939,7 +939,7 @@ SOURCE
                    #f)
                   #f))
     (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
-    (check-equal? (eval-preracket-export dbl-free-mod 'double-free) (eval-trap 'ownership))
+    (check-equal? (eval-pre-racket-export dbl-free-mod 'double-free) (eval-trap 'ownership))
 
     ;; 5. Retired handle after full → empty → full cycle must still trap 'ownership.
     (define b-var (binding 'b #f))
@@ -979,7 +979,7 @@ SOURCE
                   #f))
     (define retired-cycle-mod
       (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
-    (check-equal? (eval-preracket-export retired-cycle-mod 'retired-cycle) (eval-trap 'ownership))
+    (check-equal? (eval-pre-racket-export retired-cycle-mod 'retired-cycle) (eval-trap 'ownership))
 
     ;; 6. Retired handle after peek (same handle kind) must also trap 'ownership.
     (define bp-var (binding 'bp #f))
@@ -1010,7 +1010,7 @@ SOURCE
                   #f))
     (define retired-peek-mod
       (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
-    (check-equal? (eval-preracket-export retired-peek-mod 'retired-peek) (eval-trap 'ownership))
+    (check-equal? (eval-pre-racket-export retired-peek-mod 'retired-peek) (eval-trap 'ownership))
 
     ;; 7. Direct 0-arm match/values-at traps with 'unreachable.
     (define absurd-def
@@ -1019,9 +1019,9 @@ SOURCE
                   (expression `(match/values-at ,(expression '(values ()) #f) ()) #f)
                   #f))
     (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
-    (check-equal? (eval-preracket-export absurd-mod 'hit-absurd) (eval-trap 'unreachable)))
+    (check-equal? (eval-pre-racket-export absurd-mod 'hit-absurd) (eval-trap 'unreachable)))
 
-  (test-case "eval-preracket-export enforces monomorphic i32-only host-export contract"
+  (test-case "eval-pre-racket-export enforces monomorphic i32-only host-export contract"
     (define checked
       (compile-datums-checked
        '((: hidden-id (-> (Box i32) (Box i32)))
@@ -1034,14 +1034,14 @@ SOURCE
          (define (add-sub a b) (values (i32+ a b) (i32- a b))))))
     (define mod (lower-to-wasm checked))
     (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("add-sub"))
-    (check-equal? (eval-preracket-exports checked) '())
+    (check-equal? (eval-pre-racket-exports checked) '())
     (check-exn exn:fail:contract?
-               (λ () (eval-preracket-export checked 'hidden-id '(7))))
+               (λ () (eval-pre-racket-export checked 'hidden-id '(7))))
     (check-exn exn:fail:contract?
-               (λ () (eval-preracket-export checked 'branch '(0))))
+               (λ () (eval-pre-racket-export checked 'branch '(0))))
     (check-exn exn:fail:contract?
-               (λ () (eval-preracket-export checked 'poly-id '(7))))
-    (check-equal? (eval-preracket-export checked 'add-sub '(10 3))
+               (λ () (eval-pre-racket-export checked 'poly-id '(7))))
+    (check-equal? (eval-pre-racket-export checked 'add-sub '(10 3))
                   (eval-ok '(13 7))))
 
   ;; --- Full A ↔ C Differential Suite (when WABT is available) ---
@@ -1079,7 +1079,7 @@ SOURCE
                    (compile-datums-checked bool-cond-primitives-diff-program))
              (cons "surface-polish-diff-program"
                    (compile-datums-checked surface-polish-diff-program))
-             (cons "macro-diff-source" (compile-preracket-checked (read-source-forms macro-diff-source)))))
+             (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])
        (match-define (cons label checked) fixture)

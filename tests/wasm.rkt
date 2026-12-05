@@ -82,7 +82,7 @@
   (cond
     [(and wat2wasm wasm-interp)
      (define (compile-and-run wat)
-       (define dir (make-temporary-file "preracket-wasm-~a" 'directory))
+       (define dir (make-temporary-file "pre-racket-wasm-~a" 'directory))
        (define text-path (build-path dir "program.wat"))
        (define binary-path (build-path dir "program.wasm"))
        (dynamic-wind
@@ -163,10 +163,10 @@
                         "nonzero-demo() => i32:1, i32:2"
                         "zero-demo() => i32:3, i32:4")))
 
-     (test-case "Hygienic syntax-rules macros compile and run end-to-end via #lang preracket"
+     (test-case "Hygienic syntax-rules macros compile and run end-to-end via #lang pre-racket"
        (define macro-source
          #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax update-box
   (syntax-rules ()
     [(_ b val-var expr)
@@ -190,12 +190,12 @@
     (unbox-add plus eb other)))
 SOURCE
          )
-       (define links-path (make-temporary-file "preracket-links-~a.rktd"))
+       (define links-path (make-temporary-file "pre-racket-links-~a.rktd"))
        (define wat
          (dynamic-wind
            void
            (λ ()
-             (write-to-file (list (list "preracket" (path->string (simplify-path repo-root))))
+             (write-to-file (list (list "pre-racket" (path->string (simplify-path repo-root))))
                             links-path #:exists 'truncate)
              (parameterize ([current-library-collection-links
                              (cons links-path (current-library-collection-links))]

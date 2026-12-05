@@ -1,4 +1,4 @@
-#lang preracket
+#lang pre-racket
 
 (: box (∀ (t) (→ t (Box t))))
 (define (box v) (put (ebox) v))

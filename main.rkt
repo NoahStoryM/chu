@@ -12,7 +12,7 @@
          (only-in "base.rkt")
          (only-in "private/wasm-ir.rkt"))
 
-(provide compile-preracket compile-preracket-wasm compile-preracket-checked)
+(provide compile-pre-racket compile-pre-racket-wasm compile-pre-racket-checked)
 
 (define-runtime-path language-path "private/language.rkt")
 (define-runtime-path kernel-path "kernel.rkt")
@@ -38,40 +38,40 @@
     [(kernel) `(file ,(path->string kernel-path))]
     [(base) `(file ,(path->string base-path))]
     [(main) `(file ,(path->string language-path))]
-    [else (raise-argument-error 'preracket "(or/c 'kernel 'base 'main)" tier)]))
+    [else (raise-argument-error 'pre-racket "(or/c 'kernel 'base 'main)" tier)]))
 
 (define (tier-expand-lang tier)
   (case tier
     [(kernel) `(submod (file ,(path->string language-path)) expand-kernel-lang)]
     [(base) `(submod (file ,(path->string language-path)) expand-base-lang)]
     [(main) `(submod (file ,(path->string language-path)) expand-lang)]
-    [else (raise-argument-error 'preracket "(or/c 'kernel 'base 'main)" tier)]))
+    [else (raise-argument-error 'pre-racket "(or/c 'kernel 'base 'main)" tier)]))
 
-(define (eval-preracket-module forms [lang (tier-lang 'main)])
-  (define mod-name (gensym 'preracket-program))
+(define (eval-pre-racket-module forms [lang (tier-lang 'main)])
+  (define mod-name (gensym 'pre-racket-program))
   (define stripped (map strip-context forms))
   (eval (datum->syntax #f (list* #'module mod-name lang stripped)))
   mod-name)
 
 ;; Compile a list of PreRacket source forms represented by syntax objects through
-;; the same hygienic macro expander and compiler pipeline as #lang preracket.
-(define (compile-preracket forms #:tier [tier 'main])
+;; the same hygienic macro expander and compiler pipeline as #lang pre-racket.
+(define (compile-pre-racket forms #:tier [tier 'main])
   (parameterize ([current-namespace compile-namespace])
-    (define mod-name (eval-preracket-module forms (tier-lang tier)))
+    (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
     (dynamic-require `',mod-name 'wat)))
 
-;; Lower a list of PreRacket source forms through the same #lang preracket front-end
+;; Lower a list of PreRacket source forms through the same #lang pre-racket front-end
 ;; pipeline and return the structured wasm-module IR directly.
-(define (compile-preracket-wasm forms #:tier [tier 'main])
+(define (compile-pre-racket-wasm forms #:tier [tier 'main])
   (parameterize ([current-namespace compile-namespace])
-    (define mod-name (eval-preracket-module forms (tier-lang tier)))
-    (dynamic-require `(submod ',mod-name preracket-wasm) 'wasm)))
+    (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
+    (dynamic-require `(submod ',mod-name pre-racket-wasm) 'wasm)))
 
 ;; Expand, parse, and check a list of PreRacket source forms through the exact same
-;; #lang preracket front-end pipeline without invoking Wasm lowering or WAT serialization.
-(define (compile-preracket-checked forms #:tier [tier 'main])
+;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
+(define (compile-pre-racket-checked forms #:tier [tier 'main])
   (define expanded
     (parameterize ([current-namespace compile-namespace])
-      (define mod-name (eval-preracket-module forms (tier-expand-lang tier)))
+      (define mod-name (eval-pre-racket-module forms (tier-expand-lang tier)))
       (dynamic-require `',mod-name 'expanded-forms)))
   (check-module (parse-module expanded #:tier tier) #:tier tier))

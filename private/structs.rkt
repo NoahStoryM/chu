@@ -42,16 +42,16 @@
 
 (define (declaration-name source)
   (unless (identifier? source)
-    (raise-syntax-error 'preracket "expected a nominal declaration identifier" source))
+    (raise-syntax-error 'pre-racket "expected a nominal declaration identifier" source))
   (define name (syntax-e source))
   (when (reserved-name? name)
-    (raise-syntax-error 'preracket "reserved structure or enum identifier" source))
+    (raise-syntax-error 'pre-racket "reserved structure or enum identifier" source))
   name)
 
 (define (parse-header source)
   (define form (syntax->list source))
   (define (invalid)
-    (raise-syntax-error 'preracket "expected a struct or enum declaration with a name"
+    (raise-syntax-error 'pre-racket "expected a struct or enum declaration with a name"
                         source))
   (define-values (bindings tail)
     (match form
@@ -63,19 +63,19 @@
       (parse-struct-header source bindings tail)))
 
 (define (parse-enum-header source bindings tail)
-  (unless (eq? (current-preracket-tier) 'main)
-    (raise-syntax-error 'preracket
-                        (format "enum is not available in preracket/~a; use #lang preracket" (current-preracket-tier))
+  (unless (eq? (current-pre-racket-tier) 'main)
+    (raise-syntax-error 'pre-racket
+                        (format "enum is not available in pre-racket/~a; use #lang pre-racket" (current-pre-racket-tier))
                         source))
   (match tail
     [(cons name raw-variants)
      (when (null? raw-variants)
-       (raise-syntax-error 'preracket "expected an enum with at least one variant" source))
+       (raise-syntax-error 'pre-racket "expected an enum with at least one variant" source))
      (define variants
        (for/list ([raw (in-list raw-variants)])
          (match (syntax->list raw)
            [(cons ctor fields) (cons (declaration-name ctor) fields)]
-           [_ (raise-syntax-error 'preracket "expected (variant Type ...)" raw)])))
+           [_ (raise-syntax-error 'pre-racket "expected (variant Type ...)" raw)])))
      (define tagged? (>= (length variants) 2))
      (define arity (apply max (map (λ (v) (length (cdr v))) variants)))
      (define storage
@@ -83,18 +83,18 @@
            (layout (* 4 (add1 arity)) 4 (cons 0 (variant-field-offsets arity #t)))
            (layout (* 4 arity) 4 (variant-field-offsets arity #f))))
      (declaration #f (nominal (declaration-name name) bindings storage 'enum #f) variants source)]
-    [_ (raise-syntax-error 'preracket "expected (enum [parameters] Name (variant Type ...) ...)" source)]))
+    [_ (raise-syntax-error 'pre-racket "expected (enum [parameters] Name (variant Type ...) ...)" source)]))
 
 (define (parse-struct-header source bindings tail)
   (define-values (ctor raw-fields type-name)
     (match tail
       [(list ctor fields) (values ctor fields ctor)]
       [(list ctor fields (app syntax-e '#:type-name) type-name) (values ctor fields type-name)]
-      [_ (raise-syntax-error 'preracket "expected (struct [parameters] name ([field : type] ...) [#:type-name TypeName])"
+      [_ (raise-syntax-error 'pre-racket "expected (struct [parameters] name ([field : type] ...) [#:type-name TypeName])"
                              source)]))
   (define fields (syntax->list raw-fields))
   (unless fields
-    (raise-syntax-error 'preracket "expected a list of structure fields" raw-fields))
+    (raise-syntax-error 'pre-racket "expected a list of structure fields" raw-fields))
   ;; Struct layout and fields are populated after all headers are registered and
   ;; inline layout dependencies are proven acyclic.
   (declaration (declaration-name ctor)
@@ -113,7 +113,7 @@
       [`(EBox ,_) (void)]
       [`(,(? nominal-struct-head? head) ,args ...)
        (when (memq head visiting)
-         (raise-syntax-error 'preracket
+         (raise-syntax-error 'pre-racket
                              (format "cyclic inline struct layout: ~a" (nominal-name head))
                              source))
        (walk-struct head visiting source)
@@ -133,8 +133,8 @@
   (for ([decl (in-list struct-decls)])
     (walk-struct (declaration-head decl) '() (declaration-source decl))))
 
-(define (parse-nominals forms [aliases (hasheq)] #:tier [tier (current-preracket-tier)])
-  (parameterize ([current-preracket-tier tier])
+(define (parse-nominals forms [aliases (hasheq)] #:tier [tier (current-pre-racket-tier)])
+  (parameterize ([current-pre-racket-tier tier])
   ;; Pass 1: Register all nominal struct/enum headers before expanding any fields.
   (define declarations
     (for/list ([form (in-list forms)] #:when (nominal-declaration? form))
@@ -144,7 +144,7 @@
       (define head (declaration-head decl))
       (define name (nominal-name head))
       (when (hash-has-key? types name)
-        (raise-syntax-error 'preracket (format "duplicate nominal type: ~a" name) (declaration-source decl)))
+        (raise-syntax-error 'pre-racket (format "duplicate nominal type: ~a" name) (declaration-source decl)))
       (hash-set types name head)))
 
   ;; Pass 2a: Parse and normalize struct fields (0+ single-value stack-passable fields)
@@ -163,16 +163,16 @@
            (define fname (declaration-name name))
            (define ftype (normalize-stack-type type-stx bindings nominals aliases #:defer-checks? #t))
            (when (or (eq? ftype '1) (match ftype [`(⊗ ,_ ...) #t] [_ #f]))
-             (raise-syntax-error 'preracket
+             (raise-syntax-error 'pre-racket
                                  (format "struct field must be a single-value type, got ~s; wrap in a nominal struct instead"
                                          (type-datum ftype))
                                  type-stx))
            (list fname ftype type-stx)]
-          [_ (raise-syntax-error 'preracket "expected [field : type]" field)])))
+          [_ (raise-syntax-error 'pre-racket "expected [field : type]" field)])))
     (define fields (map (λ (entry) (cons (car entry) (cadr entry))) fields+stx))
     (define duplicate (check-duplicates (map car fields)))
     (when duplicate
-      (raise-syntax-error 'preracket (format "duplicate structure field: ~a" duplicate) source))
+      (raise-syntax-error 'pre-racket (format "duplicate structure field: ~a" duplicate) source))
     (hash-set! struct-parsed-fields head fields)
     (hash-set! struct-field-sources head fields+stx)
     (set-nominal-fields! head (map cdr fields)))
@@ -190,7 +190,7 @@
       (match-define (list _fname _ftype type-stx) entry)
       (define ftype (normalize-stack-type type-stx bindings nominals aliases))
       (when (zero-factor? ftype)
-        (raise-syntax-error 'preracket
+        (raise-syntax-error 'pre-racket
                             (format "struct field cannot have uninhabited type ~s" (type-datum ftype))
                             type-stx)))
     (define type-names (map car bindings))
@@ -220,7 +220,7 @@
                 (hash-has-key? aliases name)
                 (and (hash-has-key? nominals name)
                      (not (and (eq? name ctor) (eq? (hash-ref nominals name) head)))))
-        (raise-syntax-error 'preracket (format "conflicting nominal operation name: ~a" name) source))
+        (raise-syntax-error 'pre-racket (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (→ (⊕ (⊗ ,@inputs)) (⊕ (⊗ ,@outputs)))))
       (hash-set! operations name
                  (nominal-operation scheme action storage offset tag field-index variant-name field-slots)))
@@ -253,7 +253,7 @@
   (register! ctor 'pack field-types (list object) #:variant-name ctor)
   (register! (string->symbol (format "~a->values" ctor)) 'unpack (list object) field-types #:variant-name ctor)
   ;; Explicit heap operations on Box S / EBox S (registered in all tiers for consistent
-  ;; collision rules; call-site availability in preracket/kernel is gated in check.rkt).
+  ;; collision rules; call-site availability in pre-racket/kernel is gated in check.rkt).
   (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
   (register! (operation-name "take") 'take (list box) (cons ebox field-types))
   ;; Field-level operations using prefix-sum byte offsets and slot counts.

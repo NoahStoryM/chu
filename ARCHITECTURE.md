@@ -1,18 +1,18 @@
 # PreRacket Architecture & Language Tower
 
-PreRacket is organized as a three-tier Racket-style **Language Tower** (`preracket/kernel` → `preracket/base` → `preracket/main`) backed by a single shared implementation in `private/`. Each tier exposes a strictly defined public surface language (`#lang preracket/kernel`, `#lang preracket/base`, `#lang preracket`) while sharing one compiler and verification pipeline with zero duplicated compiler logic.
+PreRacket is organized as a three-tier Racket-style **Language Tower** (`pre-racket/kernel` → `pre-racket/base` → `pre-racket/main`) backed by a single shared implementation in `private/`. Each tier exposes a strictly defined public surface language (`#lang pre-racket/kernel`, `#lang pre-racket/base`, `#lang pre-racket`) while sharing one compiler and verification pipeline with zero duplicated compiler logic.
 
 ```mermaid
 flowchart TB
   subgraph Public["Public Language Tower"]
     direction TB
-    Main["preracket/main (#lang preracket)<br/>High-level heap ADTs: enum, match/enum"]
-    Base["preracket/base (#lang preracket/base)<br/>Macros (define-syntax, define-syntax-rule), define-type, Fin n,<br/>cond/and/or, match, match/box, match/values, fast-path ops"]
-    Kernel["preracket/kernel (#lang preracket/kernel)<br/>Irreducible linear core, 0+ field stack structs &amp; TR-aligned type aliases"]
+    Main["pre-racket/main (#lang pre-racket)<br/>High-level heap ADTs: enum, match/enum"]
+    Base["pre-racket/base (#lang pre-racket/base)<br/>Macros (define-syntax, define-syntax-rule), define-type, Fin n,<br/>cond/and/or, match, match/box, match/values, fast-path ops"]
+    Kernel["pre-racket/kernel (#lang pre-racket/kernel)<br/>Irreducible linear core, 0+ field stack structs &amp; TR-aligned type aliases"]
     Main --> Base --> Kernel
   end
 
-  subgraph Private["Shared Implementation (preracket/private/)"]
+  subgraph Private["Shared Implementation (pre-racket/private/)"]
     direction LR
     Expand["expand.rkt"] --> Ast["ast.rkt"] --> Check["check.rkt"]
     Check --> Lower["lower.rkt"] --> Wat["wat.rkt (Path C)"]
@@ -24,9 +24,9 @@ flowchart TB
 
 ---
 
-## Layer 1: `preracket/kernel` (`#lang preracket/kernel`)
+## Layer 1: `pre-racket/kernel` (`#lang pre-racket/kernel`)
 
-The irreducible linear core. Every higher-level construct in PreRacket either desugars into `preracket/kernel` or is a fast-path lowering over the exact same linear memory and value semantics.
+The irreducible linear core. Every higher-level construct in PreRacket either desugars into `pre-racket/kernel` or is a fast-path lowering over the exact same linear memory and value semantics.
 
 | Category | Public Forms / Operators | Role |
 | :--- | :--- | :--- |
@@ -39,14 +39,14 @@ The irreducible linear core. Every higher-level construct in PreRacket either de
 
 ---
 
-## Layer 2: `preracket/base` (`#lang preracket/base`)
+## Layer 2: `pre-racket/base` (`#lang pre-racket/base`)
 
-Re-exports all of `preracket/kernel` and adds hygienic macros, type aliases, sequential sum matching, finite type literals, and derivable fast-path heap/struct operations.
+Re-exports all of `pre-racket/kernel` and adds hygienic macros, type aliases, sequential sum matching, finite type literals, and derivable fast-path heap/struct operations.
 
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Macros** | `define-syntax`, `define-syntax-rule`, `syntax-rules`, `(for-syntax ... _)` | Front-end expander (`private/expand.rkt`) | Top-level hygienic macro definitions and single-clause shorthand |
-| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `cond` (`else`), `and`, `or`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`preracket/kernel` `let-values`, `if`, `ann`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, total multi-way branching (`cond`), short-circuiting boolean logic (`and`, `or`), `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
+| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `cond` (`else`), `and`, `or`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`pre-racket/kernel` `let-values`, `if`, `ann`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, total multi-way branching (`cond`), short-circuiting boolean logic (`and`, `or`), `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
 | **Sum Matching** | `match/values` | Type-directed tag resolution (`private/check.rkt`) | Multi-value untagged sequential matching that automatically skips uninhabited `0` arms when `K` inhabited arms are given (while still accepting all `N` arms) |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
@@ -57,15 +57,15 @@ Re-exports all of `preracket/kernel` and adds hygienic macros, type aliases, seq
 
 ---
 
-## Layer 3: `preracket/main` (`#lang preracket`)
+## Layer 3: `pre-racket/main` (`#lang pre-racket`)
 
-Re-exports all of `preracket/base` and adds heap-allocated nominal sum types with fused empty-box reclamation.
+Re-exports all of `pre-racket/base` and adds heap-allocated nominal sum types with fused empty-box reclamation.
 
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Nominal ADTs** | `enum` (`<variant>`, `<variant>-put`) | Derivable from `(Box (⊕ S0 ... Sn-1))` + `put`/`ebox` (fast-pathed in `private/`) | Heap-allocated nominal sums with Word fields and in-place `<variant>-put` reuse |
 | **Fused Match** | `match/enum` (`(match/enum [eb expr] [(variant field ...) body ...+] ...)`) | Derivable from `take` + `match/values` (fast-pathed in `private/lower.rkt`) | Consumes `Box` of nominal `enum`/`struct`, snapshots active fields, and binds reclaimed `EBox` in one fused dispatch |
-| **Programmatic API** | `compile-preracket`, `compile-preracket-wasm`, `compile-preracket-checked` (`main.rkt`); `preracket/wasm-ir`, `preracket/eval`, `preracket/wat` | Racket host entry points (re-exporting `private/` IR, evaluator, and WAT serializer) | Compile syntax forms to WAT text, structured `wasm-module` IR, or `checked-module` (accepts optional `#:tier 'kernel \| 'base \| 'main`), inspect IR, and run Path A |
+| **Programmatic API** | `compile-pre-racket`, `compile-pre-racket-wasm`, `compile-pre-racket-checked` (`main.rkt`); `pre-racket/wasm-ir`, `pre-racket/eval`, `pre-racket/wat` | Racket host entry points (re-exporting `private/` IR, evaluator, and WAT serializer) | Compile syntax forms to WAT text, structured `wasm-module` IR, or `checked-module` (accepts optional `#:tier 'kernel \| 'base \| 'main`), inspect IR, and run Path A |
 
 ---
 

@@ -13,27 +13,27 @@
                      "wasm-ir.rkt"
                      "wat.rkt"))
 
-(provide (rename-out [preracket-module-begin #%module-begin])
+(provide (rename-out [pre-racket-module-begin #%module-begin])
          kernel-module-begin
          base-module-begin
          begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
          (for-syntax ... _))
 
 (define-syntax begin
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ e) e]
      [(_ e1 e2 ...)
       (let-values ([() e1]) (begin e2 ...))])))
 
 (define-syntax let
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ ([id rhs]) body)
       (let-values ([(id) rhs]) body)])))
 
 (define-syntax let*
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ () body1 body ...)
       (begin body1 body ...)]
@@ -42,7 +42,7 @@
         (let* (rest ...) body1 body ...))])))
 
 (define-syntax let*-values
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ () body1 body ...)
       (begin body1 body ...)]
@@ -51,25 +51,25 @@
         (let*-values (rest ...) body1 body ...))])))
 
 (define-syntax absurd
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ e) (match/values-at e)])))
 
 (define-syntax match
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ expr [pat body1 body ...] ...)
       (match/values expr [(pat) body1 body ...] ...)])))
 
 (define-syntax match/box
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ [eb expr] [pat body1 body ...] ...)
       (let-values ([(eb val) (take expr)])
         (match val [pat body1 body ...] ...))])))
 
 (define-syntax match-let*
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ () body1 body ...)
       (begin body1 body ...)]
@@ -78,7 +78,7 @@
         [pat (match-let* (rest ...) body1 body ...)])])))
 
 (define-syntax match-let*-values
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_ () body1 body ...)
       (begin body1 body ...)]
@@ -87,7 +87,7 @@
         [(pat ...) (match-let*-values (rest ...) body1 body ...)])])))
 
 (define-syntax cond
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules (else)
      [(_ [else body1 body ...])
       (begin body1 body ...)]
@@ -95,14 +95,14 @@
       (if test (begin body1 body ...) (cond rest ...))])))
 
 (define-syntax and
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_) #t]
      [(_ e) (ann e Boolean)]
      [(_ e1 e2 ...) (if e1 (and e2 ...) #f)])))
 
 (define-syntax or
-  (preracket-rule
+  (pre-racket-rule
    (syntax-rules ()
      [(_) #f]
      [(_ e) (ann e Boolean)]
@@ -122,7 +122,7 @@
                 (match-define (wasm-export name kind id) e)
                 #`(wasm-export '#,name '#,kind '#,id)))))
 
-(define-for-syntax (parse-preracket-module-forms stx [tier 'main])
+(define-for-syntax (parse-pre-racket-module-forms stx [tier 'main])
   (cond
     [(eq? tier 'kernel)
      (syntax-parse stx
@@ -132,16 +132,16 @@
           (syntax-parse f
             #:datum-literals (define-syntax define-syntax-rule syntax-rules)
             [(define-syntax . _)
-             (raise-syntax-error 'preracket
-                                 "define-syntax is not available in preracket/kernel; use #lang preracket/base or #lang preracket"
+             (raise-syntax-error 'pre-racket
+                                 "define-syntax is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                  f)]
             [(define-syntax-rule . _)
-             (raise-syntax-error 'preracket
-                                 "define-syntax-rule is not available in preracket/kernel; use #lang preracket/base or #lang preracket"
+             (raise-syntax-error 'pre-racket
+                                 "define-syntax-rule is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                  f)]
             [(syntax-rules . _)
-             (raise-syntax-error 'preracket
-                                 "syntax-rules is not available in preracket/kernel; use #lang preracket/base or #lang preracket"
+             (raise-syntax-error 'pre-racket
+                                 "syntax-rules is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                  f)]
             [_ (void)]))
         (values '() forms)])]
@@ -155,11 +155,11 @@
           (syntax-parse f
             #:datum-literals (define-syntax define-syntax-rule)
             [(define-syntax . _)
-             (raise-syntax-error 'preracket
+             (raise-syntax-error 'pre-racket
                                  "expected (define-syntax name (syntax-rules (literal ...) clause ...))"
                                  f)]
             [(define-syntax-rule . _)
-             (raise-syntax-error 'preracket
+             (raise-syntax-error 'pre-racket
                                  "expected (define-syntax-rule (name pattern ...) template)"
                                  f)]
             [_ (void)]))
@@ -173,10 +173,10 @@
         (for ([entry (in-list all-entries)])
           (define m (car (syntax-e entry)))
           (when (reserved-name? (syntax-e m))
-            (raise-syntax-error 'preracket (format "reserved macro name: ~a" (syntax-e m)) m)))
+            (raise-syntax-error 'pre-racket (format "reserved macro name: ~a" (syntax-e m)) m)))
         (values all-entries (syntax->list #'(form ...)))])]))
 
-(define-syntax (preracket-compile-module stx)
+(define-syntax (pre-racket-compile-module stx)
   (syntax-parse stx
     [(_ tier:id wat-id form ...)
      (define tier-sym (syntax-e #'tier))
@@ -188,12 +188,12 @@
      #`(rkt:begin
          (define result '#,wat-str)
          (provide (rename-out [result wat-id]))
-         (module+ preracket-wasm
+         (module+ pre-racket-wasm
            (define wasm #,(wasm-module->expr lowered))
            (provide wasm))
          (module+ main (display result)))]))
 
-(define-syntax (preracket-expand-only-module stx)
+(define-syntax (pre-racket-expand-only-module stx)
   (syntax-parse stx
     [(_ tier:id form ...)
      (define tier-sym (syntax-e #'tier))
@@ -204,34 +204,34 @@
          (provide expanded-forms))]))
 
 (define-for-syntax (make-tier-module-begin stx tier)
-  (define-values (macros forms) (parse-preracket-module-forms stx tier))
+  (define-values (macros forms) (parse-pre-racket-module-forms stx tier))
   (with-syntax ([tier-id (datum->syntax stx tier)]
                 [wat-id (datum->syntax stx 'wat)]
                 [((macro . rules) ...) macros]
                 [(form ...) forms])
     #'(#%plain-module-begin
-       (define-syntax macro (preracket-rule (syntax-rules . rules))) ...
-       (preracket-compile-module tier-id wat-id form ...))))
+       (define-syntax macro (pre-racket-rule (syntax-rules . rules))) ...
+       (pre-racket-compile-module tier-id wat-id form ...))))
 
 (define-for-syntax (make-tier-expand-module-begin stx tier)
-  (define-values (macros forms) (parse-preracket-module-forms stx tier))
+  (define-values (macros forms) (parse-pre-racket-module-forms stx tier))
   (with-syntax ([tier-id (datum->syntax stx tier)]
                 [((macro . rules) ...) macros]
                 [(form ...) forms])
     #'(#%plain-module-begin
-       (define-syntax macro (preracket-rule (syntax-rules . rules))) ...
-       (preracket-expand-only-module tier-id form ...))))
+       (define-syntax macro (pre-racket-rule (syntax-rules . rules))) ...
+       (pre-racket-expand-only-module tier-id form ...))))
 
 (define-syntax (kernel-module-begin stx) (make-tier-module-begin stx 'kernel))
 (define-syntax (base-module-begin stx) (make-tier-module-begin stx 'base))
-(define-syntax (preracket-module-begin stx) (make-tier-module-begin stx 'main))
+(define-syntax (pre-racket-module-begin stx) (make-tier-module-begin stx 'main))
 
 (define-syntax (kernel-expand-module-begin stx) (make-tier-expand-module-begin stx 'kernel))
 (define-syntax (base-expand-module-begin stx) (make-tier-expand-module-begin stx 'base))
-(define-syntax (preracket-expand-module-begin stx) (make-tier-expand-module-begin stx 'main))
+(define-syntax (pre-racket-expand-module-begin stx) (make-tier-expand-module-begin stx 'main))
 
 ;; Front-end-only module languages sharing the exact same prelude macros and
-;; define-syntax/syntax-rules expansion as #lang preracket/kernel, preracket/base, and preracket.
+;; define-syntax/syntax-rules expansion as #lang pre-racket/kernel, pre-racket/base, and pre-racket.
 (module+ expand-kernel-lang
   (provide (rename-out [kernel-expand-module-begin #%module-begin])))
 
@@ -241,6 +241,6 @@
            (for-syntax ... _)))
 
 (module+ expand-lang
-  (provide (rename-out [preracket-expand-module-begin #%module-begin])
+  (provide (rename-out [pre-racket-expand-module-begin #%module-begin])
            begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
            (for-syntax ... _)))

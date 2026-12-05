@@ -47,7 +47,7 @@
     (check-true (wasm-module? mod))
     (check-equal? (wasm-module-exports mod) (list (wasm-export "probe" 'func '$f1)))
     (check-equal? (wasm-module->wat mod) (emit-wat checked))
-    ;; Demo and multi-bucket structure programs match across compile-preracket and compile-preracket-wasm.
+    ;; Demo and multi-bucket structure programs match across compile-pre-racket and compile-pre-racket-wasm.
     (check-equal? (wasm-module->wat (demo-wasm)) (demo-wat))
     (check-equal? (wasm-module->wat (compile-datums-wasm structure-program))
                   (compile-datums structure-program)))

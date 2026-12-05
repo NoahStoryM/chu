@@ -1786,4 +1786,65 @@
           (: mk-cons (∀ (a) (⊸ a (Listof a) (Listof a))))
           (define (mk-cons x xs)
             (put (ebox) (values-at 1 (cons-pack x xs)))))))))
+
+  ;; --- Sol review regressions for Issue #22 Stage 1 ---
+
+  (reject "Later struct referencing an invalid inline cycle reports cycle without hanging"
+          #rx"cyclic inline struct layout: Loop"
+          '((struct loop ([x : Loop]) #:type-name Loop)
+            (struct consumer ([x : Loop]) #:type-name Consumer)))
+
+  (reject "Later struct referencing (Box Loop) of an invalid inline cycle reports cycle without hanging"
+          #rx"cyclic inline struct layout: Loop"
+          '((struct loop ([x : Loop]) #:type-name Loop)
+            (struct consumer ([x : (Box Loop)]) #:type-name Consumer)))
+
+  (test-case "Nominal kind checks are independent of declaration order and propagate binder kinds into wrappers"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct (t) envelope ([v : t]) #:type-name Envelope)
+          (struct use ([v : (Envelope ASCII)]) #:type-name Use)
+          (struct ascii ([n : i32]) #:type-name ASCII)
+          (struct (a) wrap ([v : a]) #:type-name Wrap)
+          (struct (a) double-wrap ([v : (Wrap (Wrap a))]) #:type-name DoubleWrap)
+          (struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
+          (struct ([a : Copy]) double-cwrap ([v : (CWrap (CWrap a))]) #:type-name DoubleCWrap)
+          (: unwrap-use (⊸ Use i32))
+          (define (unwrap-use u)
+            (ascii-unpack (envelope-unpack (use-unpack u))))
+          (: unwrap-dw (∀ (a) (⊸ (DoubleWrap a) a)))
+          (define (unwrap-dw d)
+            (wrap-unpack (wrap-unpack (double-wrap-unpack d))))
+          (: copy-dcw (∀ ([a : Copy]) (⊸ (Box (DoubleCWrap a)) (⊗ (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
+          (define (copy-dcw b) (double-cwrap-v b))
+          (: probe (⊸ i32))
+          (define (probe)
+            (+ (unwrap-use (use-pack (envelope-pack (ascii-pack 20))))
+               (unwrap-dw (double-wrap-pack (wrap-pack (wrap-pack 22)))))))))))
+
+  (reject "Nested wrapper over non-Copy binder still fails Copy kind bound"
+          #rx"CWrap requires a Copy type argument, got [(]Wrap a[)]"
+          '((struct (a) wrap ([v : a]) #:type-name Wrap)
+            (struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
+            (struct (a) bad-wrap ([v : (CWrap (Wrap a))]) #:type-name BadWrap)))
+
+  (reject "Direct tensor field in struct is rejected"
+          #rx"struct field must be a single-value type, got [(]⊗ i32 i32[)]"
+          '((struct bundle ([components : (⊗ i32 i32)]) #:type-name Bundle)))
+
+  (reject "Direct unit 1 field in struct is rejected"
+          #rx"struct field must be a single-value type, got 1"
+          '((struct marker ([u : 1]) #:type-name Marker)))
+
+  (test-case "Unboxed sum fields containing 1 and ⊗ arms remain valid single-value struct fields"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct holder ([s : (⊕ 1 (⊗ i32 i32))]) #:type-name Holder)
+          (: probe (⊸ i32))
+          (define (probe)
+            (match/values-at (holder-unpack (holder-pack (values-at 1 19 23)))
+              [(0) 0]
+              [(1 a b) (+ a b)])))))))
 )

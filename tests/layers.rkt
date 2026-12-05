@@ -8,7 +8,9 @@
          racket/system
          rackunit
          "../main.rkt"
-         "../private/eval.rkt")
+         "../wasm-ir.rkt"
+         "../eval.rkt"
+         "../wat.rkt")
 
 (define-runtime-path repo-root "..")
 
@@ -95,9 +97,9 @@ SOURCE
 
 (: bool->i32 (⊸ Bool i32))
 (define (bool->i32 b)
-  (match/values b
-    [((false)) 0]
-    [((true)) 1]))
+  (match b
+    [(false) 0]
+    [(true) 1]))
 
 (: fin->i32 (⊸ 3 i32))
 (define (fin->i32 t)
@@ -134,7 +136,7 @@ SOURCE
 
 (: main-probe (⊸ i32))
 (define (main-probe)
-  (match [eb (some 42)]
+  (match/box [eb (some 42)]
     [(none) (debox eb) 0]
     [(some x) (debox eb) x]))
 SOURCE
@@ -185,10 +187,14 @@ SOURCE
                    "#lang chu/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point)))\n(define (f) (point-put (ebox) 1 2))")
     (reject-kernel "struct field read in kernel" #rx"point-x is not available in chu/kernel"
                    "#lang chu/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) (⊗ (Box Point) i32)))\n(define (f p) (point-x p))")
+    (reject-kernel "struct field name collision is enforced in kernel for source compatibility" #rx"function name conflicts with a nominal operation"
+                   "#lang chu/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: point-x (⊸ Point i32))\n(define (point-x p) (let-values ([(x y) (point->values p)]) x))")
     (reject-kernel "enum in kernel" #rx"enum is not available in chu/kernel"
                    "#lang chu/kernel\n(enum E (a))\n(: f (⊸ i32))\n(define (f) 1)")
     (reject-kernel "match in kernel" #rx"match is not available in chu/kernel"
-                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match [eb b] [(p x) (debox eb) x]))"))
+                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ p i32))\n(define (f v) (match v [(p x) x]))")
+    (reject-kernel "match/box in kernel" #rx"match/box is not available in chu/kernel"
+                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match/box [eb b] [(p x) (debox eb) x]))"))
 
   (test-case "#lang chu/base compiles base programs and runs via WABT when available"
     (define wat (eval-lang-module base-source))
@@ -197,7 +203,7 @@ SOURCE
       (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
                     '("base-probe() => i32:43, i32:183, i32:31"))))
 
-  (test-case "#lang chu/base rejects enum and match with clear tier diagnostics"
+  (test-case "#lang chu/base rejects enum and match/box with clear tier diagnostics"
     (define (reject-base label pattern source)
       (check-exn (λ (exn)
                    (and (exn:fail:syntax? exn)
@@ -206,10 +212,10 @@ SOURCE
                  label))
     (reject-base "enum in base" #rx"enum is not available in chu/base"
                  "#lang chu/base\n(enum Option (none) (some i32))\n(: f (⊸ i32))\n(define (f) 0)")
-    (reject-base "match in base" #rx"match is not available in chu/base"
-                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) i32))\n(define (f p) (match [eb p] [(point x y) (debox eb) (+ x y)]))")
-    (reject-base "macro expanding to match in base" #rx"match is not available in chu/base"
-                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match [eb p] [(point x y) (debox eb) (+ x y)])]))\n(: f (⊸ (Box Point) i32))\n(define (f p) (unp p))"))
+    (reject-base "match/box in base" #rx"match/box is not available in chu/base"
+                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) i32))\n(define (f p) (match/box [eb p] [(point x y) (debox eb) (+ x y)]))")
+    (reject-base "macro expanding to match/box in base" #rx"match/box is not available in chu/base"
+                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match/box [eb p] [(point x y) (debox eb) (+ x y)])]))\n(: f (⊸ (Box Point) i32))\n(define (f p) (unp p))"))
 
   (test-case "#lang chu accepts full tower including enum and match"
     (define wat (eval-lang-module main-source))
@@ -229,4 +235,15 @@ SOURCE
                   (+ x y)))))
        #:tier 'kernel))
     (check-equal? (eval-chu-exports kernel-checked)
-                  `(("probe" . ,(eval-ok '(42)))))))
+                  `(("probe" . ,(eval-ok '(42)))))
+    (define kernel-wasm
+      (compile-chu-wasm
+       (map (λ (f) (datum->syntax #f f))
+            '((struct point ([x : i32] [y : i32]) #:type-name Point)
+              (: probe (⊸ i32))
+              (define (probe)
+                (let-values ([(x y) (point->values (point 20 22))])
+                  (+ x y)))))
+       #:tier 'kernel))
+    (check-true (wasm-module? kernel-wasm))
+    (check-regexp-match #rx"export \"probe\"" (wasm-module->wat kernel-wasm))))

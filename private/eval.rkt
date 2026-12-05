@@ -12,8 +12,8 @@
          (struct-out eval-limit)
          i32-bits
          i32-signed
-         eval-chu-export
-         eval-chu-exports)
+         eval-preracket-export
+         eval-preracket-exports)
 
 ;; Explicit 4-way outcome algebra (source rejection happens before evaluation):
 ;;   (eval-ok vals)     — normal return with ordered result values (+ zero-leak check on exports)
@@ -64,13 +64,13 @@
   (or (match type [`(⊕ ,_ ...) #t] [_ #f])
       (and (exact-nonnegative-integer? type) (>= type 2))))
 
-(define (eval-chu-export checked export-name [args '()] #:fuel [initial-fuel default-fuel])
+(define (eval-preracket-export checked export-name [args '()] #:fuel [initial-fuel default-fuel])
   (unless (checked-module? checked)
-    (raise-argument-error 'eval-chu-export "checked-module?" checked))
+    (raise-argument-error 'eval-preracket-export "checked-module?" checked))
   (unless (or (string? export-name) (symbol? export-name))
-    (raise-argument-error 'eval-chu-export "(or/c string? symbol?)" export-name))
+    (raise-argument-error 'eval-preracket-export "(or/c string? symbol?)" export-name))
   (unless (and (exact-nonnegative-integer? initial-fuel) (positive? initial-fuel))
-    (raise-argument-error 'eval-chu-export "exact-positive-integer?" initial-fuel))
+    (raise-argument-error 'eval-preracket-export "exact-positive-integer?" initial-fuel))
   (match-define (checked-module definitions operations _match-variants results _dead resolved-matches) checked)
   ;; Note: _dead is intentionally unused so Path A independently verifies
   ;; left-to-right evaluation order and side effects before dead expressions.
@@ -81,10 +81,10 @@
     (if (symbol? export-name) export-name (string->symbol export-name)))
   (define target-def
     (hash-ref def-by-name target-sym
-              (λ () (raise-arguments-error 'eval-chu-export "unknown Chu function"
+              (λ () (raise-arguments-error 'eval-preracket-export "unknown PreRacket function"
                                            "name" export-name))))
   (unless (= (length args) (length (definition-params target-def)))
-    (raise-arguments-error 'eval-chu-export "argument count mismatch"
+    (raise-arguments-error 'eval-preracket-export "argument count mismatch"
                            "expected" (length (definition-params target-def))
                            "got" (length args)))
 
@@ -161,6 +161,12 @@
           [(list a b) (list (f a b))]
           [_ (trap! 'arity)]))
       (case callee
+        [(not)
+         (match arg-vals
+           [(list b)
+            (unless (boolean? b) (trap! 'ownership))
+            (list (not b))]
+           [_ (trap! 'arity)])]
         [(i32+)   (bin2 (λ (a b) (i32-signed (+ a b))))]
         [(i32-)   (bin2 (λ (a b) (i32-signed (- a b))))]
         [(i32*)   (bin2 (λ (a b) (i32-signed (* a b))))]
@@ -395,10 +401,10 @@
           (trap! 'leak))))
     (eval-ok final-vals)))
 
-(define (eval-chu-exports checked #:fuel [fuel default-fuel])
+(define (eval-preracket-exports checked #:fuel [fuel default-fuel])
   (unless (checked-module? checked)
-    (raise-argument-error 'eval-chu-exports "checked-module?" checked))
+    (raise-argument-error 'eval-preracket-exports "checked-module?" checked))
   (for/list ([def (in-list (checked-module-definitions checked))]
              #:when (zero-arg-scalar-export? def))
     (define name (symbol->string (definition-name def)))
-    (cons name (eval-chu-export checked name '() #:fuel fuel))))
+    (cons name (eval-preracket-export checked name '() #:fuel fuel))))

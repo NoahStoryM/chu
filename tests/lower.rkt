@@ -12,9 +12,9 @@
 (module+ test
   (test-case "lower-to-wasm returns a structured wasm-module with raw unescaped export names"
     (define forms
-      '((: λ-值 (⊸ i32))
+      '((: λ-值 (→ i32))
         (define (λ-值) 42)
-        (: helper (⊸ (Box i32) i32))
+        (: helper (→ (Box i32) i32))
         (define (helper b)
           (let-values ([(eb v) (take b)])
             (begin (debox eb) v)))))
@@ -36,18 +36,18 @@
       (check-module
        (parse-module
         (map (λ (form) (datum->syntax #f form))
-             '((: pick (⊸ (⊕ 1 i32) (⊗ i32 i32)))
+             '((: pick (→ (⊕ 1 i32) (⊗ i32 i32)))
                (define (pick s)
                  (match/values-at s
                    [(0) (values 7 8)]
                    [(1 x) (values x (i32+ x 1))]))
-               (: probe (⊸ (⊗ i32 i32)))
+               (: probe (→ (⊗ i32 i32)))
                (define (probe) (pick (values-at 1 19))))))))
     (define mod (lower-to-wasm checked))
     (check-true (wasm-module? mod))
     (check-equal? (wasm-module-exports mod) (list (wasm-export "probe" 'func '$f1)))
     (check-equal? (wasm-module->wat mod) (emit-wat checked))
-    ;; Demo and multi-bucket structure programs match across compile-chu and compile-chu-wasm.
+    ;; Demo and multi-bucket structure programs match across compile-preracket and compile-preracket-wasm.
     (check-equal? (wasm-module->wat (demo-wasm)) (demo-wat))
     (check-equal? (wasm-module->wat (compile-datums-wasm structure-program))
                   (compile-datums structure-program)))

@@ -16,14 +16,15 @@
 (define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
-  (let ([bin-i32  (normalize-scheme #'(⊸ i32 i32 i32))]
-        [cmp-i32  (normalize-scheme #'(⊸ i32 i32 Boolean))])
-    (hasheq 'ebox   (normalize-scheme #'(∀ (t) (⊸ (EBox t))))
-            'debox  (normalize-scheme #'(∀ (t) (⊸ (EBox t) 1)))
-            'put    (normalize-scheme #'(∀ (t) (⊸ (EBox t) t (Box t))))
-            'take   (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (EBox t) t))))
-            'swap   (normalize-scheme #'(∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
-            'peek   (normalize-scheme #'(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
+  (let ([bin-i32  (normalize-scheme #'(→ i32 i32 i32))]
+        [cmp-i32  (normalize-scheme #'(→ i32 i32 Boolean))])
+    (hasheq 'ebox   (normalize-scheme #'(∀ (t) (→ (EBox t))))
+            'debox  (normalize-scheme #'(∀ (t) (→ (EBox t) 1)))
+            'put    (normalize-scheme #'(∀ (t) (→ (EBox t) t (Box t))))
+            'take   (normalize-scheme #'(∀ (t) (→ (Box t) (⊗ (EBox t) t))))
+            'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (⊗ (Box t) t))))
+            'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
+            'not    (normalize-scheme #'(→ Boolean Boolean))
             'i32+   bin-i32
             'i32-   bin-i32
             'i32*   bin-i32
@@ -44,8 +45,8 @@
             'u32>   cmp-i32
             'u32>=  cmp-i32)))
 
-(define (check-module parsed #:tier [tier (current-chu-tier)])
-  (parameterize ([current-chu-tier tier])
+(define (check-module parsed #:tier [tier (current-preracket-tier)])
+  (parameterize ([current-preracket-tier tier])
   (match-define (program definitions operations match-variants) parsed)
   (define builtin-schemes
     (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
@@ -54,7 +55,7 @@
     (for/fold ([schemes builtin-schemes]) ([def (in-list definitions)])
       (define name (definition-name def))
       (when (hash-has-key? primitive-types name)
-        (raise-syntax-error 'chu "cannot redefine a primitive" (definition-source def)))
+        (raise-syntax-error 'preracket "cannot redefine a primitive" (definition-source def)))
       (hash-set schemes name (definition-scheme def))))
   (define results (make-hasheq))
   (define dead (make-hasheq))
@@ -98,7 +99,7 @@
   (define (unify! expected actual source context)
     (define (bind! variable type)
       (when (occurs? variable type)
-        (raise-syntax-error 'chu
+        (raise-syntax-error 'preracket
                             (format "~a: infinite type (occurs check failed in ~s)"
                                     context (type-datum (resolve type)))
                             source))
@@ -114,7 +115,7 @@
            (unify (walk left) (walk right)))]
         [(_ _)
          (raise-syntax-error
-          'chu
+          'preracket
           (format "~a: expected ~s, got ~s"
                   context (type-datum (resolve expected)) (type-datum (resolve actual)))
           source)])))
@@ -122,7 +123,7 @@
   (define (unify-results! expected actual source context)
     (unless (or (eq? expected 'dead) (eq? actual 'dead))
       (unless (= (length expected) (length actual))
-        (raise-syntax-error 'chu
+        (raise-syntax-error 'preracket
                             (format "~a: expected ~a value(s), got ~a"
                                     context (length expected) (length actual))
                             source))
@@ -204,23 +205,23 @@
   (define (call-signature expr name source reachable? [insts '()])
     (define op (hash-ref operations name #f))
     (when (and op
-               (eq? (current-chu-tier) 'kernel)
+               (eq? (current-preracket-tier) 'kernel)
                (not (memq (nominal-operation-action op) '(pack unpack))))
-      (raise-syntax-error 'chu
-                          (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu" name)
+      (raise-syntax-error 'preracket
+                          (format "~a is not available in preracket/kernel; use #lang preracket/base or #lang preracket" name)
                           source))
     (define scheme
       (hash-ref schemes name
                 (λ ()
-                  (raise-syntax-error 'chu (format "unknown function: ~a" name) source))))
+                  (raise-syntax-error 'preracket (format "unknown function: ~a" name) source))))
     (define-values (bindings arrow) (scheme-parts scheme))
     (define-values (remaining explicit-subs)
       (for/fold ([rem bindings] [subs (hasheq)]) ([inst (in-list insts)])
         (match-define (list idx raw-type inst-source) inst)
         (when (null? rem)
-          (raise-syntax-error 'chu (format "inst-at: ~a has no remaining type parameters" name) inst-source))
+          (raise-syntax-error 'preracket (format "inst-at: ~a has no remaining type parameters" name) inst-source))
         (unless (< idx (length rem))
-          (raise-syntax-error 'chu
+          (raise-syntax-error 'preracket
                               (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
                                       idx name (length rem))
                               inst-source))
@@ -229,14 +230,14 @@
         (cond
           [(memq name '(ebox debox))
            (unless (type-layout inst-type)
-             (raise-syntax-error 'chu
+             (raise-syntax-error 'preracket
                                  (format "~a: expected an object with a static layout, got ~s"
                                          name (type-datum inst-type))
                                  inst-source))]
           [(eq? kind 'Copy) (check-copy! name inst-type inst-source)]
           [else
            (unless (word-type? inst-type)
-             (raise-syntax-error 'chu
+             (raise-syntax-error 'preracket
                                  (format "~a: type parameter requires a Word, got ~s"
                                          name (type-datum inst-type))
                                  inst-source))])
@@ -253,14 +254,14 @@
   (define (check-stack-payload! callee payload source)
     (define type (resolve payload))
     (unless (stack-type? type)
-      (raise-syntax-error 'chu
+      (raise-syntax-error 'preracket
                           (format "~a: requires a Word, 1, ⊗, or ⊕ payload, got ~s; use a generated structure operation for aggregates"
                                   callee (type-datum type))
                           source)))
 
   (define (check-peek-payload! type source)
     (unless (and (stack-type? type) (copyable-type? type))
-      (raise-syntax-error 'chu
+      (raise-syntax-error 'preracket
                           (format "peek: type parameter requires a Copy type, got ~s~a" (type-datum type)
                                   (if (and (not (word-type? type)) (not (stack-type? type)) (type-layout type))
                                       "; use a generated structure field operation"
@@ -269,7 +270,7 @@
 
   (define (check-copy! callee type source)
     (unless (kind-allows? 'Copy type)
-      (raise-syntax-error 'chu
+      (raise-syntax-error 'preracket
                           (format "~a: type parameter requires a Copy type, got ~s" callee (type-datum type))
                           source)))
 
@@ -282,7 +283,7 @@
       (match checked-type
         [`(Box ,(and object (cons head _))) #:when (hash-has-key? match-variants head)
          (values object (hash-ref match-variants head))]
-        [_ (raise-syntax-error 'chu (format "match/enum requires a Box of an enum or struct, got ~s"
+        [_ (raise-syntax-error 'preracket (format "match/enum requires a Box of an enum or struct, got ~s"
                                           (type-datum checked-type)) source)]))
     (define seen (mutable-seteq))
     (define inputs
@@ -290,21 +291,21 @@
         (match-define (match-arm name binders _ arm-source) arm)
         (define alternative (variant-ref alternatives name))
         (unless alternative
-          (raise-syntax-error 'chu (format "variant ~a does not belong to ~a" name (nominal-name (car object)))
+          (raise-syntax-error 'preracket (format "variant ~a does not belong to ~a" name (nominal-name (car object)))
                               arm-source))
         (when (set-member? seen name)
-          (raise-syntax-error 'chu (format "duplicate match/enum variant: ~a" name) arm-source))
+          (raise-syntax-error 'preracket (format "duplicate match/enum variant: ~a" name) arm-source))
         (set-add! seen name)
         (define types (variant-field-types object alternative))
         (unless (= (length types) (length binders))
-          (raise-syntax-error 'chu (format "variant ~a requires ~a field binding(s)"
+          (raise-syntax-error 'preracket (format "variant ~a requires ~a field binding(s)"
                                            name (length types)) arm-source))
         types))
     (define missing
       (for/list ([alternative (in-list alternatives)] #:unless (set-member? seen (variant-name alternative)))
         (symbol->string (variant-name alternative))))
     (unless (null? missing)
-      (raise-syntax-error 'chu (format "non-exhaustive match/enum; missing variants: ~a" (string-join missing ", "))
+      (raise-syntax-error 'preracket (format "non-exhaustive match/enum; missing variants: ~a" (string-join missing ", "))
                           source))
     (define match-env (hash-set env ebox-binder `(EBox ,object)))
     (define merged
@@ -329,7 +330,7 @@
         [(struct-pattern ctor sub-pats pat-source)
          (define op (hash-ref operations ctor #f))
          (unless (and op (eq? (nominal-operation-action op) 'pack))
-           (raise-syntax-error 'chu
+           (raise-syntax-error 'preracket
                                (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
                                pat-source))
          (define-values (bindings arrow) (scheme-parts (nominal-operation-scheme op)))
@@ -343,7 +344,7 @@
          (define expected-type (car outs))
          (unify! expected-type type pat-source (format "match/values-at pattern ~a" ctor))
          (unless (= (length sub-pats) (length field-types))
-           (raise-syntax-error 'chu
+           (raise-syntax-error 'preracket
                                (format "struct pattern ~a requires ~a field(s), got ~a"
                                        ctor (length field-types) (length sub-pats))
                                pat-source))
@@ -355,12 +356,12 @@
        (hash-set! resolved-matches expr '())
        'dead]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
-       (raise-syntax-error 'chu
+       (raise-syntax-error 'preracket
                            (format "~a: cannot infer scrutinee type; add a type annotation" form-name)
                            source)]
       [(and (= (length scrutinee-types) 1) (eq? (resolve (car scrutinee-types)) '0))
        (unless (null? arms)
-         (raise-syntax-error 'chu (format "~a on 0 requires 0 branches" form-name) source))
+         (raise-syntax-error 'preracket (format "~a on 0 requires 0 branches" form-name) source))
        (hash-set! dead expr #t)
        (hash-set! resolved-matches expr '())
        'dead]
@@ -375,15 +376,15 @@
                  (for ([arm (in-list arms)])
                    (match-define (variant-arm tag binders _ arm-source) arm)
                    (unless (< tag count)
-                     (raise-syntax-error 'chu
+                     (raise-syntax-error 'preracket
                                          (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
                                                  tag count count)
                                          arm-source))
                    (when (set-member? seen tag)
-                     (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
+                     (raise-syntax-error 'preracket (format "duplicate match/values-at tag: ~a" tag) arm-source))
                    (set-add! seen tag)
                    (unless (null? binders)
-                     (raise-syntax-error 'chu
+                     (raise-syntax-error 'preracket
                                          (format "match/values-at tag ~a requires 0 field binding(s), got ~a"
                                                  tag (length binders))
                                          arm-source)))
@@ -392,21 +393,21 @@
                      (for/list ([tag (in-range (min count 10))] #:unless (set-member? seen tag))
                        (number->string tag)))
                    (define suffix (if (> (- count (set-count seen)) (length missing)) ", ..." ""))
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "non-exhaustive match/values-at; missing tag(s): ~a~a"
                                                (string-join missing ", ") suffix)
                                        source))
                  arms]
                 [else
                  (unless (= (length arms) count)
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "non-exhaustive match/values: ~a-arm sum ~s requires ~a branch(es), got ~a"
                                                count count count (length arms))
                                        source))
                  (for/list ([arm (in-list arms)] [tag (in-naturals)])
                    (match-define (variant-arm _ binders _ arm-source) arm)
                    (unless (null? binders)
-                     (raise-syntax-error 'chu
+                     (raise-syntax-error 'preracket
                                          (format "match/values tag ~a requires 0 field binding(s), got ~a"
                                                  tag (length binders))
                                          arm-source))
@@ -442,16 +443,16 @@
                    (for/list ([arm (in-list arms)])
                      (match-define (variant-arm tag binders _ arm-source) arm)
                      (unless (< tag count)
-                       (raise-syntax-error 'chu
+                       (raise-syntax-error 'preracket
                                            (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
                                                    tag count (type-datum sum-type))
                                            arm-source))
                      (when (set-member? seen tag)
-                       (raise-syntax-error 'chu (format "duplicate match/values-at tag: ~a" tag) arm-source))
+                       (raise-syntax-error 'preracket (format "duplicate match/values-at tag: ~a" tag) arm-source))
                      (set-add! seen tag)
                      (define types (unpack-channel-type (list-ref sum-arms tag)))
                      (unless (= (length types) (length binders))
-                       (raise-syntax-error 'chu
+                       (raise-syntax-error 'preracket
                                            (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
                                                    tag (length types) (length binders))
                                            arm-source))
@@ -460,7 +461,7 @@
                    (for/list ([tag (in-list inhabited-tags)] #:unless (set-member? seen tag))
                      (number->string tag)))
                  (unless (null? missing)
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "non-exhaustive match/values-at; missing tag(s): ~a"
                                                (string-join missing ", "))
                                        source))
@@ -472,12 +473,12 @@
                      [(= arm-count inhabited-count) inhabited-tags]
                      [(and (< inhabited-count count) (= arm-count count)) (range count)]
                      [(< inhabited-count count)
-                      (raise-syntax-error 'chu
+                      (raise-syntax-error 'preracket
                                           (format "match/values on ~a-arm sum ~s requires ~a inhabited branch(es) (or all ~a), got ~a"
                                                   count (type-datum sum-type) inhabited-count count arm-count)
                                           source)]
                      [else
-                      (raise-syntax-error 'chu
+                      (raise-syntax-error 'preracket
                                           (format "non-exhaustive match/values: ~a-arm sum ~s requires ~a branch(es), got ~a"
                                                   count (type-datum sum-type) count arm-count)
                                           source)]))
@@ -489,7 +490,7 @@
                      (match-define (variant-arm tag binders _ arm-source) arm)
                      (define types (unpack-channel-type (list-ref sum-arms tag)))
                      (unless (= (length types) (length binders))
-                       (raise-syntax-error 'chu
+                       (raise-syntax-error 'preracket
                                            (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
                                                    tag (length types) (length binders))
                                            arm-source))
@@ -518,21 +519,21 @@
              ['() '1]
              [(list t) (type-datum t)]
              [ts `(⊗ ,@(map type-datum ts))]))
-         (raise-syntax-error 'chu
+         (raise-syntax-error 'preracket
                              (format "~a with 0 branches requires a scrutinee of type 0, got ~s" form-name got)
                              source))
        (unless (= (length arms) 1)
-         (raise-syntax-error 'chu
+         (raise-syntax-error 'preracket
                              (format "~a on non-sum type requires exactly 1 branch, got ~a" form-name (length arms))
                              source))
        (match-define (variant-arm tag binders arm-body arm-source) (car arms))
        (when tagged?
          (unless (zero? tag)
-           (raise-syntax-error 'chu
+           (raise-syntax-error 'preracket
                                (format "match/values-at tag ~a out of range for 1-arm type" tag)
                                arm-source)))
        (unless (= (length binders) (length resolved-types))
-         (raise-syntax-error 'chu
+         (raise-syntax-error 'preracket
                              (format "match/values-at tag 0 requires ~a field binding(s), got ~a"
                                      (length resolved-types) (length binders))
                              arm-source))
@@ -554,7 +555,7 @@
       (match (infer arg env (and want (list want)) arg-reachable?)
         ['dead 'dead]
         [(list type) type]
-        [types (raise-syntax-error 'chu
+        [types (raise-syntax-error 'preracket
                                    (format "~a: expected 1 value, got ~a" context (length types))
                                    (expression-source arg))]))
     (define types
@@ -570,7 +571,7 @@
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
          (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? call-insts)))
          (unless (= (length inputs) (length args))
-           (raise-syntax-error 'chu
+           (raise-syntax-error 'preracket
                                (format "~a: expected ~a argument(s), got ~a"
                                        name (length inputs) (length args))
                                source))
@@ -602,28 +603,28 @@
         [`(values-at ,tag ,args)
          (cond
            [(not expected)
-            (raise-syntax-error 'chu
+            (raise-syntax-error 'preracket
                                 (format "values-at ~a: cannot infer sum type; use (ann (values-at ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
            [(and (= (length expected) 1) (unknown? (resolve (car expected))))
-            (raise-syntax-error 'chu
+            (raise-syntax-error 'preracket
                                 (format "values-at ~a: cannot infer sum type; use (ann (values-at ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
            [(and (= (length expected) 1) (eq? (resolve (car expected)) '0))
-            (raise-syntax-error 'chu "cannot construct a value of uninhabited type 0" source)]
+            (raise-syntax-error 'preracket "cannot construct a value of uninhabited type 0" source)]
            [(and (= (length expected) 1)
                  (let ([t (resolve (car expected))])
                    (and (exact-nonnegative-integer? t) (>= t 2) t)))
             => (λ (n)
                  (unless (< tag n)
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "values-at tag ~a out of range for ~a-arm sum ~s"
                                                tag n n)
                                        source))
                  (unless (null? args)
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "values-at ~a: expected 0 payload value(s), got ~a"
                                                tag (length args))
                                        source))
@@ -633,13 +634,13 @@
             => (λ (arms)
                  (define target (resolve (car expected)))
                  (unless (< tag (length arms))
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "values-at tag ~a out of range for ~a-arm sum ~s"
                                                tag (length arms) (type-datum target))
                                        source))
                  (define arm-types (unpack-channel-type (list-ref arms tag)))
                  (unless (= (length args) (length arm-types))
-                   (raise-syntax-error 'chu
+                   (raise-syntax-error 'preracket
                                        (format "values-at ~a: expected ~a payload value(s), got ~a"
                                                tag (length arm-types) (length args))
                                        source))
@@ -663,12 +664,12 @@
                   ['() '1]
                   [(list t) (type-datum t)]
                   [ts `(⊗ ,@(map type-datum ts))]))
-              (raise-syntax-error 'chu
+              (raise-syntax-error 'preracket
                                   (format "values-at tag ~a out of range for 1-arm type ~s"
                                           tag target-datum)
                                   source))
             (unless (= (length args) (length target-types))
-              (raise-syntax-error 'chu
+              (raise-syntax-error 'preracket
                                   (format "values-at 0: expected ~a payload value(s), got ~a"
                                           (length target-types) (length args))
                                   source))
@@ -735,7 +736,7 @@
             'dead]
            [else
             (unless (= (length bindings) (length rhs-values))
-              (raise-syntax-error 'chu
+              (raise-syntax-error 'preracket
                                   (format "let-values pattern: expected ~a value(s), got ~a"
                                           (length bindings) (length rhs-values))
                                   source))
@@ -755,15 +756,15 @@
     types)
 
   (define (infer-heap-op expr name args env source expected reachable? [insts '()])
-    (when (and (eq? (current-chu-tier) 'kernel) (memq name '(swap peek)))
-      (raise-syntax-error 'chu
-                          (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu" name)
+    (when (and (eq? (current-preracket-tier) 'kernel) (memq name '(swap peek)))
+      (raise-syntax-error 'preracket
+                          (format "~a is not available in preracket/kernel; use #lang preracket/base or #lang preracket" name)
                           source))
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
       (match (infer arg env (and want (list want)) arg-reachable?)
         ['dead 'dead]
         [(list type) type]
-        [types (raise-syntax-error 'chu
+        [types (raise-syntax-error 'preracket
                                    (format "~a: expected 1 value, got ~a" context (length types))
                                    (expression-source arg))]))
     (define (channel-from-list ts)
@@ -776,9 +777,9 @@
     (for ([inst (in-list insts)])
       (match-define (list idx raw-type inst-source) inst)
       (when (zero? remaining-params)
-        (raise-syntax-error 'chu (format "inst-at: ~a has no remaining type parameters" name) inst-source))
+        (raise-syntax-error 'preracket (format "inst-at: ~a has no remaining type parameters" name) inst-source))
       (unless (< idx remaining-params)
-        (raise-syntax-error 'chu
+        (raise-syntax-error 'preracket
                             (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
                                     idx name remaining-params)
                             inst-source))
@@ -794,7 +795,7 @@
       [(put swap)
        (define handle-ctor (if (eq? name 'put) 'EBox 'Box))
        (when (null? args)
-         (raise-syntax-error 'chu (format "~a: expected at least 1 argument, got 0" name) source))
+         (raise-syntax-error 'preracket (format "~a: expected at least 1 argument, got 0" name) source))
        (define expected-elem
          (match expected
            [(cons `(Box ,t) _) (resolve t)]
@@ -815,7 +816,7 @@
            [(not (unknown? resolved-elem))
             (define want-payloads (unpack-channel-type resolved-elem))
             (unless (= (length payload-args) (length want-payloads))
-              (raise-syntax-error 'chu
+              (raise-syntax-error 'preracket
                                   (format "~a: expected ~a argument(s), got ~a"
                                           name (add1 (length want-payloads)) (length args))
                                   source))
@@ -868,7 +869,7 @@
           (cons `(Box ,elem-var) (unpack-channel-type (resolve elem-var)))])]
       [(take peek)
        (unless (= (length args) 1)
-         (raise-syntax-error 'chu (format "~a: expected 1 argument(s), got ~a" name (length args)) source))
+         (raise-syntax-error 'preracket (format "~a: expected 1 argument(s), got ~a" name (length args)) source))
        (define handle-arg (car args))
        (define expected-elem
          (match expected
@@ -930,7 +931,7 @@
                      name `(ann (,name) (Box (,(nominal-name head) ,@(make-list (length args) 'i32)))))]
             [(or `(call ,name ,_) `(inst-call ,name ,_ ,_)) (format "~a: cannot infer the result type" name)]
             [_ "cannot infer the expression type"]))
-        (raise-syntax-error 'chu message (expression-source expr)))
+        (raise-syntax-error 'preracket message (expression-source expr)))
       (hash-set! results expr types)))
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
@@ -945,12 +946,12 @@
         ;; Allocation and release quantify over objects with a static layout.
         [(memq callee '(ebox debox))
          (unless (type-layout type)
-           (raise-syntax-error 'chu (format "~a: expected an object with a static layout, got ~s"
+           (raise-syntax-error 'preracket (format "~a: expected an object with a static layout, got ~s"
                                             callee (type-datum type)) source))]
         [(eq? kind 'Copy) (check-copy! callee type source)]
         [else
          (unless (word-type? type)
-           (raise-syntax-error 'chu
+           (raise-syntax-error 'preracket
                                (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
                                source))])))
   inputs)
@@ -969,7 +970,7 @@
 
   (define (check-exit available binders)
     (for ([binder (in-list binders)] #:when (set-member? available binder))
-      (raise-syntax-error 'chu
+      (raise-syntax-error 'preracket
                           (format "unused linear binding: ~a" (binding-name binder))
                           (binding-source binder))))
 
@@ -980,7 +981,7 @@
         [(dead? state) expected]
         [(dead? expected) state]
         [(set=? expected state) expected]
-        [else (raise-syntax-error 'chu error-message arm-source)])))
+        [else (raise-syntax-error 'preracket error-message arm-source)])))
 
   (define (use expr state)
     (if (dead? state)
@@ -994,7 +995,7 @@
                [(copyable-type? (car (hash-ref results expr))) state]
                [(set-member? state binder) (set-remove state binder)]
                [else
-                (raise-syntax-error 'chu
+                (raise-syntax-error 'preracket
                                     (format "linear binding already consumed: ~a" (binding-name binder))
                                     source)])]
             [`(ann ,value ,_) (use value state)]
@@ -1014,7 +1015,7 @@
                   [(set=? after-yes after-no) after-yes]
                   [else
                    (raise-syntax-error
-                    'chu
+                    'preracket
                     (format "if branches consume different linear bindings; then only: ~a; else only: ~a"
                             (show-bindings (set-subtract after-no after-yes))
                             (show-bindings (set-subtract after-yes after-no)))

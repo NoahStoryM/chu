@@ -295,6 +295,32 @@
     (or merged 'dead))))
 
   (define (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable?)
+    (define (bind-pattern pat type env)
+      (match pat
+        [(? binding?) (hash-set env pat type)]
+        [(struct-pattern ctor sub-pats pat-source)
+         (define op (hash-ref operations ctor #f))
+         (unless (and op (eq? (nominal-operation-action op) 'pack))
+           (raise-syntax-error 'chu
+                               (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
+                               pat-source))
+         (define-values (bindings arrow) (scheme-parts (nominal-operation-scheme op)))
+         (define subs
+           (for/hasheq ([binding (in-list bindings)])
+             (match-define `(,param-name : ,kind) binding)
+             (define var (unknown))
+             (set! instances (cons (list expr ctor pat-source var kind reachable?) instances))
+             (values param-name var)))
+         (define-values (field-types outs) (signature-parts (substitute-type arrow subs)))
+         (define expected-type (car outs))
+         (unify! expected-type type pat-source (format "match/values-at pattern ~a" ctor))
+         (unless (= (length sub-pats) (length field-types))
+           (raise-syntax-error 'chu
+                               (format "struct pattern ~a requires ~a field(s), got ~a"
+                                       ctor (length field-types) (length sub-pats))
+                               pat-source))
+         (for/fold ([env env]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
+           (bind-pattern sp ft env))]))
     (cond
       [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
        (hash-set! dead expr #t)
@@ -376,32 +402,6 @@
                                   (format "non-exhaustive match/values-at; missing tag(s): ~a"
                                           (string-join missing ", "))
                                   source))
-            (define (bind-pattern pat type env)
-              (match pat
-                [(? binding?) (hash-set env pat type)]
-                [(struct-pattern ctor sub-pats pat-source)
-                 (define op (hash-ref operations ctor #f))
-                 (unless (and op (eq? (nominal-operation-action op) 'pack))
-                   (raise-syntax-error 'chu
-                                       (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
-                                       pat-source))
-                 (define-values (_bs arrow) (scheme-parts (nominal-operation-scheme op)))
-                 (define-values (_ins outs) (signature-parts arrow))
-                 (define expected-head (car (car outs)))
-                 (define resolved (resolve type))
-                 (unless (and (pair? resolved) (eq? (car resolved) expected-head))
-                   (raise-syntax-error 'chu
-                                       (format "match/values-at pattern ~a expects ~a, got ~s"
-                                               ctor (nominal-name expected-head) (type-datum resolved))
-                                       pat-source))
-                 (define field-types (nominal-instantiated-fields expected-head (cdr resolved)))
-                 (unless (= (length sub-pats) (length field-types))
-                   (raise-syntax-error 'chu
-                                       (format "struct pattern ~a requires ~a field(s), got ~a"
-                                               ctor (length field-types) (length sub-pats))
-                                       pat-source))
-                 (for/fold ([env env]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
-                   (bind-pattern sp ft env))]))
             (define merged
               (for/fold ([branch-expected #f]) ([arm (in-list arms)] [types (in-list inputs)])
                 (define branch-env
@@ -440,32 +440,6 @@
                              (format "match/values-at tag 0 requires ~a field binding(s), got ~a"
                                      (length resolved-types) (length binders))
                              arm-source))
-       (define (bind-pattern pat type env)
-         (match pat
-           [(? binding?) (hash-set env pat type)]
-           [(struct-pattern ctor sub-pats pat-source)
-            (define op (hash-ref operations ctor #f))
-            (unless (and op (eq? (nominal-operation-action op) 'pack))
-              (raise-syntax-error 'chu
-                                  (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
-                                  pat-source))
-            (define-values (_bs arrow) (scheme-parts (nominal-operation-scheme op)))
-            (define-values (_ins outs) (signature-parts arrow))
-            (define expected-head (car (car outs)))
-            (define resolved (resolve type))
-            (unless (and (pair? resolved) (eq? (car resolved) expected-head))
-              (raise-syntax-error 'chu
-                                  (format "match/values-at pattern ~a expects ~a, got ~s"
-                                          ctor (nominal-name expected-head) (type-datum resolved))
-                                  pat-source))
-            (define field-types (nominal-instantiated-fields expected-head (cdr resolved)))
-            (unless (= (length sub-pats) (length field-types))
-              (raise-syntax-error 'chu
-                                  (format "struct pattern ~a requires ~a field(s), got ~a"
-                                          ctor (length field-types) (length sub-pats))
-                                  pat-source))
-            (for/fold ([env env]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
-              (bind-pattern sp ft env))]))
        (define branch-env
          (for/fold ([env env]) ([pat (in-list binders)] [type (in-list resolved-types)])
            (bind-pattern pat type env)))

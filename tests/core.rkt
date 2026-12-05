@@ -1913,7 +1913,7 @@
             (define (bad o) (match/values-at o [(0 (some x)) x]))))
 
   (reject "Nested struct pattern rejects mismatched struct constructor"
-          #rx"match/values-at pattern true expects True, got False"
+          #rx"match/values-at pattern true: expected True, got False"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -1924,7 +1924,7 @@
                 [(1 (true)) 1]))))
 
   (reject "Nested struct pattern rejects non-struct scrutinee type"
-          #rx"match/values-at pattern point expects Point, got i32"
+          #rx"match/values-at pattern point: expected Point, got i32"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (⊸ i32 i32))
             (define (bad n) (match/values-at n [(0 (point x y)) (+ x y)]))))
@@ -1961,4 +1961,55 @@
           '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
             (: bad (⊸ Owner (⊗ (Box i32) (Box i32))))
             (define (bad o) (match/values-at o [(0 (owner b)) (values b b)]))))
+  (test-case "Struct patterns contribute type constraints via unification regardless of arm order"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct cell ([n : i32]) #:type-name Cell)
+          (struct (a) mark ([serial : i32]) #:type-name Mark)
+          (struct (a) wrap ([val : a]) #:type-name Wrap)
+          (: select (∀ (a) (⊸ (Mark a) (⊕ (Mark a) a))))
+          (define (select m) (values-at 0 m))
+          (: order-0-1 (⊸ i32))
+          (define (order-0-1)
+            (match/values-at (select (mark 42))
+              [(0 m) (mark->values (ann m (Mark Cell)))]
+              [(1 (cell n)) n]))
+          (: order-1-0 (⊸ i32))
+          (define (order-1-0)
+            (match/values-at (select (mark 42))
+              [(1 (cell n)) n]
+              [(0 m) (mark->values (ann m (Mark Cell)))]))
+          (: inferred-from-pattern (⊸ i32))
+          (define (inferred-from-pattern)
+            (match/values-at (select (mark 42))
+              [(1 (cell n)) n]
+              [(0 m) (mark->values m)]))
+          (: nested-poly-pattern (⊸ i32))
+          (define (nested-poly-pattern)
+            (match/values-at (select (mark 7))
+              [(1 (wrap (cell n))) n]
+              [(0 m) (mark->values m)])))))))
+
+  (reject "Struct pattern still rejects rigid type parameter"
+          #rx"match/values-at pattern cell: expected Cell, got a"
+          '((struct cell ([n : i32]) #:type-name Cell)
+            (: bad (∀ (a) (⊸ a i32)))
+            (define (bad x) (match/values-at x [(0 (cell n)) n]))))
+
+  (reject "Polymorphic struct pattern checks constructor kind bounds on inferred arguments"
+          #rx"cwrap: type parameter requires a Copy type, got [(]Box i32[)]"
+          '((struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
+            (struct (a) mark ([serial : i32]) #:type-name Mark)
+            (: select (∀ (a) (⊸ (Mark a) (⊕ (Mark a) a))))
+            (define (select m) (values-at 0 m))
+            (: bad (⊸ i32))
+            (define (bad)
+              (match/values-at (select (mark 1))
+                [(1 (cwrap b))
+                 (let*-values ([(eb n) (take b)])
+                   (debox eb)
+                   n)]
+                [(0 m) (mark->values m)]))))
+
 )

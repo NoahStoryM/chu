@@ -27,15 +27,15 @@
         ((let ([x 1]) x) (let-values ([(x) 1]) x))
         ((let* ([x 1]) x) (let-values ([(x) 1]) x))
         ((let* ([x 1]) (values) x) (let-values ([(x) 1]) (let-values ([() (values)]) x)))
-        ((let* ([x 1] [y (+ x 2)] [x (+ x y)]) (values) (+ x y))
+        ((let* ([x 1] [y (i32+ x 2)] [x (i32+ x y)]) (values) (i32+ x y))
          (let-values ([(x) 1])
-           (let-values ([(y) (+ x 2)])
-             (let-values ([(x) (+ x y)])
-               (let-values ([() (values)]) (+ x y))))))
-        ((let*-values ([(x y) (values 1 2)] [() (values)] [(z) (+ x y)]) (values) z)
+           (let-values ([(y) (i32+ x 2)])
+             (let-values ([(x) (i32+ x y)])
+               (let-values ([() (values)]) (i32+ x y))))))
+        ((let*-values ([(x y) (values 1 2)] [() (values)] [(z) (i32+ x y)]) (values) z)
          (let-values ([(x y) (values 1 2)])
            (let-values ([() (values)])
-             (let-values ([(z) (+ x y)])
+             (let-values ([(z) (i32+ x y)])
                (let-values ([() (values)]) z)))))))
     (for ([example (in-list examples)])
       (match-define (list surface core) example)
@@ -43,13 +43,13 @@
 
   (test-case "Invalid binding, sequencing, and value forms are rejected"
     (for ([example (in-list
-                    (list (list '(let ([x 1] [y 2]) (+ x y)) #rx"bad syntax")
+                    (list (list '(let ([x 1] [y 2]) (i32+ x y)) #rx"bad syntax")
                           (list '(let () 1) #rx"bad syntax")
                           (list '(let ([x 1]) (values) x) #rx"bad syntax")
                           (list '(let ([x 1])) #rx"bad syntax")
                           (list '(let ([(⊗ a b) (values 1 2)]) a) #rx"expected binding identifiers")
                           (list '(let* ([(⊗ a b) (values 1 2)]) a) #rx"expected binding identifiers")
-                          (list '(let-values ([(x) 1] [(y) 2]) (+ x y)) #rx"let-values requires exactly one")
+                          (list '(let-values ([(x) 1] [(y) 2]) (i32+ x y)) #rx"let-values requires exactly one")
                           (list '(let-values () 1) #rx"let-values requires exactly one")
                           (list '(let-values ([(x) 1]) (values) x) #rx"let-values requires exactly one")
                           (list '(let-values ([(x) 1])) #rx"let-values requires exactly one")
@@ -262,7 +262,7 @@
       (compile-datums
        '((: inc-box (⊸ (Box i32) (Box i32)))
          (define (inc-box b)
-           (let-values ([(eb v) (take b)]) (put eb (+ v 1)))))))
+           (let-values ([(eb v) (take b)]) (put eb (i32+ v 1)))))))
     (define function (cadr (regexp-split #rx"[$]f0" wat)))
     (check-equal? (length (regexp-match* #rx"i32.load" function)) 1)
     (check-equal? (length (regexp-match* #rx"i32.store" function)) 1)
@@ -290,14 +290,14 @@
                           [() (release eb)]
                           [(eb n) (take (create))])
               (debox eb)
-              (+ n n))))))))
+              (i32+ n n))))))))
 
   (test-case "Branch ownership is compared after the condition"
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: condition (⊸ (EBox i32) i32))
-          (define (condition scratch) (let-values ([() (debox scratch)]) -1))
+        '((: condition (⊸ (EBox i32) Boolean))
+          (define (condition scratch) (let-values ([() (debox scratch)]) #t))
           (: main (⊸ (EBox i32) (EBox i32) (⊗ i32 i32)))
           (define (main scratch eb)
             (if (condition scratch)
@@ -308,7 +308,7 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: dispose (⊸ i32 (EBox i32) (EBox i32) 1))
+        '((: dispose (⊸ Boolean (EBox i32) (EBox i32) 1))
           (define (dispose flag a b)
             (if flag
                 (let-values ([() (debox a)]) (debox b))
@@ -325,7 +325,7 @@
     (define wat (compile-datums '((struct point ([x : i32] [y : i32]) #:type-name Point)
                                  (: point-sum (⊸ (Box Point) i32))
                                  (define (point-sum p)
-                                   (match/enum [eb p] [(point x y) (debox eb) (+ x y)])))))
+                                   (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)])))))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
     (match-define `(func $f0 ,body ...)
       (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
@@ -393,7 +393,7 @@
               (define (inferred)
                 (match/enum [eb (none)]
                   [(none) (debox eb) 0]
-                  [(some x) (debox eb) (+ x 1)])))))))
+                  [(some x) (debox eb) (i32+ x 1)])))))))
 
   (test-case "Multi-variant enums keep a tag and recursive enum shells use their full size"
     (define-values (types _ enums)
@@ -461,7 +461,7 @@
                                  (define (inspect b)
                                    (match/enum [eb b]
                                      [(short) (debox eb) 0]
-                                     [(long x y) (debox eb) (+ x y)])))))
+                                     [(long x y) (debox eb) (i32+ x y)])))))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
     (define dispatch
       (for*/first ([field (in-list fields)] #:when (match field [`(func $f0 ,_ ...) #t] [_ #f])
@@ -696,8 +696,8 @@
             (define (bad x) (values x x))))
   (reject "An abstract type cannot be used in scalar arithmetic" #rx"expected i32, got t"
           '((: bad (∀ (t) (⊸ t i32)))
-            (define (bad x) (+ x 1))))
-  (reject "An abstract type cannot serve as a condition" #rx"if condition: expected i32, got t"
+            (define (bad x) (i32+ x 1))))
+  (reject "An abstract type cannot serve as a condition" #rx"if condition: expected Boolean, got t"
           '((: bad (∀ (t) (⊸ t i32)))
             (define (bad x) (if x 1 0))))
   (reject "An abstract payload cannot be copied out of a box" #rx"peek: type parameter requires a Copy type, got t"
@@ -776,18 +776,18 @@
           '((: bad (⊸ (Box i32) (⊗ (Box i32) (Box i32))))
             (define (bad b) (values b b))))
   (reject "Branches must consume the same bindings" #rx"then only: a; else only: b"
-          '((: bad (⊸ i32 (Box i32) (Box i32) (Box i32)))
+          '((: bad (⊸ Boolean (Box i32) (Box i32) (Box i32)))
             (define (bad flag a b) (if flag a b))))
   (reject "A shadowed binding has its own identity" #rx"else only: eb"
-          '((: bad (⊸ i32 (EBox i32) 1))
+          '((: bad (⊸ Boolean (EBox i32) 1))
             (define (bad flag eb)
               (if flag (let ([eb (ann (ebox) (EBox i32))]) (debox eb)) (debox eb)))))
   (reject "Branch results must have the same Chu types even after identical erasure"
           #rx"if branch result: expected [(]Box"
-          '((: bad (⊸ i32 (Box i32) (Box i32)))
+          '((: bad (⊸ Boolean (Box i32) (Box i32)))
             (define (bad flag b)
               (if flag b (let-values ([(eb v) (take b)]) eb)))))
-  (reject "A branch condition must produce i32" #rx"if condition: expected i32"
+  (reject "A branch condition must produce Boolean" #rx"if condition: expected Boolean"
           '((: bad (⊸ (Box i32) i32))
             (define (bad b) (if b 1 0))))
   (reject "A binding pattern must match the producer arity" #rx"let-values pattern: expected 1 value"
@@ -836,7 +836,7 @@
            (let ([drop-copy s])
              (values
               (match/values-at s [(0 x) x] [(1 y) y])
-              (match/values-at s [(0 x) (+ x 1)] [(1 y) (+ y 1)]))))
+              (match/values-at s [(0 x) (i32+ x 1)] [(1 y) (i32+ y 1)]))))
          (: drop-zero (⊸ 0 i32))
          (define (drop-zero z) 42)
          (: run (⊸ (⊗ i32 i32)))
@@ -860,7 +860,7 @@
          (define (box v) (put (ebox) v))
          (: unbox (∀ (t) (⊸ (Box t) t)))
          (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
-         (: make-nested (⊸ i32 (⊕ (⊕ i32 1) i32)))
+         (: make-nested (⊸ Boolean (⊕ (⊕ i32 1) i32)))
          (define (make-nested flag)
            (if flag
                (values-at 0 (values-at 0 7))
@@ -882,7 +882,7 @@
          (: one-ary (⊸ i32))
          (define (one-ary)
            (match/values-at (ann (values-at 0 41) i32)
-             [(0 n) (+ n 1)])))))
+             [(0 n) (i32+ n 1)])))))
     (check-regexp-match #rx"br_table" wat)
     (check-regexp-match #rx"export \"one-ary\"" wat))
 
@@ -896,8 +896,8 @@
              [(1 x)
               (let*-values ([(eb v) (take b)])
                 (debox eb)
-                (values x (+ v flag)))]))
-         (: all-dead (⊸ i32 (Box i32) 0 (⊗ i32 i32)))
+                (values x (i32+ v flag)))]))
+         (: all-dead (⊸ Boolean (Box i32) 0 (⊗ i32 i32)))
          (define (all-dead flag b z)
            (if flag (absurd z) (match/values-at z)))
          (: side-effect-before-dead (⊸ (EBox i32) 0 i32))
@@ -960,19 +960,19 @@
   (test-case "Dead operands propagate through strict parents and stop lowering trailing operands"
     (define wat
       (compile-datums
-       '((: dead-values (⊸ i32 0 i32))
+       '((: dead-values (⊸ Boolean 0 i32))
          (define (dead-values flag z)
            (if flag (values (absurd z) 1 2) 42))
-         (: dead-call (⊸ i32 0 (⊗ i32 i32)))
+         (: dead-call (⊸ Boolean 0 (⊗ i32 i32)))
          (define (dead-call flag z)
-           (if flag (+ (absurd z) 1) (values 20 22)))
-         (: dead-ann (⊸ i32 0 (⊗ i32 i32)))
+           (if flag (i32+ (absurd z) 1) (values 20 22)))
+         (: dead-ann (⊸ Boolean 0 (⊗ i32 i32)))
          (define (dead-ann flag z)
            (if flag (ann (absurd z) i32) (values 20 22)))
-         (: dead-variant (⊸ i32 0 (⊗ i32 i32)))
+         (: dead-variant (⊸ Boolean 0 (⊗ i32 i32)))
          (define (dead-variant flag z)
            (if flag (ann (values-at 0 (absurd z) 99) (⊕ (⊗ i32 i32) 1)) (values 20 22)))
-         (: dead-if-test (⊸ i32 0 (⊗ i32 i32)))
+         (: dead-if-test (⊸ Boolean 0 (⊗ i32 i32)))
          (define (dead-if-test flag z)
            (if flag (if (absurd z) 1 2) (values 20 22))))))
     (check-regexp-match #rx"unreachable" wat)
@@ -993,7 +993,7 @@
           (: in-unit (⊸ (⊕ 1) i32))
           (define (in-unit) 7)
           (: in-pair (⊸ (⊕ (⊗ i32 i32)) i32))
-          (define (in-pair a b) (+ a b))
+          (define (in-pair a b) (i32+ a b))
           (: inject-unit (⊸ 1))
           (define (inject-unit) (values-at 0))
           (: inject-scalar (⊸ i32))
@@ -1009,7 +1009,7 @@
           (define (nothing) (values-at 1))
           (: id (∀ (t) (⊸ t t)))
           (define (id x) x)
-          (: choose-if (⊸ i32 (⊕ i32 1)))
+          (: choose-if (⊸ Boolean (⊕ i32 1)))
           (define (choose-if flag)
             (if flag (nothing) (values-at 0 (values-at 0 42))))
           (: choose-match-variant (⊸ (⊕ 1 1) (⊕ i32 1)))
@@ -1044,7 +1044,7 @@
          (: pick (⊸ (⊕ 0 i32) i32))
          (define (pick s)
            (match/values-at s
-             [(0 z) (+ (pair (absurd z)) 1)]
+             [(0 z) (i32+ (pair (absurd z)) 1)]
              [(1 x) x]))
          (: unannotated-dead-copy (⊸ (⊕ 0 i32) i32))
          (define (unannotated-dead-copy s)
@@ -1104,7 +1104,7 @@
                          [(b o1 o2) (swap b 30 40)]
                          [(eb n1 n2) (take b)])
              (debox eb)
-             (values (+ p1 o1) (+ n1 n2))))
+             (values (i32+ p1 o1) (i32+ n1 n2))))
          (: sum-ops (⊸ i32))
          (define (sum-ops)
            (let*-values ([(eb) (ann (ebox) (EBox (⊕ 1 (⊗ i32 i32) i32)))]
@@ -1113,8 +1113,8 @@
                          [(b s2) (swap b (values-at 0))]
                          [(eb s3) (take b)])
              (debox eb)
-             (+ (match/values-at s1 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
-                (+ (match/values-at s2 [(0) 0] [(1 a b) (+ a b)] [(2 x) x])
+             (i32+ (match/values-at s1 [(0) 0] [(1 a b) (i32+ a b)] [(2 x) x])
+                (i32+ (match/values-at s2 [(0) 0] [(1 a b) (i32+ a b)] [(2 x) x])
                    (match/values-at s3 [(0) 100] [(1 a b) 0] [(2 x) x])))))
          (: inferred-box-sum (⊸ (Box (⊕ i32 1))))
          (define (inferred-box-sum)
@@ -1176,7 +1176,7 @@
                           [(eb _) (take b)])
               (debox eb)
               (match/values-at s
-                [(0 n) (+ n 1)]
+                [(0 n) (i32+ n 1)]
                 [(1) 42]))))))))
 
   (reject "Deferred peek copyability still rejects aggregate element resolved to linear handle"
@@ -1345,8 +1345,8 @@
                          [(xs) ((inst-at null 0 i32))])
              (match/enum [eb xs]
                [(null) (debox eb)
-                      (+ (+ n2 v2)
-                         (+ (match/values-at s1 [(0 k) k] [(1) 0])
+                      (i32+ (i32+ n2 v2)
+                         (i32+ (match/values-at s1 [(0 k) k] [(1) 0])
                             (match/values-at s2 [(0 k) k] [(1) 0])))]
                [(cons h t) (debox eb) (free-list t) h]))))))
     (check-regexp-match #rx"call \\$alloc-8" wat)
@@ -1365,9 +1365,9 @@
             (: bad (⊸ i32))
             (define (bad) ((inst-at id 1 i32) 42))))
   (reject "inst-at rejects monomorphic function"
-          #rx"inst-at: [+] has no remaining type parameters"
+          #rx"inst-at: i32[+] has no remaining type parameters"
           '((: bad (⊸ i32))
-            (define (bad) ((inst-at + 0 i32) 1 2))))
+            (define (bad) ((inst-at i32+ 0 i32) 1 2))))
   (reject "inst-at rejects over-instantiation"
           #rx"inst-at: id has no remaining type parameters"
           '((: id (∀ (t) (⊸ t t)))
@@ -1424,13 +1424,13 @@
          (define (sum-list xs)
            (match/enum [eb xs]
              [(null) (debox eb) 0]
-             [(cons h t) (debox eb) (+ h (sum-list t))]))
+             [(cons h t) (debox eb) (i32+ h (sum-list t))]))
 
          (: probe (⊸ Int))
          (define (probe)
            (let* ([o (ann (values-at 0 (values-at 0 10)) (Opt2 Int))]
                   [xs (rev-onto (cons 1 (cons 2 ((inst-at null 0 Int)))) ((inst-at null 0 Int)))])
-             (+ (unwrap-opt2 o) (sum-list xs)))))))
+             (i32+ (unwrap-opt2 o) (sum-list xs)))))))
     (check-regexp-match #rx"export \"probe\"" wat))
 
   (reject "Direct define-type cycle is rejected"
@@ -1539,7 +1539,7 @@
                          [(b t1) (peek b)]
                          [(eb2 t2) (take b)])
              (debox eb2)
-             (+ (index t1) (index t2)))))))
+             (i32+ (index t1) (index t2)))))))
     (check-regexp-match #px"[(]func\\s+[$]f0\\s+[(]param [$]v0 i32[)]\\s+[(]result i32[)]" wat)
     (check-regexp-match #rx"call [$]alloc-4" wat))
 
@@ -1705,7 +1705,7 @@
                          [(b) (owner->values o)]
                          [(eb v) (take b)])
              (debox eb)
-             (+ code v))))))
+             (i32+ code v))))))
     ;; Only probe (i32) is auto-exported; ascii-id and owner-id are not scalar i32 signatures.
     (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("probe")))
 
@@ -1713,7 +1713,7 @@
           #rx"expected i32, got ASCII"
           '((struct ascii ([code : i32]) #:type-name ASCII)
             (: bad (⊸ ASCII i32))
-            (define (bad a) (+ a 1))))
+            (define (bad a) (i32+ a 1))))
 
   (reject "Owner(Box i32) is strictly linear and rejected by Copy polymorphism"
           #rx"keep-copy: type parameter requires a Copy type, got Owner"
@@ -1823,7 +1823,7 @@
           (define (copy-dcw b) (double-cwrap-v b))
           (: probe (⊸ i32))
           (define (probe)
-            (+ (unwrap-use (use (envelope (ascii 20))))
+            (i32+ (unwrap-use (use (envelope (ascii 20))))
                (unwrap-dw (double-wrap (wrap (wrap 22)))))))))))
 
   (reject "Nested wrapper over non-Copy binder still fails Copy kind bound"
@@ -1849,7 +1849,7 @@
           (define (probe)
             (match/values-at (holder->values (holder (values-at 1 19 23)))
               [(0) 0]
-              [(1 a b) (+ a b)])))))))
+              [(1 a b) (i32+ a b)])))))))
 
   (reject "Struct field validates Box inhabitedness even inside an unused alias argument"
           #rx"Box and EBox cannot contain uninhabited type 0"
@@ -1889,11 +1889,11 @@
               [(_ seg-expr out-x body)
                (match/values-at seg-expr
                  [(0 (segment (nil) (point out-x y) (point z w)))
-                  (+ body (+ y (+ z w)))])]))
+                  (i32+ body (i32+ y (i32+ z w)))])]))
           (: sum-seg (⊸ Segment i32))
           (define (sum-seg s)
             (let ([y 1000])
-              (+ y (match-seg s x x))))
+              (i32+ y (match-seg s x x))))
           (: unwrap-owner-sum (⊸ (⊕ Owner Nil) i32))
           (define (unwrap-owner-sum u)
             (match/values-at u
@@ -1907,7 +1907,7 @@
           #rx"match/values-at pattern bogus is not a declared struct constructor"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (⊸ Point i32))
-            (define (bad p) (match/values-at p [(0 (bogus x y)) (+ x y)]))))
+            (define (bad p) (match/values-at p [(0 (bogus x y)) (i32+ x y)]))))
 
   (reject "Nested struct pattern rejects enum variant constructor"
           #rx"match/values-at pattern some is not a declared struct constructor"
@@ -1930,7 +1930,7 @@
           #rx"match/values-at pattern point: expected Point, got i32"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (⊸ i32 i32))
-            (define (bad n) (match/values-at n [(0 (point x y)) (+ x y)]))))
+            (define (bad n) (match/values-at n [(0 (point x y)) (i32+ x y)]))))
 
   (reject "Nested struct pattern checks field arity"
           #rx"struct pattern point requires 2 field[(]s[)], got 1"
@@ -2043,7 +2043,7 @@
           (define (seg-sum seg)
             (match/values seg
               [((segment (nil) (point x y) (point z w)))
-               (+ (+ x y) (+ z w))]))
+               (i32+ (i32+ x y) (i32+ z w))]))
           (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
           (define (rev-onto xs acc)
             (let-values ([(eb node) (take xs)])
@@ -2116,16 +2116,16 @@
 
        (: inc-scalar (⊸ i32 i32))
        (define (inc-scalar n)
-         (match n [x (+ x 1)]))
+         (match n [x (i32+ x 1)]))
 
        (: sum-point (⊸ Point i32))
        (define (sum-point p)
          (match p
-           [(point x y) (+ x y)]))
+           [(point x y) (i32+ x y)]))
 
        (: make-bool (⊸ i32 Bool))
        (define (make-bool n)
-         (if n (values-at 1 (true)) (values-at 0 (false))))
+         (if (i32!= n 0) (values-at 1 (true)) (values-at 0 (false))))
 
        (: bool->i32 (⊸ i32 i32))
        (define (bool->i32 n)
@@ -2189,21 +2189,21 @@
               (match/box [eb p]
                 [(point x y)
                  (debox eb)
-                 (+ val (+ x y))])))
+                 (i32+ val (i32+ x y))])))
 
           (: val-binder-hygiene (⊸ (Box Point) i32))
           (define (val-binder-hygiene p)
             (match/box [val p]
               [(point x y)
                (debox val)
-               (+ x y)]))
+               (i32+ x y)]))
 
           (: val-field-hygiene (⊸ (Box Point) i32))
           (define (val-field-hygiene p)
             (match/box [eb p]
               [(point val y)
                (debox eb)
-               (+ val y)]))
+               (i32+ val y)]))
 
           (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
           (define (rev-onto xs acc)
@@ -2248,7 +2248,7 @@
               (values)
               (let*-values ([(eb v) (take b)])
                 (debox eb)
-                (+ (+ x y) (+ (+ ex ey) v))))))))))
+                (i32+ (i32+ x y) (i32+ (i32+ ex ey) v))))))))))
 
   (test-case "match-let*-values destructures multi-value take, 0-value clauses, and sequential dependencies"
     (check-not-exn
@@ -2259,8 +2259,8 @@
           (define (box-point-sum p)
             (match-let*-values ([(eb (point x y)) (take p)]
                                 [() (debox eb)]
-                                [(sum diff) (values (+ x y) (- y x))])
-              (+ sum diff))))))))
+                                [(sum diff) (values (i32+ x y) (i32- y x))])
+              (i32+ sum diff))))))))
 
   (reject "match-let* rejects refutable multi-arm ⊕ as non-exhaustive"
           #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
@@ -2286,7 +2286,7 @@
             (struct other ([a : i32] [b : i32]) #:type-name Other)
             (: bad (⊸ Point i32))
             (define (bad p)
-              (match-let* ([(other a b) p]) (+ a b)))))
+              (match-let* ([(other a b) p]) (i32+ a b)))))
 
   (reject "match-let* rejects duplicate leaf binders within a pattern"
           #rx"duplicate binding: x"
@@ -2372,7 +2372,7 @@
            (match r [v v]))
          (: unwrap-match-let (⊸ (Result i32 0) i32))
          (define (unwrap-match-let r)
-           (match-let* ([v r]) (+ v 1)))
+           (match-let* ([v r]) (i32+ v 1)))
          (: unwrap-generic-2arm (⊸ (Result i32 0) i32))
          (define (unwrap-generic-2arm r)
            (match r
@@ -2464,5 +2464,131 @@
     (check-regexp-match #rx"[(]i32[.]const 1[)]" wat)
     (check-regexp-match #rx"[(]drop[)]" wat)
     (check-regexp-match #rx"export \"zst-poly-probe\"" wat))
+
+  ;; --- Built-in Boolean, tightened if, cond, and 19 trap-free Wasm 32-bit primitives ---
+
+  (test-case "Boolean is a 1-slot Word + Copy non-scalar type distinct from i32 and finite type 2"
+    (check-equal? (normalize-stack-type #'Boolean) 'Boolean)
+    (check-equal? (type-slots 'Boolean) 1)
+    (check-true (word-type? 'Boolean))
+    (check-true (copyable-type? 'Boolean))
+    (check-true (stack-type? 'Boolean))
+    (check-false (scalar-type? 'Boolean))
+    (check-false (zero-slot-object? 'Boolean))
+    (check-not-equal? 'Boolean 'i32)
+    (check-not-equal? 'Boolean 2)
+
+    (define mod
+      (compile-datums-wasm
+       '((struct flag ([active : Boolean] [code : i32]) #:type-name Flag)
+         (: keep-word (∀ (t) (⊸ t t)))
+         (define (keep-word x) x)
+         (: dup-copy (∀ ([t : Copy]) (⊸ t (⊗ t t))))
+         (define (dup-copy x) (values x x))
+         (: bool-id (⊸ Boolean Boolean))
+         (define (bool-id b)
+           (let-values ([(b1 b2) (dup-copy b)])
+             (if b1 (keep-word b2) #f)))
+         (: bool-probe (⊸ i32))
+         (define (bool-probe)
+           (let*-values ([(bb) (put (ebox) (bool-id #t))]
+                         [(bb p) (peek bb)]
+                         [(eb v) (take bb)]
+                         [() (debox eb)]
+                         [(f) (flag p 40)]
+                         [(act c) (flag->values f)])
+             (cond
+               [(if act v #f) (i32+ c 2)]
+               [else 0]))))))
+    ;; Only bool-probe (i32) is auto-exported; bool-id (Boolean -> Boolean) is not scalar-exported.
+    (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("bool-probe")))
+
+  (test-case "All 19 trap-free Wasm 32-bit primitives typecheck and lower to expected Wasm instructions"
+    (define wat
+      (compile-datums
+       '((: bool->i32 (⊸ Boolean i32))
+         (define (bool->i32 b) (if b 1 0))
+         (: prims-probe (⊸ i32 i32 i32))
+         (define (prims-probe a b)
+           (let* ([arith (i32+ (i32- (i32* a b) (i32and a b))
+                               (i32xor (i32or a b) (i32shl a b)))]
+                  [shifts (i32+ (s32shr a b) (u32shr a b))]
+                  [cmps (i32+ (bool->i32 (i32= a b))
+                              (i32+ (bool->i32 (i32!= a b))
+                                    (i32+ (bool->i32 (s32< a b))
+                                          (i32+ (bool->i32 (s32<= a b))
+                                                (i32+ (bool->i32 (s32> a b))
+                                                      (i32+ (bool->i32 (s32>= a b))
+                                                            (i32+ (bool->i32 (u32< a b))
+                                                                  (i32+ (bool->i32 (u32<= a b))
+                                                                        (i32+ (bool->i32 (u32> a b))
+                                                                              (bool->i32 (u32>= a b)))))))))))])
+             (i32+ arith (i32+ shifts cmps)))))))
+    (for ([op (in-list '("i32.add" "i32.sub" "i32.mul"
+                         "i32.and" "i32.or" "i32.xor" "i32.shl"
+                         "i32.shr_s" "i32.shr_u"
+                         "i32.eq" "i32.ne"
+                         "i32.lt_s" "i32.le_s" "i32.gt_s" "i32.ge_s"
+                         "i32.lt_u" "i32.le_u" "i32.gt_u" "i32.ge_u"))])
+      (check-regexp-match (regexp (regexp-quote op)) wat)))
+
+  (reject "if rejects raw i32 condition"
+          #rx"if condition: expected Boolean, got i32"
+          '((: bad (⊸ i32 i32))
+            (define (bad x) (if x 1 0))))
+
+  (reject "cond rejects raw i32 test"
+          #rx"if condition: expected Boolean, got i32"
+          '((: bad (⊸ i32 i32))
+            (define (bad x)
+              (cond
+                [x 1]
+                [else 0]))))
+
+  (reject "cond requires a final else clause"
+          #rx"bad syntax"
+          '((: bad (⊸ Boolean i32))
+            (define (bad b)
+              (cond
+                [b 1]))))
+
+  (reject "Boolean is distinct from i32 in arithmetic"
+          #rx"expected i32, got Boolean"
+          '((: bad (⊸ Boolean i32))
+            (define (bad b) (i32+ b 1))))
+
+  (reject "Boolean is distinct from finite type 2"
+          #rx"bad return: expected 2, got Boolean"
+          '((: bad (⊸ Boolean 2))
+            (define (bad b) b)))
+
+  (reject "Finite type 2 is distinct from Boolean"
+          #rx"bad return: expected Boolean, got 2"
+          '((: bad (⊸ 2 Boolean))
+            (define (bad x) x)))
+
+  (reject "Boolean is reserved as a type alias name"
+          #rx"reserved type name: Boolean"
+          '((define-type Boolean i32)))
+
+  (reject "cond is reserved as a function name"
+          #rx"reserved function name"
+          '((: cond (⊸ i32))
+            (define (cond) 0)))
+
+  (reject "Legacy + primitive has been removed"
+          #rx"unknown function: [+]"
+          '((: bad (⊸ i32))
+            (define (bad) (+ 1 2))))
+
+  (reject "Legacy - primitive has been removed"
+          #rx"unknown function: -"
+          '((: bad (⊸ i32))
+            (define (bad) (- 3 1))))
+
+  (reject "Legacy < primitive has been removed"
+          #rx"unknown function: <"
+          '((: bad (⊸ Boolean))
+            (define (bad) (< 1 2))))
 
 )

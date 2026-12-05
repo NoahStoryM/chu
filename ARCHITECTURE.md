@@ -34,7 +34,7 @@ The irreducible linear core. Every higher-level construct in Chu either desugars
 | **Types** | `i32`, `Box`, `EBox`, `⊸`, `∀`, `0`, `1`, `⊗`, `⊕` | Scalars, linear heap handles, linear arrows, Word polymorphism, additive zero/sums, unit/products |
 | **Declarations** | `:`, `define`, `struct` | Function signatures, first-order definitions, 0+ field stack-passable nominal products |
 | **Struct Ops** | `<ctor>`, `<ctor>->values` | Zero-allocation stack construction and unpacking of nominal `struct` values |
-| **Core Terms** | `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns), branching, type annotations, positional type instantiation |
+| **Core Terms** | `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns and optional omission of uninhabited `0` arms), branching, type annotations, positional type instantiation |
 | **Primitives** | `+`, `-`, `<`, `ebox`, `debox`, `put`, `take` | 32-bit wrapping arithmetic, signed comparison, explicit linear heap allocation/release and box fill/empty |
 
 ---
@@ -47,7 +47,7 @@ Re-exports all of `chu/kernel` and adds hygienic macros, type aliases, sequentia
 | :--- | :--- | :--- | :--- |
 | **Macros** | `define-syntax`, `syntax-rules`, `(for-syntax ... _)` | Front-end expander (`private/expand.rkt`) | Top-level hygienic macro definitions |
 | **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`chu/kernel` `let-values`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
-| **Sum Matching** | `match/values` | Derivable sugar (`expand.rkt`: `match/values` → `match/values-at`) | Multi-value untagged sequential arm numbering (`0, 1, ..., n-1`) with nested struct patterns |
+| **Sum Matching** | `match/values` | Type-directed tag resolution (`private/check.rkt`) | Multi-value untagged sequential matching that automatically skips uninhabited `0` arms when `K` inhabited arms are given (while still accepting all `N` arms) |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
 | **Heap Fast Paths** | `swap`, `peek` | Derivable from `take` + `put` (fast-pathed in `private/lower.rkt`) | In-place box replacement and copyable box reads without intermediate `EBox` churn |
@@ -71,7 +71,7 @@ Re-exports all of `chu/base` and adds heap-allocated nominal sum types with fuse
 
 All three tiers execute through the same parameterized pipeline in `private/language.rkt`:
 
-1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), `match/values` → `match/values-at` desugaring, and lexical α-renaming.
+1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), and lexical α-renaming.
 2. **`private/types.rkt` & `private/structs.rkt`** — Type normalization (shallow SOP), `define-type` alias validation, inline struct cycle checking, and nominal operation registration.
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.

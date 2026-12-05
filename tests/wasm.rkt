@@ -595,5 +595,50 @@ SOURCE
                                     (mk-cons 7 (mk-nil)))
                           0))))
        (check-exports (compile-and-run (compile-datums listof-program))
-                      '("rev-onto-probe() => i32:9527")))]
+                      '("rev-onto-probe() => i32:9527")))
+
+     (test-case "Sparse custom tag sums and Result ok 0 assemble, validate, and run"
+       (define sparse-program
+         '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
+           (define-type (Result ok err) (⊕ err ok))
+           (: eval-at (⊸ Sparse i32))
+           (define (eval-at s)
+             (match/values-at s
+               [(2 n) (+ n 10)]
+               [(5 b)
+                (match-let*-values ([(eb v) (take b)])
+                  (debox eb)
+                  (+ v 20))]))
+           (: eval-match (⊸ Sparse i32))
+           (define (eval-match s)
+             (match s
+               [n (+ n 100)]
+               [b
+                (match-let*-values ([(eb v) (take b)])
+                  (debox eb)
+                  (+ v 200))]))
+           (: result-probe (⊸ (Result i32 0) i32))
+           (define (result-probe r)
+             (match-let* ([v r])
+               (+ (match r [x x])
+                  (+ (match r [e (absurd e)] [x x])
+                     (+ (match/values-at r [(1 x) x]) v)))))
+           (: zero-factor-probe (⊸ (⊕ (⊗ 0 i32) i32) i32))
+           (define (zero-factor-probe s)
+             (+ (match/values-at s [(1 n) n])
+                (match s [n n])))
+           (: all-dead-at (⊸ (⊕ 0 0) i32))
+           (define (all-dead-at s) (match/values-at s))
+           (: all-dead-match (⊸ (⊕ 0 0) i32))
+           (define (all-dead-match s) (match s))
+           (: sparse-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
+           (define (sparse-probe)
+             (values (eval-at (values-at 2 5))
+                     (eval-at (values-at 5 (put (ebox) 7)))
+                     (eval-match (values-at 2 5))
+                     (eval-match (values-at 5 (put (ebox) 7)))
+                     (result-probe (values-at 1 11))
+                     (zero-factor-probe (values-at 1 21))))))
+       (check-exports (compile-and-run (compile-datums sparse-program))
+                      '("sparse-probe() => i32:15, i32:27, i32:105, i32:207, i32:44, i32:42")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

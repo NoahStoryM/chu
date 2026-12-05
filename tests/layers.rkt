@@ -68,7 +68,12 @@
     [(0 (false)) 0]
     [(1 (true)) 1]))
 
-(: kernel-probe (⊸ (⊗ i32 i32)))
+(: unwrap-sparse (⊸ (⊕ 0 0 i32) i32))
+(define (unwrap-sparse s)
+  (match/values-at s
+    [(2 n) n]))
+
+(: kernel-probe (⊸ (⊗ i32 i32 i32)))
 (define (kernel-probe)
   (let-values ([(eb) (ann (ebox) (EBox Point))])
     (let-values ([(b) (put eb (point 19 23))])
@@ -76,7 +81,8 @@
         (let-values ([() (debox eb2)])
           (let-values ([(x y) (point->values p)])
             (values (+ x y)
-                    (bool->i32 (values-at 1 (true))))))))))
+                    (bool->i32 (values-at 1 (true)))
+                    (unwrap-sparse (values-at 2 7)))))))))
 SOURCE
   )
 
@@ -167,7 +173,7 @@ SOURCE
     (check-regexp-match #rx"export \"kernel-probe\"" wat)
     (when (and wat2wasm wasm-interp)
       (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
-                    '("kernel-probe() => i32:42, i32:1"))))
+                    '("kernel-probe() => i32:42, i32:1, i32:7"))))
 
   (test-case "#lang chu/kernel rejects base-only and main-only forms with clear tier diagnostics"
     (define (reject-kernel label pattern source)

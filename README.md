@@ -176,6 +176,11 @@ as hygienic `syntax-rules` prelude macros.
   destructures a `Box` of a nominal `enum` or `struct` while binding the
   reclaimed `EBox` (see below).
 
+> **Migration note**: Existing `(match [eb expr] ...)` fused heap-match forms
+> have been renamed to `(match/box [eb expr] ...)` so bare `(match expr [pat body ...+] ...)`
+> can serve as single-value sugar over `match/values` without S-expression
+> ambiguity. `match/values` and `match/box` are reserved identifiers.
+
 **Prelude Macros** (expanded before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
   final expression's results; every earlier expression must return `1`.

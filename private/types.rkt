@@ -45,7 +45,7 @@
 
 (define reserved-forms
   '(let let* let-values let*-values values begin if ann ⊗ ⊕ : define define-syntax syntax-rules
-        define-type struct enum match match/box match/enum values-at match/values match/values-at absurd inst-at))
+        define-type struct enum match match/box match/enum match-let* match-let*-values values-at match/values match/values-at absurd inst-at))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)

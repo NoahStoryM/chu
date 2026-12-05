@@ -5,6 +5,7 @@
          "../ast.rkt"
          "../types.rkt"
          "../structs.rkt"
+         "../wasm-ir.rkt"
          "support.rkt"
          "enum-programs.rkt")
 
@@ -491,7 +492,7 @@
             (: bad (⊸ (Box i32) (Box i32)))
             (define (bad x) (match [eb (some x)] [(some y) (debox eb) y] [(none) (debox eb) (put (ebox) 0)]))))
   (reject "Variants require Word fields" #rx"expected a Word type"
-          '((struct cell ([x : i32])) (enum Bad (bad cell))))
+          '((struct pair ([x : i32] [y : i32])) (enum Bad (bad pair))))
   (reject "A single-variant unit enum still cannot be passed by value" #rx"expected a Word type"
           '((enum Unit (unit)) (: bad (⊸ Unit i32)) (define (bad x) 0)))
   (reject "A single-variant one-field enum still cannot be passed by value" #rx"expected a Word type"
@@ -622,9 +623,8 @@
     (reject-aggregate (format "Concrete linear fields have no ~a operation" name)
                       (regexp (format "unknown function: ~a" name))
                       `((: bad (⊸ (Box Aggregate) (Box Aggregate))) (define (bad b) (,name b)))))
-  (reject-aggregate "An aggregate annotation cannot stand for a Word" #rx"expected a Word type"
-                    '((: bad (⊸ i32)) (define (bad) (ann 1 Aggregate))))
-  (reject "A structure needs at least one field" #rx"at least one field" '((struct empty ())))
+  (reject-aggregate "An aggregate annotation checks the annotated value's type" #rx"ann: expected Aggregate, got i32"
+                    '((: bad (⊸ Aggregate)) (define (bad) (ann 1 Aggregate))))
   (reject "Structure names are nominal and unique" #rx"duplicate nominal type: T"
           '((struct p ([x : i32]) #:type-name T) (struct q ([x : i32]) #:type-name T)))
   (reject "Field names are unique" #rx"duplicate structure field: x"
@@ -641,15 +641,13 @@
           '((struct p ([x : i32] [set-x : i32]))))
   (reject "A user definition cannot replace a generated operation" #rx"function name conflicts with a nominal operation"
           '((: p-take (⊸ i32)) (define (p-take) 1) (struct p ([x : i32]))))
-  (reject-aggregate "An aggregate cannot enter a parameter slot" #rx"expected a Word type"
-          `((: bad (⊸ ,aggregate i32)) (define (bad x) 0)))
-  (reject-aggregate "An aggregate cannot enter a result slot" #rx"expected a Word type"
-          `((: bad (⊸ i32 (⊗ i32 ,aggregate))) (define (bad x) x)))
-  (reject "A one-field structure still cannot occupy a Word slot" #rx"expected a Word type"
-          '((struct single ([x : i32]))
-            (: bad (⊸ single i32)) (define (bad x) 0)))
-  (reject-aggregate "An aggregate cannot be a bare field" #rx"expected a Word type"
-                    '((struct bad ([value : Aggregate]))))
+  (reject "A multi-field copyable structure still cannot occupy a Copy Word parameter"
+          #rx"keep: type parameter requires a Copy type"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: keep (∀ ([t : Copy]) (⊸ t t)))
+            (define (keep x) x)
+            (: bad (⊸ Point Point))
+            (define (bad p) (keep p))))
   (reject "The anonymous structure spelling has been removed" #rx"declared structure type"
           '((: bad (⊸ (Box (Struct i32 i32)) i32)) (define (bad x) 0)))
   (reject-aggregate "An aggregate box handle cannot be duplicated" #rx"linear binding already consumed: b"
@@ -679,12 +677,12 @@
     (check-equal? (length (regexp-match* #rx"[(]call [$]alloc-8[)]" wat)) 2)
     (check-equal? (length (regexp-match* #rx"[(]call [$]free-8[)]" wat)) 2)
     (check-false (regexp-match? #rx"[$]free-head-4" wat)))
-  (reject-aggregate "Put rejects an aggregate empty box" #rx"put: requires a Word, 1, ⊗, or ⊕ payload"
+  (reject-aggregate "Put on a struct empty box checks the struct payload type" #rx"put argument 2: expected Aggregate, got i32"
           `((: bad (⊸ (EBox ,aggregate) (Box ,aggregate))) (define (bad eb) (put eb 0))))
-  (reject-aggregate "Take rejects an aggregate box" #rx"take: requires a Word, 1, ⊗, or ⊕ payload"
+  (reject-aggregate "Take on a linear struct box enforces linear consumption of the unpacked struct" #rx"unused linear binding: payload"
           `((: bad (⊸ (Box ,aggregate) (EBox ,aggregate)))
             (define (bad b) (let-values ([(eb payload) (take b)]) eb))))
-  (reject-aggregate "Swap rejects an aggregate box" #rx"swap: requires a Word, 1, ⊗, or ⊕ payload"
+  (reject-aggregate "Swap on a struct box checks the replacement struct type" #rx"swap argument 2: expected Aggregate, got i32"
           `((: bad (⊸ (Box ,aggregate) (Box ,aggregate)))
             (define (bad b) (let-values ([(next payload) (swap b 0)]) next))))
 
@@ -1572,4 +1570,220 @@
           #rx"finite type literal exceeds 32-bit tag limit"
           '((: impossible (⊸ 4294967297))
             (define (impossible) (values-at 4294967296))))
+
+  ;; --- Issue #22 Stage 1: 0+ field stack-passable nominal structs ---
+
+  (test-case "0-field structs have 0 stack slots, 4B heap floor, and Bool=(⊕ False True) does not fold to 2"
+    (define-values (nominals _ops _variants)
+      (parse-nominals
+       (list #' (struct false () #:type-name False)
+             #' (struct true () #:type-name True)
+             #' (struct nil () #:type-name Nil)
+             #' (struct ascii ([code : i32]) #:type-name ASCII)
+             #' (struct owner ([ptr : (Box i32)]) #:type-name Owner)
+             #' (struct point ([x : i32] [y : i32]) #:type-name Point)
+             #' (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment))))
+    (define False (list (hash-ref nominals 'False)))
+    (define True (list (hash-ref nominals 'True)))
+    (define Nil (list (hash-ref nominals 'Nil)))
+    (define ASCII (list (hash-ref nominals 'ASCII)))
+    (define Owner (list (hash-ref nominals 'Owner)))
+    (define Point (list (hash-ref nominals 'Point)))
+    (define Segment (list (hash-ref nominals 'Segment)))
+    (define Bool `(⊕ ,False ,True))
+
+    ;; 0-field structs: 0 stack slots, 4-byte minimum heap layout, Copy, non-Word.
+    (check-equal? (type-slots Nil) 0)
+    (check-equal? (layout-size (type-layout Nil)) 4)
+    (check-true (copyable-type? Nil))
+    (check-false (word-type? Nil))
+    (check-true (stack-type? Nil))
+
+    ;; Bool = (⊕ False True): 1 tag slot, Copy, non-Word, distinct from 2.
+    (check-equal? (type-slots Bool) 1)
+    (check-true (copyable-type? Bool))
+    (check-false (word-type? Bool))
+    (check-not-equal? Bool 2)
+
+    ;; Conservative single-Word inheritance.
+    (check-true (word-type? ASCII))
+    (check-true (copyable-type? ASCII))
+    (check-equal? (type-slots ASCII) 1)
+    (check-false (scalar-type? ASCII))
+
+    (check-true (word-type? Owner))
+    (check-false (copyable-type? Owner))
+    (check-equal? (type-slots Owner) 1)
+
+    ;; Multi-field copyable struct: 2 slots, Copy, non-Word.
+    (check-false (word-type? Point))
+    (check-true (copyable-type? Point))
+    (check-equal? (type-slots Point) 2)
+
+    ;; Nested struct with 0-slot and 2-slot fields uses prefix-sum byte offsets.
+    (check-equal? (type-slots Segment) 4)
+    (check-equal? (layout-size (type-layout Segment)) 16)
+    (check-equal? (struct-field-slot-offsets (list Nil Point Point))
+                  '(() (0 4) (8 12))))
+
+  (test-case "0-field structs and Bool=(⊕ False True) compile cleanly and stay distinct from 1 and 2"
+    (define wat
+      (compile-datums
+       '((struct false () #:type-name False)
+         (struct true () #:type-name True)
+         (struct nil () #:type-name Nil)
+         (define-type Bool (⊕ False True))
+         (: bool->i32 (⊸ Bool i32))
+         (define (bool->i32 b)
+           (match/values-at b
+             [(0 _f) 0]
+             [(1 _t) 1]))
+         (: box-nil-probe (⊸ i32))
+         (define (box-nil-probe)
+           (let*-values ([(b1) (nil)]
+                         [(eb1 n1) (take b1)]
+                         [(b2) (put eb1 n1)]
+                         [(eb2) (nil-take b2)])
+             (debox eb2)
+             (bool->i32 (values-at 1 (true-pack))))))))
+    (check-regexp-match #rx"call [$]alloc-4" wat)
+    (check-regexp-match #rx"call [$]free-4" wat)
+    (check-false (regexp-match? #rx"[$]free-head-8" wat)))
+
+  (reject "0-field structs are nominally distinct from each other"
+          #rx"bad return: expected True, got False"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (: bad (⊸ True))
+            (define (bad) (false-pack))))
+
+  (reject "0-field struct Nil is distinct from unit 1"
+          #rx"bad return: expected 0 value[(]s[)], got 1"
+          '((struct nil () #:type-name Nil)
+            (: bad (⊸ 1))
+            (define (bad) (nil-pack))))
+
+  (reject "Bool=(⊕ False True) does not normalize to finite type 2"
+          #rx"bad return: expected 2, got [(]⊕ False True[)]"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ Bool 2))
+            (define (bad b) b)))
+
+  (reject "Finite type 2 cannot stand for Bool=(⊕ False True)"
+          #rx"bad return: expected [(]⊕ False True[)], got 2"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ 2 Bool))
+            (define (bad x) x)))
+
+  (test-case "Conservative single-Word inheritance: ASCII satisfies Copy/Word but is not exported as scalar i32"
+    (define mod
+      (compile-datums-wasm
+       '((struct ascii ([code : i32]) #:type-name ASCII)
+         (struct owner ([ptr : (Box i32)]) #:type-name Owner)
+         (: keep-copy (∀ ([t : Copy]) (⊸ t (⊗ t t))))
+         (define (keep-copy x) (values x x))
+         (: keep-word (∀ (t) (⊸ t t)))
+         (define (keep-word x) x)
+         (: ascii-id (⊸ ASCII ASCII))
+         (define (ascii-id a)
+           (let-values ([(a1 a2) (keep-copy a)])
+             (keep-word a1)))
+         (: owner-id (⊸ Owner Owner))
+         (define (owner-id o) (keep-word o))
+         (: probe (⊸ i32))
+         (define (probe)
+           (let*-values ([(a) (ascii-id (ascii-pack 65))]
+                         [(code) (ascii-unpack a)]
+                         [(o) (owner-id (owner-pack (put (ebox) 7)))]
+                         [(b) (owner-unpack o)]
+                         [(eb v) (take b)])
+             (debox eb)
+             (+ code v))))))
+    ;; Only probe (i32) is auto-exported; ascii-id and owner-id are not scalar i32 signatures.
+    (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("probe")))
+
+  (reject "ASCII requires explicit ascii-unpack before scalar +"
+          #rx"expected i32, got ASCII"
+          '((struct ascii ([code : i32]) #:type-name ASCII)
+            (: bad (⊸ ASCII i32))
+            (define (bad a) (+ a 1))))
+
+  (reject "Owner(Box i32) is strictly linear and rejected by Copy polymorphism"
+          #rx"keep-copy: type parameter requires a Copy type, got Owner"
+          '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
+            (: keep-copy (∀ ([t : Copy]) (⊸ t t)))
+            (define (keep-copy x) x)
+            (: bad (⊸ Owner Owner))
+            (define (bad o) (keep-copy o))))
+
+  (reject "Owner(Box i32) cannot be dropped"
+          #rx"unused linear binding: o"
+          '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
+            (: bad (⊸ Owner i32))
+            (define (bad o) 0)))
+
+  (reject "Owner(Box i32) cannot be duplicated"
+          #rx"linear binding already consumed: o"
+          '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
+            (: bad (⊸ Owner (⊗ Owner Owner)))
+            (define (bad o) (values o o))))
+
+  (reject "Finite type 2 remains non-Word (not equated with type-slots = 1)"
+          #rx"keep-word: type parameter requires a Word, got 2"
+          '((: keep-word (∀ (t) (⊸ t t)))
+            (define (keep-word x) x)
+            (: bad (⊸ 2 2))
+            (define (bad x) (keep-word x))))
+
+  (reject "0-field struct Nil remains non-Word"
+          #rx"keep-word: type parameter requires a Word, got Nil"
+          '((struct nil () #:type-name Nil)
+            (: keep-word (∀ (t) (⊸ t t)))
+            (define (keep-word x) x)
+            (: bad (⊸ Nil Nil))
+            (define (bad n) (keep-word n))))
+
+  (reject "Direct inline struct self-cycle is rejected"
+          #rx"cyclic inline struct layout: Loop"
+          '((struct loop ([next : Loop]) #:type-name Loop)))
+
+  (reject "Mutual inline struct cycle is rejected"
+          #rx"cyclic inline struct layout"
+          '((struct a ([b : B]) #:type-name A)
+            (struct b ([a : A]) #:type-name B)))
+
+  (reject "Inline struct cycle through a define-type alias is rejected"
+          #rx"cyclic inline struct layout: Bad"
+          '((define-type BadAlias Bad)
+            (struct bad ([next : BadAlias]) #:type-name Bad)))
+
+  (reject "Inline struct cycle through an unboxed sum arm is rejected"
+          #rx"cyclic inline struct layout: Tree"
+          '((struct tree ([child : (⊕ 1 Tree)]) #:type-name Tree)))
+
+  (reject "Parameterized declaration-level inline recursion F(a) -> F(Box a) is rejected"
+          #rx"cyclic inline struct layout: Nest"
+          '((struct (a) nest ([next : (Nest (Box a))]) #:type-name Nest)))
+
+  (reject "Struct field cannot have uninhabited type 0"
+          #rx"struct field cannot have uninhabited type 0"
+          '((struct dead ([x : 0]) #:type-name Dead)))
+
+  (test-case "Boxed recursive list (define-type (Listof a) (Box (⊕ Nil (Cons a)))) typechecks cleanly"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct nil () #:type-name Nil)
+          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+          (: mk-nil (∀ (a) (⊸ (Listof a))))
+          (define (mk-nil)
+            (put (ebox) (values-at 0 (nil-pack))))
+          (: mk-cons (∀ (a) (⊸ a (Listof a) (Listof a))))
+          (define (mk-cons x xs)
+            (put (ebox) (values-at 1 (cons-pack x xs)))))))))
 )

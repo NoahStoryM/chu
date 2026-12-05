@@ -2650,9 +2650,39 @@
             (define (bad x) (not x))))
 
   (reject "and rejects non-Boolean operand"
-          #rx"if branch result: expected i32, got Boolean"
+          #rx"if condition: expected Boolean, got i32"
           '((: bad (→ Boolean i32 Boolean))
             (define (bad b x) (and b x))))
+
+  (reject "singleton and rejects non-Boolean scalar"
+          #rx"if condition: expected Boolean, got i32"
+          '((: bad (→ i32))
+            (define (bad) (and 42))))
+
+  (reject "singleton or rejects non-Boolean scalar"
+          #rx"if condition: expected Boolean, got i32"
+          '((: bad (→ i32))
+            (define (bad) (or 43))))
+
+  (reject "singleton and rejects multi-value operand"
+          #rx"if condition: expected 1 value, got 2"
+          '((: bad (→ (Values i32 i32)))
+            (define (bad) (and (values 7 9)))))
+
+  (reject "singleton or rejects multi-value operand"
+          #rx"if condition: expected 1 value, got 2"
+          '((: bad (→ (Values i32 i32)))
+            (define (bad) (or (values 7 9)))))
+
+  (reject "singleton and rejects linear handle"
+          #rx"if condition: expected Boolean, got [(]Box i32[)]"
+          '((: bad (→ (Boxof i32)))
+            (define (bad) (and (put (ebox) 19)))))
+
+  (reject "singleton or rejects linear handle"
+          #rx"if condition: expected Boolean, got [(]Box i32[)]"
+          '((: bad (→ (Boxof i32)))
+            (define (bad) (or (put (ebox) 19)))))
 
   (reject "and rejects an outer linear handle consumed only in the short-circuited rhs"
           #rx"if branches consume different linear bindings"

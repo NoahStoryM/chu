@@ -103,14 +103,12 @@
   (preracket-rule
    (syntax-rules ()
      [(_) #t]
-     [(_ e) e]
      [(_ e1 e2 ...) (if e1 (and e2 ...) #f)])))
 
 (define-syntax or
   (preracket-rule
    (syntax-rules ()
      [(_) #f]
-     [(_ e) e]
      [(_ e1 e2 ...) (if e1 #t (or e2 ...))])))
 
 (define-for-syntax (wasm-module->expr mod)

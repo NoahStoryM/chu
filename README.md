@@ -4,6 +4,8 @@ An experimental linear systems language built in Racket, targeting WebAssembly (
 
 `Chu` explores whether a small, strictly linear core—centered on initialized boxes (`Box T`), empty write-once boxes (`EBox T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
 
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang chu/kernel` → `#lang chu/base` → `#lang chu`) and per-layer operator tables.
+
 ## Context
 
 This repository is the concrete implementation sandbox for the design discussion in `ideal-computing/genesis#20`.
@@ -30,13 +32,17 @@ wat2wasm /tmp/chu-demo.wat -o /tmp/chu-demo.wasm
 wasm-interp /tmp/chu-demo.wasm --run-all-exports
 ```
 
-Requiring a `#lang chu` module from Racket provides `wat` as a string. The
-compiler pipeline runs hygienic expansion (`expand.rkt`), core AST parsing
-(`ast.rkt`), type/kind/linearity checking (`check.rkt`), a single lowering pass
-(`lower.rkt`) producing a shared structured `wasm-module` IR (`wasm-ir.rkt`),
-and pure WAT serialization (`wat.rkt`). Programmatic callers can use `compile-chu` for WAT text, `compile-chu-wasm`
-for the lowered `wasm-module`, or `compile-chu-checked` for the `checked-module`
-from `main.rkt`. An independent source-level evaluator (`eval.rkt`, Path A)
+Requiring a `#lang chu`, `#lang chu/base`, or `#lang chu/kernel` module from
+Racket provides `wat` as a string. All three tiers share a single compiler
+pipeline in `private/`: hygienic expansion (`private/expand.rkt`), core AST
+parsing (`private/ast.rkt`), type/kind/linearity checking (`private/check.rkt`),
+a single lowering pass (`private/lower.rkt`) producing a shared structured
+`wasm-module` IR (`private/wasm-ir.rkt`), and pure WAT serialization
+(`private/wat.rkt`). Programmatic callers can use `compile-chu` for WAT text,
+`compile-chu-wasm` for the lowered `wasm-module`, or `compile-chu-checked` for
+the `checked-module` from `main.rkt` (each accepting an optional `#:tier` of
+`'kernel`, `'base`, or `'main`). An independent source-level evaluator
+(`private/eval.rkt`, Path A)
 interprets `checked-module` directly over an abstract linear heap with dynamic
 ownership and zero-leak checks, using an explicit outcome algebra
 (`eval-ok`, `eval-trap`, `eval-limit`). Because Path A shares front-end
@@ -158,6 +164,10 @@ as hygienic `syntax-rules` prelude macros.
   additive zero `0` with 0 branches (`unreachable`). Each `pat` is either a
   variable binder or an arbitrarily nested irrefutable `struct` pattern
   `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
+- `(match/values expr [(pat ...) body ...+] ...)` (`chu/base` and `chu`) is
+  sequential untagged sugar over `match/values-at` that numbers arms
+  `0, 1, ..., n-1` in source order (for example `[((nil)) ...]` and
+  `[((cons h t)) ...]`), while `match/values-at` remains strictly explicit.
 - `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
   of a nominal `enum` or `struct` (see below).
 

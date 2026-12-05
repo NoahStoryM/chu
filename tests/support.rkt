@@ -9,13 +9,13 @@
          copy-operations copy-kind-program structure-program struct-match-program)
 
 (define (compile-datums forms)
-  (compile-preracket (map (λ (form) (datum->syntax #f form)) forms)))
+  (compile-pre-racket (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define (compile-datums-wasm forms)
-  (compile-preracket-wasm (map (λ (form) (datum->syntax #f form)) forms)))
+  (compile-pre-racket-wasm (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define (compile-datums-checked forms)
-  (compile-preracket-checked (map (λ (form) (datum->syntax #f form)) forms)))
+  (compile-pre-racket-checked (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define-runtime-path demo "../examples/demo.rkt")
 
@@ -29,13 +29,13 @@
 ;; Read the fixture independently of collection installation. Running the file
 ;; with Racket exercises the #lang entry point as well.
 (define (demo-wat)
-  (compile-preracket (read-demo-forms)))
+  (compile-pre-racket (read-demo-forms)))
 
 (define (demo-wasm)
-  (compile-preracket-wasm (read-demo-forms)))
+  (compile-pre-racket-wasm (read-demo-forms)))
 
 (define (demo-checked)
-  (compile-preracket-checked (read-demo-forms)))
+  (compile-pre-racket-checked (read-demo-forms)))
 
 (define polymorphic-program
   '((: box (∀ (t) (→ t (Box t))))

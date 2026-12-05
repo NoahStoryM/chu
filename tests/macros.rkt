@@ -9,21 +9,21 @@
 
 (define-runtime-path language-path "../private/language.rkt")
 
-;; Expand and compile a #lang preracket source string with reader source locations.
-(define (compile-preracket-source source [source-name 'macro-example])
+;; Expand and compile a #lang pre-racket source string with reader source locations.
+(define (compile-pre-racket-source source [source-name 'macro-example])
   (define in (open-input-string source))
   (port-count-lines! in)
   (define first-line (read-line in))
-  (unless (equal? (string-trim first-line) "#lang preracket")
-    (raise-argument-error 'compile-preracket-source "#lang preracket header" first-line))
-  (compile-preracket (port->list (λ (p) (read-syntax source-name p)) in)))
+  (unless (equal? (string-trim first-line) "#lang pre-racket")
+    (raise-argument-error 'compile-pre-racket-source "#lang pre-racket header" first-line))
+  (compile-pre-racket (port->list (λ (p) (read-syntax source-name p)) in)))
 
 (module+ test
   (test-case "Built-in prelude macros handle linear resources and multi-expression bodies"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (: box (∀ (t) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
@@ -52,9 +52,9 @@ SOURCE
 
   (test-case "Local value bindings stay separate from core-form and macro-head namespaces"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (: core-probe (→ i32))
 (define (core-probe) (let ([if #t]) (if if 42 0)))
 
@@ -67,9 +67,9 @@ SOURCE
 
   (test-case "User macro named wat does not collide with the module wat export"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax wat (syntax-rules () [(_) 42]))
 (: probe (→ i32))
 (define (probe) (wat))
@@ -80,9 +80,9 @@ SOURCE
 
   (test-case "Macro hygiene prevents variable capture and separates repeated invocations"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax with-box
   (syntax-rules ()
     [(_ val body)
@@ -111,9 +111,9 @@ SOURCE
 
   (test-case "Nested macros, forward references, ellipses, repeated wildcards, and literals work"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax step
   (syntax-rules ()
     [(_ id rhs) (let ([id rhs]) id)]))
@@ -145,9 +145,9 @@ SOURCE
 
   (test-case "Local bindings shadow syntax-rules literals hygienically"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax pick
   (syntax-rules (yes)
     [(_ yes a b) a]
@@ -167,9 +167,9 @@ SOURCE
     (check-exn
      (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound variable" (exn-message e))))
      (λ ()
-       (compile-preracket-source
+       (compile-pre-racket-source
         #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax leak-ref
   (syntax-rules ()
     [(_) x]))
@@ -190,10 +190,10 @@ SOURCE
                 (and (eq? (syntax-source site) 'macro-example)
                      (= (syntax-line site) expected-line)
                      (= (syntax-column site) expected-col)))))
-       (λ () (compile-preracket-source source))))
+       (λ () (compile-pre-racket-source source))))
     ;; Error inside a macro argument: (i32+ x y) at line 5, column 8 (arg y is Box i32 at col 13).
     (check-location
-     (string-append "#lang preracket\n"
+     (string-append "#lang pre-racket\n"
                     "(define-syntax wrap (syntax-rules () [(_ e) (let ([t e]) t)]))\n"
                     "(: bad (→ i32 (Box i32) i32))\n"
                     "(define (bad x y)\n"
@@ -201,7 +201,7 @@ SOURCE
      5 16 #rx"i32[+] argument 2: expected i32, got [(]Box i32[)]")
     ;; Error inside an improper-list macro argument: unknown at line 5, column 16.
     (check-location
-     (string-append "#lang preracket\n"
+     (string-append "#lang pre-racket\n"
                     "(define-syntax unpack (syntax-rules () [(_ (e . tail)) e]))\n"
                     "(: bad (→ i32))\n"
                     "(define (bad)\n"
@@ -209,7 +209,7 @@ SOURCE
      5 19 #rx"unbound variable")
     ;; Error inside a macro template: leaked EBox introduced by template points to call site (line 5, col 2).
     (check-location
-     (string-append "#lang preracket\n"
+     (string-append "#lang pre-racket\n"
                     "(define-syntax leak-slot (syntax-rules () [(_ v) (let ([eb (ann (ebox) (EBox i32))]) v)]))\n"
                     "(: bad (→ i32 i32))\n"
                     "(define (bad x)\n"
@@ -234,9 +234,9 @@ SOURCE
           (define (f) 0))))))
   (test-case "Prelude absurd and hygienic macros wrapping match/values-at work"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax unwrap-or
   (syntax-rules ()
     [(_ expr fallback)
@@ -261,9 +261,9 @@ SOURCE
 
   (test-case "Hygienic macros can emit inst-at and coexist with define-type"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-type (Option a) (⊕ a 1))
 (define-syntax alloc-box
   (syntax-rules ()
@@ -282,9 +282,9 @@ SOURCE
     (check-regexp-match #rx"call \\$alloc-8" wat))
   (test-case "Hygienic macros wrapping match/values preserve hygiene and nested struct patterns"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (struct false () #:type-name False)
 (struct true () #:type-name True)
 (define-type Bool (⊕ False True))
@@ -317,9 +317,9 @@ SOURCE
 
   (test-case "Hygienic macros wrapping single-value match preserve hygiene and nested struct patterns"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (struct false () #:type-name False)
 (struct true () #:type-name True)
 (define-type Bool (⊕ False True))
@@ -356,9 +356,9 @@ SOURCE
 
   (test-case "Prelude match/box stays hygienic when caller binds val in outer scope, eb, or pattern"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 
 (: outer-val (→ (Box Point) i32))
@@ -388,9 +388,9 @@ SOURCE
 
   (test-case "Hygienic macros wrapping match-let* and match-let*-values preserve hygiene"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 
 (define-syntax with-unboxed-point
@@ -418,9 +418,9 @@ SOURCE
 
   (test-case "Prelude cond supports multi-branch, linear consistency, and hygienic else shadowing"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax classify-sign
   (syntax-rules ()
     [(_ x)
@@ -458,9 +458,9 @@ SOURCE
     (check-exn
      #rx"bad syntax"
      (λ ()
-       (compile-preracket-source
+       (compile-pre-racket-source
         #<<SOURCE
-#lang preracket
+#lang pre-racket
 (: bad (→ i32))
 (define (bad)
   (let ([else #t])
@@ -471,9 +471,9 @@ SOURCE
 
   (test-case "define-syntax-rule supports hygiene, forward references, and rejects malformed forms"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (define-syntax-rule (add-with-box x body)
   (let ([tmp (put (ebox) x)])
     (match-let*-values ([(eb v) (take tmp)]
@@ -502,9 +502,9 @@ SOURCE
 
   (test-case "Prelude not, and, and or work across 0, 1, and multi-arg clauses"
     (define wat
-      (compile-preracket-source
+      (compile-pre-racket-source
        #<<SOURCE
-#lang preracket
+#lang pre-racket
 (: probe (→ i32))
 (define (probe)
   (if (and (and)

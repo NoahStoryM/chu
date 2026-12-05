@@ -69,10 +69,10 @@ also written `(⊕)`), and unboxed n-ary additive sums (`(⊕ T0 T1 ... Tn-1)`),
 occupying `sum(slots(Fi))`, `0`, and `1 + max_i slots(Ti)` `i32` slots on the
 Wasm stack, respectively.
 
-Types support both compact mathematical notation (`→`, `⊗`, `1`, `⊕`, `0`, `∀`)
-and Typed Racket–aligned spellings (`->`, `Values`, `Void`, `Nothing`, `Boxof`,
-`Empty-Boxof`, `All`), normalizing to the same canonical internal representation across
-all tiers (including `pre-racket/kernel`):
+Types support both compact mathematical notation (`→`, `⊗`, `1`, `⊕` / `⊎`, `0`, `∀`)
+and Typed Racket–aligned ASCII spellings (`->`, `Values`, `Void`, `U`, `Nothing`,
+`Boxof`, `Empty-Boxof`, `All`), normalizing to the same canonical internal
+representation across all tiers (including `pre-racket/kernel`):
 
 | Typed Racket–Aligned | Mathematical / Canonical | Meaning |
 | :--- | :--- | :--- |
@@ -81,6 +81,7 @@ all tiers (including `pre-racket/kernel`):
 | `(Boxof T)` | `(Box T)` | Linear initialized heap box handle |
 | `(Empty-Boxof T)` | `(EBox T)` | Linear empty write-once heap box handle |
 | `(Values A B ...)` | `(⊗ A B ...)` | Multi-value channel (`(Values)` ≡ `1`, `(Values T)` ≡ `T`) |
+| `(U A B ...)` | `(⊕ A B ...)` / `(⊎ A B ...)` | Tagged, ordered, non-flattening disjoint union (`(U)` ≡ `0`, `(U T)` ≡ `T`; unlike Typed Racket's untagged set union `∪`) |
 | `Void` | `1` | **0 return values** `(Values)` (note: unlike Racket's 1-value `(void)`) |
 | `Nothing` | `0` | Uninhabited bottom type / empty sum `(⊕)` |
 
@@ -248,14 +249,15 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,
 `match/values`, `match/values-at`, and `match/enum` bodies desugar like `begin`.
 
-### Unboxed Additive Sums (`⊕`) and Additive Zero (`0` / `Nothing`)
+### Unboxed Disjoint Unions (`⊕` / `⊎` / `U`) and Additive Zero (`0` / `Nothing`)
 
 - `0` (also written `Nothing` or `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
   constructor, distinct from `1` / `Void` / `(values)`). Eliminating `e : 0` via
   `(match/values-at e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
   vacuously satisfied on that path.
-- `(⊕ T)` normalizes to `T` (tagless 1-ary sum).
+- `(⊕ T)` (also written `(⊎ T)` or `(U T)`) normalizes to `T` (tagless 1-ary sum).
+- Unlike Typed Racket's untagged set union `∪`, `(U A B ...)` is a **tagged disjoint union** (`⊕` / `⊎`): `(U i32 i32)` has two distinct arms (tags `0` and `1`), `(U A B)` is distinct from `(U B A)`, and `(U 1 1)` normalizes to `2`.
 - `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
   `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
   reorders `0` arms—so `0` / `Nothing` acts as uninhabited tag padding for sparse custom tag
@@ -278,7 +280,7 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 ;; Zero-field nominal structs + unboxed sum (distinct from built-in Boolean)
 (struct off () #:type-name Off)
 (struct on () #:type-name On)
-(define-type Switch (⊕ Off On))
+(define-type Switch (U Off On))
 
 (: switch->i32 (-> Switch i32))
 (define (switch->i32 s)
@@ -288,7 +290,7 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 
 (struct nil () #:type-name Nil)
 (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
-(define-type (Listof a) (Boxof (⊕ Nil (Cons a))))
+(define-type (Listof a) (Boxof (U Nil (Cons a))))
 
 (: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
@@ -304,7 +306,7 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 `inst-at`, `Box`/`EBox`, `⊗`, `⊕`, `struct` fields, and `enum` variants):
 
 - Nullary: `(define-type Int i32)`
-- Parameterized: `(define-type (Option a) (⊕ a Void))`
+- Parameterized: `(struct false () #:type-name False)` with `(define-type (Option a) (U a False))`
 - Aliases may reference each other in any order and mutually reference nominal
   `struct`/`enum` types (e.g., `(define-type (Listof a) (Boxof (List-Node a)))`
   with `(enum (a) List-Node (null) (cons a (Listof a)))`), while direct or

@@ -51,7 +51,7 @@
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof Struct Values Void Nothing
+      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof Struct Values U ⊎ Void Nothing
                    → -> ⊸ ∀ All Type Word Copy void not ebox debox put take swap peek
                    i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
                    s32shr s32< s32<= s32> s32>=
@@ -454,9 +454,9 @@
        ['() '1]
        [(list single) single]
        [_ `(⊗ ,@flat)])]
-    [`(⊕) '0]
-    [`(⊕ ,single) (norm single)]
-    [`(⊕ ,arms ...)
+    [`(,head) #:when (memq head '(⊕ ⊎ U)) '0]
+    [`(,head ,single) #:when (memq head '(⊕ ⊎ U)) (norm single)]
+    [`(,head ,arms ...) #:when (memq head '(⊕ ⊎ U))
      (define normalized-arms (map norm arms))
      (if (andmap (λ (arm) (eq? arm '1)) normalized-arms)
          (length normalized-arms)

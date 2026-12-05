@@ -282,6 +282,147 @@
     (: alloc-8-probe (⊸ i32))
     (define (alloc-8-probe) (hold-8 138))))
 
+
+(define stack-struct-interop-program
+  '((struct false () #:type-name False)
+    (struct true () #:type-name True)
+    (struct nil () #:type-name Nil)
+    (define-type Bool (⊕ False True))
+    (struct ascii ([code : i32]) #:type-name ASCII)
+    (struct owner ([ptr : (Box i32)]) #:type-name Owner)
+    (struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+
+    (: bool->i32 (⊸ Bool i32))
+    (define (bool->i32 b)
+      (match/values-at b
+        [(0 _f) 0]
+        [(1 _t) 1]))
+
+    (: keep-copy (∀ ([t : Copy]) (⊸ t (⊗ t t))))
+    (define (keep-copy x) (values x x))
+
+    (: keep-word (∀ (t) (⊸ t t)))
+    (define (keep-word x) x)
+
+    (: free-then-nil (⊸ (EBox i32) Nil))
+    (define (free-then-nil eb)
+      (begin (debox eb) (nil-pack)))
+
+    (: bool-and-word-probe (⊸ (⊗ i32 i32 i32)))
+    (define (bool-and-word-probe)
+      (let*-values ([(b0) (bool->i32 (values-at 0 (false-pack)))]
+                    [(b1) (bool->i32 (values-at 1 (true-pack)))]
+                    [(a1 a2) (keep-copy (ascii-pack 65))]
+                    [(c1) (ascii-unpack (keep-word a1))]
+                    [(c2) (ascii-unpack a2)]
+                    [(o) (keep-word (owner-pack (put (ebox) 9)))]
+                    [(ob) (owner-unpack o)]
+                    [(eb ov) (take ob)])
+        (debox eb)
+        (values (+ b0 b1) (+ c1 c2) ov)))
+
+    (: box-point-interop-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (define (box-point-interop-probe)
+      ;; Path 1: created via legacy (point 10 20), consumed via generic peek/swap/take + unpack.
+      (let*-values ([(p1) (point 10 20)]
+                    [(p1 peeked) (peek p1)]
+                    [(px py) (point-unpack peeked)]
+                    [(p1 old) (swap p1 (point-pack 30 40))]
+                    [(ox oy) (point-unpack old)]
+                    [(eb1 final) (take p1)]
+                    [(fx fy) (point-unpack final)]
+                    ;; Path 2: created via generic (put (ebox) (point-pack ...)), used via legacy field ops + match.
+                    [(p2) (put (ebox) (point-pack 3 4))]
+                    [(p2 rx) (point-x p2)]
+                    [(p2) (point-set-x p2 7)]
+                    [(p2 old-y) (point-swap-y p2 8)]
+                    [(mx my) (match [eb2 p2]
+                               [(point x y)
+                                (let*-values ([(p3) (point-put eb2 (+ x 1) (+ y 2))]
+                                              [(eb3 t1 t2) (point-take p3)])
+                                  (debox eb3)
+                                  (values t1 t2))])])
+        (debox eb1)
+        (values (+ px py) (+ ox oy) (+ fx fy) (+ rx (+ old-y (+ mx my))))))
+
+    (: nil-and-side-effect-probe (⊸ i32))
+    (define (nil-and-side-effect-probe)
+      (let*-values ([(e1) (ann (ebox) (EBox i32))]
+                    [(e2) (ann (ebox) (EBox i32))]
+                    [(e3) (ann (ebox) (EBox i32))]
+                    ;; 0-slot side-effecting expressions passed to nil-unpack, put, and segment-pack.
+                    [() (nil-unpack (free-then-nil e1))]
+                    [(nb) (put (ebox) (free-then-nil e2))]
+                    [(neb) (nil-take nb)]
+                    [(nb2) (nil)]
+                    [(neb2 _n) (take nb2)]
+                    [(seg) (segment-pack (free-then-nil e3) (point-pack 1 2) (point-pack 5 6))]
+                    [(sb) (put (ebox) seg)]
+                    [(sb _t) (segment-tag sb)]
+                    [(sb s0) (segment-start sb)]
+                    [(s0x s0y) (point-unpack s0)]
+                    [(sb) (segment-set-end sb (point-pack 10 20))]
+                    [(sb old-start) (segment-swap-start sb (point-pack 3 4))]
+                    [(osx osy) (point-unpack old-start)]
+                    [(sb e0) (segment-end sb)]
+                    [(e0x e0y) (point-unpack e0)]
+                    [(mt) (match [seb sb]
+                            [(segment _tag st en)
+                             (let*-values ([(sx sy) (point-unpack st)]
+                                           [(ex ey) (point-unpack en)])
+                               (debox seb)
+                               (+ sx (+ sy (+ ex ey))))])])
+        (debox neb)
+        (debox neb2)
+        (+ s0x (+ s0y (+ osx (+ osy (+ e0x (+ e0y mt))))))))))
+
+(define boxed-listof-program
+  '((struct nil () #:type-name Nil)
+    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+    (: mk-nil (∀ (a) (⊸ (Listof a))))
+    (define (mk-nil)
+      (put (ebox) (values-at 0 (nil-pack))))
+
+    (: mk-cons (∀ (a) (⊸ a (Listof a) (Listof a))))
+    (define (mk-cons x xs)
+      (put (ebox) (values-at 1 (cons-pack x xs))))
+
+    (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+    (define (rev-onto xs acc)
+      (let-values ([(eb node) (take xs)])
+        (match/values-at node
+          [(0 _n)
+           (debox eb)
+           acc]
+          [(1 cell)
+           (let-values ([(h t) (cons-unpack cell)])
+             (rev-onto t (put eb (values-at 1 (cons-pack h acc)))))])))
+
+    (: fold-digits (⊸ (Listof i32) i32 i32 (⊗ i32 i32)))
+    (define (fold-digits xs acc len)
+      (let-values ([(eb node) (take xs)])
+        (match/values-at node
+          [(0 _n)
+           (debox eb)
+           (values acc len)]
+          [(1 cell)
+           (let*-values ([(h t) (cons-unpack cell)])
+             (debox eb)
+             (fold-digits t (+ (+ (+ acc acc) (+ (+ acc acc) (+ acc acc)))
+                               (+ (+ acc acc) (+ (+ acc acc) h)))
+                          (+ len 1)))])))
+
+    (: rev-onto-probe (⊸ (⊗ i32 i32)))
+    (define (rev-onto-probe)
+      ;; rev-onto [2, 5, 9] [7] -> [9, 5, 2, 7] => weighted digits 9527, length 4.
+      (let* ([xs (mk-cons 2 (mk-cons 5 (mk-cons 9 (mk-nil))))]
+             [ys (mk-cons 7 (mk-nil))]
+             [zs (rev-onto xs ys)])
+        (fold-digits zs 0 0)))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -354,6 +495,12 @@ SOURCE
     (check-equal? (eval-chu-exports (compile-datums-checked fresh-instance-budget-program))
                   `(("alloc-12-probe" . ,(eval-ok '(12)))
                     ("alloc-8-probe" . ,(eval-ok '(8)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked stack-struct-interop-program))
+                  `(("bool-and-word-probe" . ,(eval-ok '(1 130 9)))
+                    ("box-point-interop-probe" . ,(eval-ok '(30 30 70 25)))
+                    ("nil-and-side-effect-probe" . ,(eval-ok '(73)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked boxed-listof-program))
+                  `(("rev-onto-probe" . ,(eval-ok '(9527 4)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -519,6 +666,8 @@ SOURCE
              (cons "alias-fin-diff-program" (compile-datums-checked alias-fin-diff-program))
              (cons "wrapping-i32-diff-program" (compile-datums-checked wrapping-i32-diff-program))
              (cons "fresh-instance-budget-program" (compile-datums-checked fresh-instance-budget-program))
+             (cons "stack-struct-interop-program" (compile-datums-checked stack-struct-interop-program))
+             (cons "boxed-listof-program" (compile-datums-checked boxed-listof-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])
@@ -582,12 +731,12 @@ SOURCE
                 y)))))
        ;; Mutate point-y's byte offset from 4 to 0 while keeping declaration field-index = 1.
        (match-define (checked-module defs ops variants results dead) checked)
-       (match-define (nominal-operation scheme action storage _offset tag field-index vname)
+       (match-define (nominal-operation scheme action storage _offset tag field-index vname fslots)
          (hash-ref ops 'point-y))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'point-y
-                   (nominal-operation scheme action storage 0 tag field-index vname)))
+                   (nominal-operation scheme action storage 0 tag field-index vname fslots)))
        (define mutated-checked (checked-module defs mutated-ops variants results dead))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)
@@ -607,12 +756,12 @@ SOURCE
                 [(second y) (debox eb) 11])))))
        ;; Mutate first's physical Wasm tag from 0 to 1 while keeping declaration variant-name = 'first.
        (match-define (checked-module defs ops variants results dead) checked)
-       (match-define (nominal-operation scheme action storage offset _tag field-index vname)
+       (match-define (nominal-operation scheme action storage offset _tag field-index vname fslots)
          (hash-ref ops 'first))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'first
-                   (nominal-operation scheme action storage offset 1 field-index vname)))
+                   (nominal-operation scheme action storage offset 1 field-index vname fslots)))
        (define mutated-checked (checked-module defs mutated-ops variants results dead))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)

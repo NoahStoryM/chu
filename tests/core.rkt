@@ -2220,4 +2220,104 @@
             (define (bad p)
               (match/box [eb p] [(point x y)]))))
 
+  ;; --- match-let* and match-let*-values prelude macros ---
+
+  (test-case "match-let* handles empty, sequential, nested struct, linear field, and multi-expression bodies"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct nil () #:type-name Nil)
+          (struct point ([x : i32] [y : i32]) #:type-name Point)
+          (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+          (struct owner ([ptr : (Box i32)]) #:type-name Owner)
+
+          (: empty-clauses (⊸ i32))
+          (define (empty-clauses)
+            (match-let* ()
+              (values)
+              42))
+
+          (: nested-and-sequential (⊸ Segment Owner i32))
+          (define (nested-and-sequential seg own)
+            (match-let* ([(segment (nil) (point x y) end) seg]
+                         [(point ex ey) end]
+                         [(owner b) own])
+              (values)
+              (let*-values ([(eb v) (take b)])
+                (debox eb)
+                (+ (+ x y) (+ (+ ex ey) v))))))))))
+
+  (test-case "match-let*-values destructures multi-value take, 0-value clauses, and sequential dependencies"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct point ([x : i32] [y : i32]) #:type-name Point)
+          (: box-point-sum (⊸ (Box Point) i32))
+          (define (box-point-sum p)
+            (match-let*-values ([(eb (point x y)) (take p)]
+                                [() (debox eb)]
+                                [(sum diff) (values (+ x y) (- y x))])
+              (+ sum diff))))))))
+
+  (reject "match-let* rejects refutable multi-arm ⊕ as non-exhaustive"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ Bool i32))
+            (define (bad b)
+              (match-let* ([(false) b]) 0))))
+
+  (reject "match-let*-values rejects refutable multi-arm ⊕ as non-exhaustive"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ Bool i32))
+            (define (bad b)
+              (match-let*-values ([((false)) b]) 0))))
+
+  (reject "match-let* rejects wrong struct constructor"
+          #rx"match/values-at pattern other: expected Other, got Point"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (struct other ([a : i32] [b : i32]) #:type-name Other)
+            (: bad (⊸ Point i32))
+            (define (bad p)
+              (match-let* ([(other a b) p]) (+ a b)))))
+
+  (reject "match-let* rejects duplicate leaf binders within a pattern"
+          #rx"duplicate binding: x"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point i32))
+            (define (bad p)
+              (match-let* ([(point x x) p]) x))))
+
+  (reject "match-let*-values rejects duplicate leaf binders across pattern elements"
+          #rx"duplicate binding: x"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ (Box Point) i32))
+            (define (bad p)
+              (match-let*-values ([(x (point x y)) (take p)])
+                (debox x)
+                y))))
+
+  (reject "match-let* rejects missing body expression"
+          #rx"bad syntax"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ Point i32))
+            (define (bad p)
+              (match-let* ([(point x y) p])))))
+
+  (reject "match-let*-values rejects missing body expression"
+          #rx"bad syntax"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ (Box Point) i32))
+            (define (bad p)
+              (match-let*-values ([(eb (point x y)) (take p)])))))
+
+  (for ([kw (in-list '(match-let* match-let*-values))])
+    (reject (format "~a is reserved as a function name" kw)
+            #rx"reserved function name"
+            `((: ,kw (⊸ i32)) (define (,kw) 0))))
+
 )

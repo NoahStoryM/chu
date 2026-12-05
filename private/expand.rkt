@@ -139,12 +139,12 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if ann match match/box match/enum values-at match/values match/values-at inst-at
+            #:datum-literals (let-values values if ann match match/box match/enum match-let* match-let*-values values-at match/values match/values-at inst-at
                                begin let let* let*-values absurd define-syntax syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd match match/box match/values define-syntax syntax-rules)))
+                               '(begin let let* let*-values absurd match match/box match-let* match-let*-values match/values define-syntax syntax-rules)))
              (raise-syntax-error 'chu
                                  (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu"
                                          (syntax-e #'kw))

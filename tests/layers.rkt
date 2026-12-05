@@ -114,7 +114,14 @@ SOURCE
     (match/box [eb bp]
       [(point x y) (debox eb) (+ val (+ x y))])))
 
-(: base-probe (⊸ (⊗ i32 i32 i32 i32)))
+(: sum-via-match-let (⊸ (Box Point) i32))
+(define (sum-via-match-let bp)
+  (match-let*-values ([(eb (point x y)) (take bp)]
+                      [() (debox eb)])
+    (match-let* ([(point a b) (point x y)])
+      (+ a b))))
+
+(: base-probe (⊸ (⊗ i32 i32 i32 i32 i32)))
 (define (base-probe)
   (let*-values ([(p) (point-put (ebox) 3 4)]
                 [(p old-x) (point-swap-x p 10)]
@@ -131,7 +138,8 @@ SOURCE
             (+ v1 (+ v2 v3))
             (+ (bool->i32 (values-at 1 (true)))
                (fin->i32 (values-at 2)))
-            (sum-boxed-point (put (ebox) (point 11 21))))))
+            (sum-boxed-point (put (ebox) (point 11 21)))
+            (sum-via-match-let (put (ebox) (point 19 23))))))
 SOURCE
   )
 
@@ -202,6 +210,10 @@ SOURCE
                    "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ p i32))\n(define (f v) (match v [(p x) x]))")
     (reject-kernel "match/box in kernel" #rx"match/box is not available in chu/kernel"
                    "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match/box [eb b] [(p x) (debox eb) x]))")
+    (reject-kernel "match-let* in kernel" #rx"match-let[*] is not available in chu/kernel"
+                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ p i32))\n(define (f v) (match-let* ([(p x) v]) x))")
+    (reject-kernel "match-let*-values in kernel" #rx"match-let[*]-values is not available in chu/kernel"
+                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match-let*-values ([(eb (p x)) (take b)]) (debox eb) x))")
     (reject-kernel "match/enum in kernel" #rx"match/enum is not available in chu/kernel"
                    "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match/enum [eb b] [(p x) (debox eb) x]))"))
 
@@ -210,7 +222,7 @@ SOURCE
     (check-regexp-match #rx"export \"base-probe\"" wat)
     (when (and wat2wasm wasm-interp)
       (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
-                    '("base-probe() => i32:43, i32:183, i32:31, i32:42"))))
+                    '("base-probe() => i32:43, i32:183, i32:31, i32:42, i32:42"))))
 
   (test-case "#lang chu/base rejects enum and match/enum with clear tier diagnostics"
     (define (reject-base label pattern source)

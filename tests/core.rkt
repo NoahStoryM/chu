@@ -178,7 +178,7 @@
                   (layout 12 4 '(0 4 8))))
 
   (test-case "All type keywords are reserved as quantifier names"
-    (for ([name (in-list '(i32 Boolean Box Boxof EBox Empty-Boxof Struct Values Void Nothing struct enum match values let-values let*-values ⊗ → -> ⊸ ∀ All Type Word Copy))])
+    (for ([name (in-list '(i32 Boolean Box Boxof EBox Empty-Boxof Struct Values U ⊎ Void Nothing struct enum match values let-values let*-values ⊗ → -> ⊸ ∀ All Type Word Copy))])
       (check-exn #rx"reserved type name"
                  (λ () (normalize-scheme #`(∀ (#,name) (→ i32)))))))
 
@@ -2599,13 +2599,24 @@
     (check-equal? (normalize-stack-type #'(Values)) '1)
     (check-equal? (normalize-stack-type #'(Values i32)) 'i32)
     (check-equal? (normalize-stack-type #'(Values i32 Boolean)) '(⊗ i32 Boolean))
+    (check-equal? (normalize-stack-type #'(U)) '0)
+    (check-equal? (normalize-stack-type #'(⊎)) '0)
+    (check-equal? (normalize-stack-type #'(U i32)) 'i32)
+    (check-equal? (normalize-stack-type #'(⊎ i32)) 'i32)
+    (check-equal? (normalize-stack-type #'(U 1 1)) 2)
+    (check-equal? (normalize-stack-type #'(⊎ 1 1)) 2)
+    (check-equal? (normalize-stack-type #'(U i32 i32)) '(⊕ i32 i32))
+    (check-equal? (normalize-stack-type #'(⊎ i32 Boolean)) '(⊕ i32 Boolean))
+    (check-equal? (normalize-stack-type #'(U (U i32 1) i32)) '(⊕ (⊕ i32 1) i32))
     (check-equal? (normalize-stack-type #'(Boxof i32)) '(Box i32))
     (check-equal? (normalize-stack-type #'(Empty-Boxof i32)) '(EBox i32))
     (check-equal? (normalize-scheme #'(All (t) (-> t (Boxof t))))
                   (normalize-scheme #'(∀ (t) (→ t (Box t)))))
     (check-equal? (normalize-signature #'(-> (Empty-Boxof Void) Void))
                   (normalize-signature #'(→ (EBox 1) 1)))
-    (check-equal? (normalize-signature #'(-> (⊕ Nothing i32) (Values i32 i32)))
+    (check-equal? (normalize-signature #'(-> (U Nothing i32) (Values i32 i32)))
+                  (normalize-signature #'(→ (⊕ 0 i32) (⊗ i32 i32))))
+    (check-equal? (normalize-signature #'(-> (⊎ Nothing i32) (Values i32 i32)))
                   (normalize-signature #'(→ (⊕ 0 i32) (⊗ i32 i32))))
 
     (define wat
@@ -2619,7 +2630,7 @@
            (match-let*-values ([(eb v) (take b)])
              (free-empty eb)
              v))
-         (: unwrap-live (-> (⊕ Nothing i32) i32))
+         (: unwrap-live (-> (U Nothing i32) i32))
          (define (unwrap-live s)
            (match s [n n]))
          (: tr-probe (-> (Values i32 i32)))
@@ -2634,7 +2645,7 @@
           '((: bad (⊸ i32 i32))
             (define (bad x) x)))
 
-  (for ([bad-type-name (in-list '(Boxof Empty-Boxof Values Void Nothing All → -> ⊸))])
+  (for ([bad-type-name (in-list '(Boxof Empty-Boxof Values U ⊎ Void Nothing All → -> ⊸))])
     (reject (format "~a is reserved as a type alias name" bad-type-name)
             #rx"reserved type name"
             `((define-type ,bad-type-name i32))))

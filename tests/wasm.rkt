@@ -6,8 +6,8 @@
          racket/string
          racket/system
          rackunit
-         "../wasm-ir.rkt"
-         "../wat.rkt"
+         "../private/wasm-ir.rkt"
+         "../private/wat.rkt"
          "support.rkt"
          "enum-programs.rkt")
 

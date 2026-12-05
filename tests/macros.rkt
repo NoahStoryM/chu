@@ -7,7 +7,7 @@
          "../main.rkt"
          "support.rkt")
 
-(define-runtime-path language-path "../language.rkt")
+(define-runtime-path language-path "../private/language.rkt")
 
 ;; Expand and compile a #lang chu source string with reader source locations.
 (define (compile-chu-source source [source-name 'macro-example])
@@ -280,4 +280,40 @@ SOURCE
        ))
     (check-regexp-match #rx"probe" wat)
     (check-regexp-match #rx"call \\$alloc-8" wat))
+
+  (test-case "Hygienic macros wrapping match/values preserve hygiene and nested struct patterns"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(struct false () #:type-name False)
+(struct true () #:type-name True)
+(define-type Bool (⊕ False True))
+(struct point ([x : i32] [y : i32]) #:type-name Point)
+
+(define-syntax if-bool
+  (syntax-rules ()
+    [(_ b then-e else-e)
+     (match/values b
+       [((false)) else-e]
+       [((true)) then-e])]))
+
+(define-syntax with-point
+  (syntax-rules ()
+    [(_ p-expr px body)
+     (match/values p-expr
+       [((point px tmp)) (+ body tmp)])]))
+
+(: probe (⊸ i32))
+(define (probe)
+  (let ([tmp 100])
+    (+ tmp
+       (if-bool (ann (values-at 1 (true)) Bool)
+                (with-point (point 10 20) x (+ x 5))
+                0))))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat)
+    (check-regexp-match #rx"br_table" wat))
+
 )

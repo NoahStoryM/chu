@@ -1,12 +1,12 @@
 #lang racket/base
 
 (require rackunit
-         "../ast.rkt"
-         "../check.rkt"
-         "../lower.rkt"
+         "../private/ast.rkt"
+         "../private/check.rkt"
+         "../private/lower.rkt"
          "../main.rkt"
-         "../wasm-ir.rkt"
-         "../wat.rkt"
+         "../private/wasm-ir.rkt"
+         "../private/wat.rkt"
          "support.rkt")
 
 (module+ test

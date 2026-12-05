@@ -303,13 +303,21 @@
             (define expr-types (hash-ref results expr))
             (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
             (define result (if dead-result? '() (result-clause expr-types type-names)))
+            (define (bind-pattern-locals pat group type env)
+              (match pat
+                [(? binding?) (hash-set env pat group)]
+                [(struct-pattern _ sub-pats _)
+                 (define sub-types (nominal-instantiated-fields (car type) (cdr type)))
+                 (define sub-groups (slice-locals group sub-types))
+                 (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
+                   (bind-pattern-locals sp sg st env))]))
             (define (lower-arm arm arm-type)
               (match-define (variant-arm _ binders body _) arm)
               (define field-types (unpack-channel-type arm-type))
               (define groups (slice-locals payload-locals field-types))
               (define arm-env
-                (for/fold ([env env]) ([binder (in-list binders)] [group (in-list groups)])
-                  (hash-set env binder group)))
+                (for/fold ([env env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
+                  (bind-pattern-locals pat group ft env)))
               (lower body arm-env))
             (define inner `((local.get ,tag-local) (br_table ,@arm-labels ,trap-label)))
             (define dispatched
@@ -331,9 +339,17 @@
        (define groups
          (for/list ([type (in-list scrutinee-types)])
            (new-locals! (type-slots type type-names))))
+       (define (bind-pattern-locals pat group type env)
+         (match pat
+           [(? binding?) (hash-set env pat group)]
+           [(struct-pattern _ sub-pats _)
+            (define sub-types (nominal-instantiated-fields (car type) (cdr type)))
+            (define sub-groups (slice-locals group sub-types))
+            (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
+              (bind-pattern-locals sp sg st env))]))
        (define arm-env
-         (for/fold ([env env]) ([binder (in-list binders)] [group (in-list groups)])
-           (hash-set env binder group)))
+         (for/fold ([env env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list scrutinee-types)])
+           (bind-pattern-locals pat group ft env)))
        (append scrutinee-code (local-sets (append* groups)) (lower body arm-env))]))
 
   (define (store-fields offsets allocation [tag #f])

@@ -376,11 +376,37 @@
                                   (format "non-exhaustive match/values-at; missing tag(s): ~a"
                                           (string-join missing ", "))
                                   source))
+            (define (bind-pattern pat type env)
+              (match pat
+                [(? binding?) (hash-set env pat type)]
+                [(struct-pattern ctor sub-pats pat-source)
+                 (define op (hash-ref operations ctor #f))
+                 (unless (and op (eq? (nominal-operation-action op) 'pack))
+                   (raise-syntax-error 'chu
+                                       (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
+                                       pat-source))
+                 (define-values (_bs arrow) (scheme-parts (nominal-operation-scheme op)))
+                 (define-values (_ins outs) (signature-parts arrow))
+                 (define expected-head (car (car outs)))
+                 (define resolved (resolve type))
+                 (unless (and (pair? resolved) (eq? (car resolved) expected-head))
+                   (raise-syntax-error 'chu
+                                       (format "match/values-at pattern ~a expects ~a, got ~s"
+                                               ctor (nominal-name expected-head) (type-datum resolved))
+                                       pat-source))
+                 (define field-types (nominal-instantiated-fields expected-head (cdr resolved)))
+                 (unless (= (length sub-pats) (length field-types))
+                   (raise-syntax-error 'chu
+                                       (format "struct pattern ~a requires ~a field(s), got ~a"
+                                               ctor (length field-types) (length sub-pats))
+                                       pat-source))
+                 (for/fold ([env env]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
+                   (bind-pattern sp ft env))]))
             (define merged
               (for/fold ([branch-expected #f]) ([arm (in-list arms)] [types (in-list inputs)])
                 (define branch-env
-                  (for/fold ([env env]) ([binder (in-list (variant-arm-binders arm))] [type (in-list types)])
-                    (hash-set env binder type)))
+                  (for/fold ([env env]) ([pat (in-list (variant-arm-binders arm))] [type (in-list types)])
+                    (bind-pattern pat type env)))
                 (define arm-body (variant-arm-body arm))
                 (define target (combine-expected branch-expected expected))
                 (define actual (infer arm-body branch-env target reachable?))
@@ -414,9 +440,35 @@
                              (format "match/values-at tag 0 requires ~a field binding(s), got ~a"
                                      (length resolved-types) (length binders))
                              arm-source))
+       (define (bind-pattern pat type env)
+         (match pat
+           [(? binding?) (hash-set env pat type)]
+           [(struct-pattern ctor sub-pats pat-source)
+            (define op (hash-ref operations ctor #f))
+            (unless (and op (eq? (nominal-operation-action op) 'pack))
+              (raise-syntax-error 'chu
+                                  (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
+                                  pat-source))
+            (define-values (_bs arrow) (scheme-parts (nominal-operation-scheme op)))
+            (define-values (_ins outs) (signature-parts arrow))
+            (define expected-head (car (car outs)))
+            (define resolved (resolve type))
+            (unless (and (pair? resolved) (eq? (car resolved) expected-head))
+              (raise-syntax-error 'chu
+                                  (format "match/values-at pattern ~a expects ~a, got ~s"
+                                          ctor (nominal-name expected-head) (type-datum resolved))
+                                  pat-source))
+            (define field-types (nominal-instantiated-fields expected-head (cdr resolved)))
+            (unless (= (length sub-pats) (length field-types))
+              (raise-syntax-error 'chu
+                                  (format "struct pattern ~a requires ~a field(s), got ~a"
+                                          ctor (length field-types) (length sub-pats))
+                                  pat-source))
+            (for/fold ([env env]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
+              (bind-pattern sp ft env))]))
        (define branch-env
-         (for/fold ([env env]) ([binder (in-list binders)] [type (in-list resolved-types)])
-           (hash-set env binder type)))
+         (for/fold ([env env]) ([pat (in-list binders)] [type (in-list resolved-types)])
+           (bind-pattern pat type env)))
        (define res (infer arm-body branch-env expected reachable?))
        (cond
          [(dead-expr? arm-body)
@@ -920,9 +972,20 @@
                         [`((⊕ ,sum-arms ...)) (unpack-channel-type (list-ref sum-arms tag))]
                         [(list (? exact-nonnegative-integer?)) '()]
                         [ts ts]))
-                    (define after-body (use body (available-add after-scrutinee binders field-types)))
+                    (define (flatten-pattern-leaves pats types)
+                      (append*
+                       (for/list ([pat (in-list pats)] [type (in-list types)])
+                         (match pat
+                           [(? binding?) (list (cons pat type))]
+                           [(struct-pattern _ sub-pats _)
+                            (define sub-types (nominal-instantiated-fields (car type) (cdr type)))
+                            (flatten-pattern-leaves sub-pats sub-types)]))))
+                    (define leaf-pairs (flatten-pattern-leaves binders field-types))
+                    (define leaf-binders (map car leaf-pairs))
+                    (define leaf-types (map cdr leaf-pairs))
+                    (define after-body (use body (available-add after-scrutinee leaf-binders leaf-types)))
                     (unless (dead? after-body)
-                      (check-exit after-body binders))
+                      (check-exit after-body leaf-binders))
                     (cons after-body arm-source)))
                 (merge-arms arm-states "match/values-at branches consume different outer linear bindings")])]
             [`(let-values ,binders ,rhs ,body)

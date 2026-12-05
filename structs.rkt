@@ -244,13 +244,12 @@
   (define type-names (map car bindings))
   (define field-types (map cdr fields))
   (define (operation-name suffix) (suffix-name ctor suffix))
-  ;; Existing heap operations (unchanged semantics).
-  (register! ctor 'construct field-types (list box) #:variant-name ctor)
+  ;; Stack constructor and unpack: bare <ctor> constructs S, <ctor>->values unpacks S.
+  (register! ctor 'pack field-types (list object) #:variant-name ctor)
+  (register! (string->symbol (format "~a->values" ctor)) 'unpack (list object) field-types #:variant-name ctor)
+  ;; Explicit heap operations on Box S / EBox S.
   (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
   (register! (operation-name "take") 'take (list box) (cons ebox field-types))
-  ;; New explicit stack operations: <ctor>-pack and <ctor>-unpack.
-  (register! (operation-name "pack") 'pack field-types (list object) #:variant-name ctor)
-  (register! (operation-name "unpack") 'unpack (list object) field-types #:variant-name ctor)
   ;; Field-level operations using prefix-sum byte offsets and slot counts.
   (define field-offset-groups (struct-field-slot-offsets field-types type-names))
   (for ([field (in-list fields)] [offsets (in-list field-offset-groups)] [idx (in-naturals)])

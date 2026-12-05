@@ -332,6 +332,16 @@
             (eval-expr (match-arm-body arm) arm-env)]
            [_ (trap! 'arity)])]
         [`(match/values-at ,scrutinee ,arms)
+         (define (bind-pattern-val pat val e)
+           (match pat
+             [(? binding?) (hash-set e pat val)]
+             [(struct-pattern ctor sub-pats _)
+              (match val
+                [(struct-val vname fields)
+                 #:when (and (eq? vname ctor) (= (length fields) (length sub-pats)))
+                 (for/fold ([e e]) ([sp (in-list sub-pats)] [fv (in-list fields)])
+                   (bind-pattern-val sp fv e))]
+                [_ (trap! 'ownership)])]))
          (define svals (eval-expr scrutinee env))
          (cond
            [(null? arms) (trap! 'unreachable)]
@@ -339,19 +349,19 @@
             (match-define (sum-val tag payload-vals) (car svals))
             (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) arms))
             (unless arm (trap! 'unreachable))
-            (define binders (variant-arm-binders arm))
-            (unless (= (length binders) (length payload-vals)) (trap! 'arity))
+            (define pats (variant-arm-binders arm))
+            (unless (= (length pats) (length payload-vals)) (trap! 'arity))
             (define arm-env
-              (for/fold ([e env]) ([binder (in-list binders)] [val (in-list payload-vals)])
-                (hash-set e binder val)))
+              (for/fold ([e env]) ([pat (in-list pats)] [val (in-list payload-vals)])
+                (bind-pattern-val pat val e)))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
             (define arm (car arms))
-            (define binders (variant-arm-binders arm))
-            (unless (= (length binders) (length svals)) (trap! 'arity))
+            (define pats (variant-arm-binders arm))
+            (unless (= (length pats) (length svals)) (trap! 'arity))
             (define arm-env
-              (for/fold ([e env]) ([binder (in-list binders)] [val (in-list svals)])
-                (hash-set e binder val)))
+              (for/fold ([e env]) ([pat (in-list pats)] [val (in-list svals)])
+                (bind-pattern-val pat val e)))
             (eval-expr (variant-arm-body arm) arm-env)])]
         [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
          (define arg-vals (eval-operands args env))

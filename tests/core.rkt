@@ -2,10 +2,10 @@
 
 (require racket/match
          rackunit
-         "../ast.rkt"
-         "../types.rkt"
-         "../structs.rkt"
-         "../wasm-ir.rkt"
+         "../private/ast.rkt"
+         "../private/types.rkt"
+         "../private/structs.rkt"
+         "../private/wasm-ir.rkt"
          "support.rkt"
          "enum-programs.rkt")
 
@@ -948,7 +948,7 @@
           #rx"match/values-at on 0 requires 0 branches"
           '((: bad (⊸ 0 i32))
             (define (bad z) (match/values-at z [(0) 0]))))
-  (for ([kw (in-list '(⊕ values-at match/values-at absurd inst-at define-type))])
+  (for ([kw (in-list '(⊕ values-at match/values match/values-at absurd inst-at define-type))])
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
             `((: ,kw (⊸ i32)) (define (,kw) 0))))
@@ -2011,5 +2011,86 @@
                    (debox eb)
                    n)]
                 [(0 m) (mark->values m)]))))
+
+  ;; --- Sequential match/values desugaring to match/values-at ---
+
+  (test-case "match/values supports 0 arms, 1 arm with nested struct patterns, and multi-arm Bool/Listof"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct false () #:type-name False)
+          (struct true () #:type-name True)
+          (define-type Bool (⊕ False True))
+          (struct nil () #:type-name Nil)
+          (struct point ([x : i32] [y : i32]) #:type-name Point)
+          (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+          (: zero-elim (⊸ (⊕ 0 i32) i32))
+          (define (zero-elim s)
+            (match/values s
+              [(z) (match/values z)]
+              [(n) n]))
+          (: bool->i32 (⊸ Bool i32))
+          (define (bool->i32 b)
+            (match/values b
+              [((false)) 0]
+              [((true)) 1]))
+          (: seg-sum (⊸ Segment i32))
+          (define (seg-sum seg)
+            (match/values seg
+              [((segment (nil) (point x y) (point z w)))
+               (+ (+ x y) (+ z w))]))
+          (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+          (define (rev-onto xs acc)
+            (let-values ([(eb node) (take xs)])
+              (match/values node
+                [((nil)) (debox eb) acc]
+                [((cons h t))
+                 (rev-onto t (put eb (values-at 1 (cons h acc))))]))))))))
+
+  (reject "match/values rejects explicit integer tags in arm patterns"
+          #rx"expected a pattern identifier or [(]ctor pattern ...[)]"
+          '((: bad (⊸ (⊕ i32 1) i32))
+            (define (bad s)
+              (match/values s
+                [(0 x) x]
+                [(1) 0]))))
+
+  (reject "match/values-at still rejects untagged arms"
+          #rx"match/values-at tag must be a non-negative integer literal"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ Bool i32))
+            (define (bad b)
+              (match/values-at b
+                [((false)) 0]
+                [((true)) 1]))))
+
+  (reject "match/values rejects non-exhaustive arms"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          '((struct false () #:type-name False)
+            (struct true () #:type-name True)
+            (define-type Bool (⊕ False True))
+            (: bad (⊸ Bool i32))
+            (define (bad b)
+              (match/values b
+                [((false)) 0]))))
+
+  (reject "match/values rejects duplicate leaf binders across nested patterns"
+          #rx"duplicate binding: x"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (struct seg2 ([a : Point] [b : Point]) #:type-name Seg2)
+            (: bad (⊸ Seg2 i32))
+            (define (bad s)
+              (match/values s
+                [((seg2 (point x y) (point x z))) x]))))
+
+  (reject "match/values requires at least one body expression per branch"
+          #rx"match/values branch requires at least one body expression"
+          '((: bad (⊸ i32 i32))
+            (define (bad n)
+              (match/values n [(x)]))))
 
 )

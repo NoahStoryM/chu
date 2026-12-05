@@ -4,14 +4,14 @@ An experimental linear systems language built in Racket, targeting WebAssembly (
 
 `PreRacket` explores whether a small, strictly linear core—centered on initialized boxes (`Box T` / `Boxof T`), empty write-once boxes (`EBox T` / `EBoxof T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
 
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang preracket/kernel` → `#lang preracket/base` → `#lang preracket`) and per-layer operator tables.
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang pre-racket/kernel` → `#lang pre-racket/base` → `#lang pre-racket`) and per-layer operator tables.
 
 ## Context
 
 This repository is the concrete implementation sandbox for the design discussion in `ideal-computing/genesis#20`.
 
 - **`lang-c`** focuses on a minimal byte-addressed machine and C/Wasm backend.
-- **`preracket`** focuses on linear ownership, destination-passing style (DPS), and static resource conservation above linear memory.
+- **`pre-racket`** focuses on linear ownership, destination-passing style (DPS), and static resource conservation above linear memory.
 
 ## Run the prototype
 
@@ -23,26 +23,26 @@ Racket and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
 raco test tests/
 ```
 
-Link the package to use `#lang preracket`, then run the example to emit its WAT.
+Link the package to use `#lang pre-racket`, then run the example to emit its WAT.
 
 ```sh
 raco pkg install --auto --link "$(pwd)"
-racket examples/demo.rkt > /tmp/preracket-demo.wat
-wat2wasm /tmp/preracket-demo.wat -o /tmp/preracket-demo.wasm
-wasm-interp /tmp/preracket-demo.wasm --run-all-exports
+racket examples/demo.rkt > /tmp/pre-racket-demo.wat
+wat2wasm /tmp/pre-racket-demo.wat -o /tmp/pre-racket-demo.wasm
+wasm-interp /tmp/pre-racket-demo.wasm --run-all-exports
 ```
 
-Requiring a `#lang preracket`, `#lang preracket/base`, or `#lang preracket/kernel` module from
+Requiring a `#lang pre-racket`, `#lang pre-racket/base`, or `#lang pre-racket/kernel` module from
 Racket provides `wat` as a string. All three tiers share a single compiler
 pipeline in `private/`: hygienic expansion (`private/expand.rkt`), core AST
 parsing (`private/ast.rkt`), type/kind/linearity checking (`private/check.rkt`),
 a single lowering pass (`private/lower.rkt`) producing a shared structured
 `wasm-module` IR (`private/wasm-ir.rkt`), and pure WAT serialization
-(`private/wat.rkt`). Programmatic callers can use `compile-preracket` for WAT text,
-`compile-preracket-wasm` for the lowered `wasm-module`, or `compile-preracket-checked` for
+(`private/wat.rkt`). Programmatic callers can use `compile-pre-racket` for WAT text,
+`compile-pre-racket-wasm` for the lowered `wasm-module`, or `compile-pre-racket-checked` for
 the `checked-module` from `main.rkt` (each accepting an optional `#:tier` of
-`'kernel`, `'base`, or `'main`), alongside public forwarding modules `preracket/wasm-ir`,
-`preracket/eval`, and `preracket/wat`. An independent source-level evaluator
+`'kernel`, `'base`, or `'main`), alongside public forwarding modules `pre-racket/wasm-ir`,
+`pre-racket/eval`, and `pre-racket/wat`. An independent source-level evaluator
 (`private/eval.rkt`, Path A)
 interprets `checked-module` directly over an abstract linear heap with dynamic
 ownership and zero-leak checks, using an explicit outcome algebra
@@ -72,7 +72,7 @@ Wasm stack, respectively.
 Types support both compact mathematical notation (`→`, `⊗`, `1`, `⊕`, `0`, `∀`)
 and Typed Racket–aligned spellings (`->`, `Values`, `Void`, `Nothing`, `Boxof`,
 `EBoxof`, `All`), normalizing to the same canonical internal representation across
-all tiers (including `preracket/kernel`):
+all tiers (including `pre-racket/kernel`):
 
 | Typed Racket–Aligned | Mathematical / Canonical | Meaning |
 | :--- | :--- | :--- |
@@ -203,17 +203,17 @@ as hygienic `syntax-rules` prelude macros.
   `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
   variable binder or an arbitrarily nested irrefutable `struct` pattern
   `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
-- `(match/values expr [(pat ...) body ...+] ...)` (`preracket/base` and `preracket`) is
+- `(match/values expr [(pat ...) body ...+] ...)` (`pre-racket/base` and `pre-racket`) is
   type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
   total arms, supplying `K` branches automatically maps them in order to the `K`
   inhabited tags (skipping all uninhabited `0` padding arms), while supplying
   all `N` branches remains accepted for generic macros; `match`, `match/box`,
   `match-let*`, and `match-let*-values` automatically inherit this behavior.
-- `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`preracket`)
+- `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`pre-racket`)
   destructures a `Box` of a nominal `enum` or `struct` while binding the
   reclaimed `EBox` in one fused dispatch (see below).
 
-**Prelude Macros** (`preracket/base` and `preracket`, expanded hygienically via `syntax-rules` before type checking):
+**Prelude Macros** (`pre-racket/base` and `pre-racket`, expanded hygienically via `syntax-rules` before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
   final expression's results; every earlier expression must return `1` / `Void`.
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
@@ -242,12 +242,12 @@ as hygienic `syntax-rules` prelude macros.
   irrefutable patterns via `match/values` with an implicit `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
-> **Migration note (`match/enum`)**: The legacy fused heap-matching form in `preracket/main`
+> **Migration note (`match/enum`)**: The legacy fused heap-matching form in `pre-racket/main`
 > (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)
 > has been renamed to `(match/enum [eb expr] ...)`; nominal `enum` clients
 > should rename `match/box` to `match/enum` (since `match/box` now expands via
 > generic `take`). Bare `match` and `match/box` are now hygienic `syntax-rules`
-> prelude macros in `preracket/base` (re-exported by `preracket`), and `match/values`,
+> prelude macros in `pre-racket/base` (re-exported by `pre-racket`), and `match/values`,
 > `match/box`, and `match/enum` are reserved identifiers.
 
 > **Migration note (`Boolean`, `→`, & 32-bit primitives)**: Legacy `+`, `-`, and `<`
@@ -288,7 +288,7 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
   eliminate with `match/values-at`.
 
 ```racket
-#lang preracket/base
+#lang pre-racket/base
 
 (struct false () #:type-name False)
 (struct true () #:type-name True)
@@ -326,7 +326,7 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 
 ### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules`)
 
-Modules in `#lang preracket/base` and `#lang preracket` can define top-level hygienic macros with
+Modules in `#lang pre-racket/base` and `#lang pre-racket` can define top-level hygienic macros with
 `(define-syntax name (syntax-rules (literal ...) clause ...))` or the single-clause shorthand
 `(define-syntax-rule (name pat ...) template)`, reusing Racket's
 `syntax-rules` transformer and lexical scope system (`...` and `_` are bound at
@@ -342,7 +342,7 @@ phase 1):
   point to either the offending macro argument or the invoking macro call site.
 
 ```racket
-#lang preracket
+#lang pre-racket
 
 (define-syntax-rule (update-box b val-var expr)
   (let*-values ([(eb val-var) (take b)])
@@ -473,7 +473,7 @@ an implicit `begin`, consumes its own linear bindings, and agrees with the
 other branches on both outer linear consumption and result types.
 
 ```racket
-#lang preracket
+#lang pre-racket
 
 (define-type (Listof a) (Boxof (List-Node a)))
 (enum (a) List-Node (null) (cons a (Listof a)))
@@ -502,7 +502,7 @@ cons shells in place and freeing the input's null shell.
 ## Example Functions
 
 ```racket
-#lang preracket
+#lang pre-racket
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)

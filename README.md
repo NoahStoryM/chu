@@ -256,9 +256,11 @@ Top-level `struct` declarations define stack-passable nominal product types
 with **0 or more fields**. The type name defaults to the constructor name and
 can be overridden with `#:type-name`. Write a monomorphic type as `Point` (or
 0-field `Nil`, `False`, `True`) and a polymorphic instance as `(Pair i32 (Box i32))`.
-Structure parameters use the same kind binders as `∀`. Each field may be any
-inhabited stack-passable type (including nested nominal `struct`s, `⊗`, `⊕`,
-or `Box`/`EBox` handles). Pure-inline cycles across `struct` fields, `define-type`
+Structure parameters use the same kind binders as `∀`. Each field must be a
+single-value inhabited stack-passable type (`Word`, nested nominal `struct`,
+`⊕`, finite type `n ≥ 2`, or `Box`/`EBox` handle; wrap 0-slot or multi-slot
+payloads in a nominal `struct` such as `Nil` or `Point` rather than using
+bare `1` or `⊗` fields). Pure-inline cycles across `struct` fields, `define-type`
 aliases, `⊗`, and `⊕` arms are rejected, while boxed recursion such as
 `(define-type (Listof a) (Box (⊕ Nil (Cons a))))` is allowed.
 

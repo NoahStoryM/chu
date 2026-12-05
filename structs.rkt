@@ -142,39 +142,53 @@
         (raise-syntax-error 'chu (format "duplicate nominal type: ~a" name) (declaration-source decl)))
       (hash-set types name head)))
 
-  ;; Pass 2a: Parse and normalize struct fields (0+ stack-passable fields) and
-  ;; store them on each struct head so inline cycles and layouts can be checked.
+  ;; Pass 2a: Parse and normalize struct fields (0+ single-value stack-passable fields)
+  ;; with deferred inhabitedness and nominal kind checks until all struct fields are
+  ;; populated and proven acyclic.
   (define struct-decls (filter declaration-ctor declarations))
   (define struct-parsed-fields (make-hasheq))
+  (define struct-field-sources (make-hasheq))
   (for ([decl (in-list struct-decls)])
     (match-define (declaration _ctor head raw-fields source) decl)
     (define bindings (nominal-bindings head))
-    (define fields
+    (define fields+stx
       (for/list ([field (in-list raw-fields)])
         (match (syntax->list field)
           [(list name (app syntax-e ':) type-stx)
            (define fname (declaration-name name))
-           (define ftype (normalize-stack-type type-stx bindings nominals aliases))
-           (when (zero-factor? ftype)
+           (define ftype (normalize-stack-type type-stx bindings nominals aliases #:defer-checks? #t))
+           (when (or (eq? ftype '1) (match ftype [`(⊗ ,_ ...) #t] [_ #f]))
              (raise-syntax-error 'chu
-                                 (format "struct field cannot have uninhabited type ~s" (type-datum ftype))
+                                 (format "struct field must be a single-value type, got ~s; wrap in a nominal struct instead"
+                                         (type-datum ftype))
                                  type-stx))
-           (cons fname ftype)]
+           (list fname ftype type-stx)]
           [_ (raise-syntax-error 'chu "expected [field : type]" field)])))
+    (define fields (map (λ (entry) (cons (car entry) (cadr entry))) fields+stx))
     (define duplicate (check-duplicates (map car fields)))
     (when duplicate
       (raise-syntax-error 'chu (format "duplicate structure field: ~a" duplicate) source))
     (hash-set! struct-parsed-fields head fields)
+    (hash-set! struct-field-sources head fields+stx)
     (set-nominal-fields! head (map cdr fields)))
 
   ;; Pass 2b: Reject pure-inline cycles across structs, aliases, ⊗, and ⊕.
   (check-inline-cycles! struct-decls)
 
-  ;; Pass 2c: Compute static heap layouts for all structs (prefix-sum slot offsets,
-  ;; 4-byte minimum bucket for 0-slot structs).
+  ;; Pass 2c: Now that all struct fields are populated and acyclic, run deferred
+  ;; inhabitedness and nominal kind checks (independent of declaration order), then
+  ;; compute static heap layouts (prefix-sum slot offsets, 4-byte minimum bucket).
   (for ([decl (in-list struct-decls)])
     (define head (declaration-head decl))
-    (define type-names (map car (nominal-bindings head)))
+    (define bindings (nominal-bindings head))
+    (for ([entry (in-list (hash-ref struct-field-sources head))])
+      (match-define (list _fname ftype type-stx) entry)
+      (when (zero-factor? ftype)
+        (raise-syntax-error 'chu
+                            (format "struct field cannot have uninhabited type ~s" (type-datum ftype))
+                            type-stx))
+      (validate-deferred-type! ftype bindings type-stx))
+    (define type-names (map car bindings))
     (define field-types (nominal-fields head))
     (define total-slots (for/sum ([t (in-list field-types)]) (type-slots t type-names)))
     (define offsets (for/list ([i (in-range total-slots)]) (* 4 i)))
@@ -256,7 +270,7 @@
                   #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)
        (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
                   #:offset start-offset #:bindings parameters #:field-index idx #:field-slots fslots)]
-      [(copyable-type? type)
+      [(copyable-type? (apply-kind-env type bindings))
        ;; Concrete copyable field (e.g. i32, Nil, Point, Bool): allow read/set.
        (register! (operation-name field-name) 'read (list box) (list box type)
                   #:offset start-offset #:field-index idx #:field-slots fslots)

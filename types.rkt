@@ -10,6 +10,7 @@
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          reserved-forms reserved-name?
          word-type? stack-type? zero-factor? copyable-type? scalar-type? kind-allows?
+         apply-kind-env validate-deferred-type!
          type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
 ;; Both forms of type variable range over Word types.
@@ -55,13 +56,14 @@
 ;; Conservative single-Word inheritance: a 1-field nominal struct inherits Word
 ;; when its single instantiated field type is a Word type.
 ;; Additive zero 0, finite sums, and multi-branch sums (⊕ ...) are not Word types.
-(define (word-type? type [names '()])
+(define (word-type? type [names '()] [seen '()])
   (match type
     [(or 'i32 `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [`(,(? nominal-struct-head? head) ,args ...)
-     (define fields (nominal-instantiated-fields head args))
-     (and (= (length fields) 1) (word-type? (car fields) names))]
+     (and (not (member type seen))
+          (let ([fields (nominal-instantiated-fields head args)])
+            (and (= (length fields) 1) (word-type? (car fields) names (cons type seen)))))]
     [_ #f]))
 
 ;; Valid stack channel types (Word, 0, 1, ⊗, ⊕, and nominal structs; excludes nominal enums).
@@ -73,12 +75,14 @@
     [`(,(? nominal-struct-head? head) ,_ ...) #t]
     [_ (word-type? type names)]))
 
-(define (zero-factor? type)
+(define (zero-factor? type [seen '()])
   (match type
     ['0 #t]
-    [`(⊗ ,parts ...) (ormap zero-factor? parts)]
+    [`(⊗ ,parts ...) (ormap (λ (p) (zero-factor? p seen)) parts)]
     [`(,(? nominal-struct-head? head) ,args ...)
-     (ormap zero-factor? (nominal-instantiated-fields head args))]
+     (and (not (member type seen))
+          (ormap (λ (f) (zero-factor? f (cons type seen)))
+                 (nominal-instantiated-fields head args)))]
     [_ #f]))
 
 ;; Stack-passable types valid for value passing and generalized Box/EBox operations
@@ -89,14 +93,57 @@
 
 ;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
 ;; A nominal struct is copyable iff all of its instantiated fields are copyable.
-(define (copyable-type? type)
+(define (copyable-type? type [seen '()])
   (match type
     [(or 'i32 (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
-    [`(⊗ ,parts ...) (andmap copyable-type? parts)]
-    [`(⊕ ,arms ...) (andmap copyable-type? arms)]
+    [`(⊗ ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (a) (copyable-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
-     (andmap copyable-type? (nominal-instantiated-fields head args))]
+     (and (not (member type seen))
+          (andmap (λ (f) (copyable-type? f (cons type seen)))
+                  (nominal-instantiated-fields head args)))]
     [_ #f]))
+
+(define (apply-kind-env type kind-env)
+  (if (null? kind-env)
+      type
+      (let ([subs (for/hasheq ([b (in-list kind-env)])
+                    (match-define `(,name : ,kind) b)
+                    (values name (rigid name kind)))])
+        (let loop ([t type])
+          (match t
+            [(? symbol? name) (hash-ref subs name name)]
+            [`(,head ,args ...) `(,head ,@(map loop args))]
+            [_ t])))))
+
+;; Post-cycle validation for struct field types whose nominal kind bounds and
+;; Box/EBox inhabitedness were deferred until all struct fields were populated
+;; and inline cycles were ruled out.
+(define (validate-deferred-type! type kind-env source)
+  (let walk ([t type])
+    (match t
+      [`(,ctor ,element) #:when (memq ctor '(Box EBox))
+       (when (zero-factor? element)
+         (raise-syntax-error 'chu
+                             (format "Box and EBox cannot contain uninhabited type ~s"
+                                     (type-datum element))
+                             source))
+       (walk element)]
+      [`(,(? nominal? head) ,args ...)
+       (for ([arg (in-list args)] [parameter (in-list (nominal-bindings head))])
+         (match-define `(,_ : ,kind) parameter)
+         (define kind-type (apply-kind-env arg kind-env))
+         (unless (kind-allows? kind kind-type)
+           (raise-syntax-error 'chu
+                               (format "~a requires a ~a type argument, got ~s"
+                                       (nominal-name head)
+                                       (if (eq? kind 'Type) 'Word kind)
+                                       (type-datum arg))
+                               source))
+         (walk arg))]
+      [`(⊗ ,parts ...) (for ([p (in-list parts)]) (walk p))]
+      [`(⊕ ,arms ...) (for ([a (in-list arms)]) (walk a))]
+      [_ (void)])))
 
 (define (scalar-type? type)
   (eq? type 'i32))
@@ -255,7 +302,8 @@
 ;; Evaluate an alias reference in its own lexical scope (no capture from caller ∀
 ;; or enclosing alias parameters), after validating all supplied type arguments
 ;; in the caller's environment.
-(define (apply-type-alias name args type-env kind-env nominals aliases source active normalize-body)
+(define (apply-type-alias name args type-env kind-env nominals aliases source active normalize-body
+                          #:defer-checks? [defer-checks? #f])
   (define alias (hash-ref aliases name))
   (when (memq name active)
     (raise-syntax-error 'chu (format "cyclic type alias: ~a" name) source))
@@ -280,7 +328,10 @@
                                    name (length params) (length args))
                            source))
      (define normalized-args
-       (map (λ (arg) (normalize-inst-datum arg type-env kind-env nominals aliases source active)) args))
+       (map (λ (arg)
+              (normalize-inst-datum arg type-env kind-env nominals aliases source active
+                                    #:defer-checks? defer-checks?))
+            args))
      (define alias-env
        (for/hasheq ([p (in-list params)] [v (in-list normalized-args)])
          (values p v)))
@@ -299,36 +350,40 @@
 
 ;; --- Normalization ---
 
-(define (normalize-value-type datum type-env kind-env nominals aliases source [active '()])
+(define (normalize-value-type datum type-env kind-env nominals aliases source [active '()]
+                              #:defer-checks? [defer-checks? #f])
   (define (normalize d [te type-env] [act active])
-    (normalize-value-type d te kind-env nominals aliases source act))
+    (normalize-value-type d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (define (nominal-instance head args)
     (define parameters (nominal-bindings head))
     (unless (= (length parameters) (length args))
       (raise-syntax-error 'chu
                           (format "~a expects ~a type argument(s), got ~a"
                                   (nominal-name head) (length parameters) (length args)) source))
-    (for ([arg (in-list args)] [parameter (in-list parameters)])
-      (match-define `(,_ : ,kind) parameter)
-      (define abstract (and (symbol? arg) (assq arg kind-env)))
-      (define kind-type (if abstract (rigid arg (caddr abstract)) arg))
-      (unless (kind-allows? kind kind-type)
-        (raise-syntax-error 'chu
-                            (format "~a requires a ~a type argument, got ~s"
-                                    (nominal-name head) (if (eq? kind 'Type) 'Word kind) (type-datum arg))
-                            source)))
+    (unless defer-checks?
+      (for ([arg (in-list args)] [parameter (in-list parameters)])
+        (match-define `(,_ : ,kind) parameter)
+        (define kind-type (apply-kind-env arg kind-env))
+        (unless (kind-allows? kind kind-type)
+          (raise-syntax-error 'chu
+                              (format "~a requires a ~a type argument, got ~s"
+                                      (nominal-name head) (if (eq? kind 'Type) 'Word kind) (type-datum arg))
+                              source))))
     (cons head args))
   (match datum
     ['i32 'i32]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (hash-ref type-env name)]
     [(? symbol? name) #:when (hash-has-key? aliases name)
-     (apply-type-alias name #f type-env kind-env nominals aliases source active normalize)]
+     (apply-type-alias name #f type-env kind-env nominals aliases source active normalize
+                       #:defer-checks? defer-checks?)]
     [`(,(? symbol? name) ,args ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env kind-env nominals aliases source active normalize)]
+     (apply-type-alias name args type-env kind-env nominals aliases source active normalize
+                       #:defer-checks? defer-checks?)]
     [`(,constructor ,element) #:when (memq constructor '(Box EBox))
-     `(,constructor ,(normalize-object-datum element type-env kind-env nominals aliases source active))]
+     `(,constructor ,(normalize-object-datum element type-env kind-env nominals aliases source active
+                                             #:defer-checks? defer-checks?))]
     [(? symbol? name) #:when (hash-has-key? nominals name)
      (nominal-instance (hash-ref nominals name) '())]
     [`(,name ,args ...)
@@ -350,9 +405,10 @@
 ;; Canonical shallow Sum of Products (SOP) normalization for channel types:
 ;; 0, 1, finite type literal n ≥ 2 (= (⊕ 1 ... 1)), single Word, nominal struct,
 ;; (⊗ T0 ... Tn-1), or non-flattening (⊕ Arm0 Arm1 ...).
-(define (normalize-channel-datum datum type-env kind-env nominals aliases source [active '()])
+(define (normalize-channel-datum datum type-env kind-env nominals aliases source [active '()]
+                                 #:defer-checks? [defer-checks? #f])
   (define (norm d [te type-env] [act active])
-    (normalize-channel-datum d te kind-env nominals aliases source act))
+    (normalize-channel-datum d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
     [(? exact-nonnegative-integer? n)
      (when (> n (expt 2 32))
@@ -367,10 +423,12 @@
                            source))
      val]
     [(? symbol? name) #:when (hash-has-key? aliases name)
-     (apply-type-alias name #f type-env kind-env nominals aliases source active norm)]
+     (apply-type-alias name #f type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
     [`(,(? symbol? name) ,args ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env kind-env nominals aliases source active norm)]
+     (apply-type-alias name args type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
     [`(⊗) '1]
     [`(⊗ ,single) (norm single)]
     [`(⊗ ,parts ...)
@@ -388,43 +446,55 @@
          (length normalized-arms)
          `(⊕ ,@normalized-arms))]
     [_
-     (define type (normalize-value-type datum type-env kind-env nominals aliases source active))
+     (define type (normalize-value-type datum type-env kind-env nominals aliases source active
+                                        #:defer-checks? defer-checks?))
      (unless (channel-type? type (map car kind-env))
        (raise-syntax-error 'chu (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
                            source))
      type]))
 
-(define (normalize-inst-datum datum type-env kind-env nominals aliases source [active '()])
+(define (normalize-inst-datum datum type-env kind-env nominals aliases source [active '()]
+                              #:defer-checks? [defer-checks? #f])
   (define (norm d [te type-env] [act active])
-    (normalize-inst-datum d te kind-env nominals aliases source act))
+    (normalize-inst-datum d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (hash-ref type-env name)]
     [(? symbol? name) #:when (hash-has-key? aliases name)
-     (apply-type-alias name #f type-env kind-env nominals aliases source active norm)]
+     (apply-type-alias name #f type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
     [`(,(? symbol? name) ,args ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env kind-env nominals aliases source active norm)]
+     (apply-type-alias name args type-env kind-env nominals aliases source active norm
+                       #:defer-checks? defer-checks?)]
     [(? symbol? name) #:when (hash-has-key? nominals name)
-     (normalize-value-type datum type-env kind-env nominals aliases source active)]
+     (normalize-value-type datum type-env kind-env nominals aliases source active
+                           #:defer-checks? defer-checks?)]
     [`(,name ,_ ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? nominals name))
-     (normalize-value-type datum type-env kind-env nominals aliases source active)]
-    [_ (normalize-channel-datum datum type-env kind-env nominals aliases source active)]))
+     (normalize-value-type datum type-env kind-env nominals aliases source active
+                           #:defer-checks? defer-checks?)]
+    [_ (normalize-channel-datum datum type-env kind-env nominals aliases source active
+                                #:defer-checks? defer-checks?)]))
 
-(define (normalize-object-datum datum type-env kind-env nominals aliases source [active '()])
-  (define normalized (normalize-inst-datum datum type-env kind-env nominals aliases source active))
-  (when (zero-factor? normalized)
-    (raise-syntax-error 'chu
-                        (format "Box and EBox cannot contain uninhabited type ~s" (type-datum normalized))
-                        source))
+(define (normalize-object-datum datum type-env kind-env nominals aliases source [active '()]
+                                #:defer-checks? [defer-checks? #f])
+  (define normalized (normalize-inst-datum datum type-env kind-env nominals aliases source active
+                                           #:defer-checks? defer-checks?))
+  (unless defer-checks?
+    (when (zero-factor? normalized)
+      (raise-syntax-error 'chu
+                          (format "Box and EBox cannot contain uninhabited type ~s" (type-datum normalized))
+                          source)))
   normalized)
 
 (define (normalize-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (normalize-word-type (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source))
 
-(define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
-  (normalize-channel-datum (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source))
+(define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
+                              #:defer-checks? [defer-checks? #f])
+  (normalize-channel-datum (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source
+                           #:defer-checks? defer-checks?))
 
 (define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (normalize-inst-datum (syntax->datum source) (bindings->type-env bindings) bindings nominals aliases source))

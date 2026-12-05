@@ -67,21 +67,7 @@
                 (match-define (wasm-export name kind id) e)
                 #`(wasm-export '#,name '#,kind '#,id)))))
 
-(define-syntax (chu-compile-module stx)
-  (syntax-parse stx
-    [(_ wat-id form ...)
-     (define expanded (expand-module (syntax->list #'(form ...))))
-     (define lowered (lower-to-wasm (check-module (parse-module expanded))))
-     (define wat-str (wasm-module->wat lowered))
-     #`(rkt:begin
-         (define result '#,wat-str)
-         (provide (rename-out [result wat-id]))
-         (module+ chu-wasm
-           (define wasm #,(wasm-module->expr lowered))
-           (provide wasm))
-         (module+ main (display result)))]))
-
-(define-syntax (chu-module-begin stx)
+(define-for-syntax (parse-chu-module-forms stx)
   (syntax-parse stx
     #:datum-literals (define-syntax syntax-rules)
     [(_ (~alt (define-syntax macro:id (syntax-rules . rules))
@@ -97,7 +83,51 @@
      (for ([m (in-list (syntax->list #'(macro ...)))])
        (when (reserved-name? (syntax-e m))
          (raise-syntax-error 'chu (format "reserved macro name: ~a" (syntax-e m)) m)))
-     (with-syntax ([wat-id (datum->syntax stx 'wat)])
-       #'(#%plain-module-begin
-          (define-syntax macro (chu-rule (syntax-rules . rules))) ...
-          (chu-compile-module wat-id form ...)))]))
+     (values (syntax->list #'((macro . rules) ...)) (syntax->list #'(form ...)))]))
+
+(define-syntax (chu-compile-module stx)
+  (syntax-parse stx
+    [(_ wat-id form ...)
+     (define expanded (expand-module (syntax->list #'(form ...))))
+     (define lowered (lower-to-wasm (check-module (parse-module expanded))))
+     (define wat-str (wasm-module->wat lowered))
+     #`(rkt:begin
+         (define result '#,wat-str)
+         (provide (rename-out [result wat-id]))
+         (module+ chu-wasm
+           (define wasm #,(wasm-module->expr lowered))
+           (provide wasm))
+         (module+ main (display result)))]))
+
+(define-syntax (chu-expand-only-module stx)
+  (syntax-parse stx
+    [(_ form ...)
+     (define expanded (expand-module (syntax->list #'(form ...))))
+     #`(rkt:begin
+         (define expanded-forms (list #,@(for/list ([f (in-list expanded)])
+                                           #`(quote-syntax #,f))))
+         (provide expanded-forms))]))
+
+(define-syntax (chu-module-begin stx)
+  (define-values (macros forms) (parse-chu-module-forms stx))
+  (with-syntax ([wat-id (datum->syntax stx 'wat)]
+                [((macro . rules) ...) macros]
+                [(form ...) forms])
+    #'(#%plain-module-begin
+       (define-syntax macro (chu-rule (syntax-rules . rules))) ...
+       (chu-compile-module wat-id form ...))))
+
+(define-syntax (chu-expand-module-begin stx)
+  (define-values (macros forms) (parse-chu-module-forms stx))
+  (with-syntax ([((macro . rules) ...) macros]
+                [(form ...) forms])
+    #'(#%plain-module-begin
+       (define-syntax macro (chu-rule (syntax-rules . rules))) ...
+       (chu-expand-only-module form ...))))
+
+;; Front-end-only module language sharing the exact same prelude macros and
+;; define-syntax/syntax-rules expansion as #lang chu, without running lowering.
+(module+ expand-lang
+  (provide (rename-out [chu-expand-module-begin #%module-begin])
+           begin let let* let*-values absurd
+           (for-syntax ... _)))

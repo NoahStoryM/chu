@@ -5,7 +5,7 @@
          racket/runtime-path
          "../main.rkt")
 
-(provide compile-datums compile-datums-wasm demo-wat demo-wasm polymorphic-program climb-program
+(provide compile-datums compile-datums-wasm compile-datums-checked demo-wat demo-wasm demo-checked polymorphic-program climb-program
          copy-operations copy-kind-program structure-program struct-match-program)
 
 (define (compile-datums forms)
@@ -13,6 +13,9 @@
 
 (define (compile-datums-wasm forms)
   (compile-chu-wasm (map (λ (form) (datum->syntax #f form)) forms)))
+
+(define (compile-datums-checked forms)
+  (compile-chu-checked (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define-runtime-path demo "../examples/demo.rkt")
 
@@ -30,6 +33,9 @@
 
 (define (demo-wasm)
   (compile-chu-wasm (read-demo-forms)))
+
+(define (demo-checked)
+  (compile-chu-checked (read-demo-forms)))
 
 (define polymorphic-program
   '((: box (∀ (t) (⊸ t (Box t))))

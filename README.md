@@ -169,19 +169,11 @@ as hygienic `syntax-rules` prelude macros.
   sequential untagged sugar over `match/values-at` that numbers arms
   `0, 1, ..., n-1` in source order (for example `[((nil)) ...]` and
   `[((cons h t)) ...]`), while `match/values-at` remains strictly explicit.
-- `(match expr [pat body ...+] ...)` (`chu/base` and `chu`) is single-value
-  sugar for `(match/values expr [(pat) body ...+] ...)` (for example
-  `[(nil) ...]` and `[(cons h t) ...]`), mirroring `let` vs `let-values`.
-- `(match/box [eb expr] [(variant field ...) body ...+] ...)` (`chu`)
+- `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`chu`)
   destructures a `Box` of a nominal `enum` or `struct` while binding the
-  reclaimed `EBox` (see below).
+  reclaimed `EBox` in one fused dispatch (see below).
 
-> **Migration note**: Existing `(match [eb expr] ...)` fused heap-match forms
-> have been renamed to `(match/box [eb expr] ...)` so bare `(match expr [pat body ...+] ...)`
-> can serve as single-value sugar over `match/values` without S-expression
-> ambiguity. `match/values` and `match/box` are reserved identifiers.
-
-**Prelude Macros** (expanded before type checking):
+**Prelude Macros** (`chu/base` and `chu`, expanded hygienically via `syntax-rules` before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
   final expression's results; every earlier expression must return `1`.
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
@@ -190,10 +182,20 @@ as hygienic `syntax-rules` prelude macros.
 - `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
   multi-value bindings in order with an implicit `begin` body.
 - `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0`.
+- `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
+  matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum).
+- `(match/box [eb expr] [pat body ...+] ...)` expands to `(let-values ([(eb val) (take expr)]) (match val [pat body ...+] ...))`,
+  unboxing a `Box S` or `Box (⊕ ...)` into its reclaimed `EBox` and matching its payload in one step.
+
+> **Migration note**: The legacy fused heap-matching form `(match [eb expr] ...)`
+> in `chu/main` has been renamed to `(match/enum [eb expr] ...)`. Bare `match`
+> and `match/box` are now hygienic `syntax-rules` prelude macros in `chu/base`
+> (re-exported by `chu`), and `match/values`, `match/box`, and `match/enum` are
+> reserved identifiers.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
-wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/values`, `match/values-at`, and
-`match/box` bodies desugar like `begin`.
+wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/box`,
+`match/values`, `match/values-at`, and `match/enum` bodies desugar like `begin`.
 
 ### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
 
@@ -217,14 +219,27 @@ wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/
   eliminate with `match/values-at`.
 
 ```racket
-#lang chu
+#lang chu/base
 
-(: unwrap-or-zero (⊸ (⊕ 0 (⊗ i32 i32) i32) i32))
-(define (unwrap-or-zero s)
-  (match/values-at s
-    [(0 z)   (absurd z)]
-    [(1 a b) (+ a b)]
-    [(2 n)   n]))
+(struct false () #:type-name False)
+(struct true () #:type-name True)
+(define-type Bool (⊕ False True))
+
+(: bool->i32 (⊸ Bool i32))
+(define (bool->i32 b)
+  (match b
+    [(false) 0]
+    [(true)  1]))
+
+(struct nil () #:type-name Nil)
+(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+(: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+(define (rev-onto xs acc)
+  (match/box [eb xs]
+    [(nil)      (debox eb) acc]
+    [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))]))
 ```
 
 ### Parameterized Type Aliases (`define-type`)
@@ -331,7 +346,7 @@ nominal `struct` as 1 logical value (`(take b)` on `Box Point` returns
 Heap allocation is always explicit (`(put (ebox) (s ...))` or `(s-put (ebox) ...)`).
 A `Box S` created via either path shares the exact same heap cell and layout
 across generic `put`/`take`/`swap`/`peek`, `s-put`/`s-take`/field ops, and
-`match/box [eb b]`. `peek` requires concrete
+`match/enum [eb b]`. `peek` requires concrete
 `copyable-type?`. User polymorphism `∀ (t)` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
@@ -361,7 +376,7 @@ allocating, so a field expression can make room by releasing a block. A
 nullary constructor infers its type arguments from context. For an ambiguous
 call, use `(inst-at null 0 i32)` or an annotation such as `(ann (null) (Listof i32))`.
 
-`(match/box [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
+`(match/enum [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
 of an enum or struct and binds `eb` to the reclaimed `(EBox object)` across all
 branches (`eb` cannot collide with a field name in any branch). An enum match
 takes each declared variant exactly once, in any branch order. A struct match
@@ -380,13 +395,13 @@ other branches on both outer linear consumption and result types.
 
 (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
-  (match/box [eb xs]
+  (match/enum [eb xs]
     [(null)           (debox eb) acc]
     [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
 (: free-list (∀ ([a : Copy]) (⊸ (Listof a) 1)))
 (define (free-list xs)
-  (match/box [eb xs]
+  (match/enum [eb xs]
     [(null)           (debox eb)]
     [(cons head tail) (debox eb) (free-list tail)]))
 
@@ -410,7 +425,7 @@ cons shells in place and freeing the input's null shell.
 
 (: point-sum (⊸ (Box Point) i32))
 (define (point-sum p)
-  (match/box [eb p] [(point x y) (debox eb) (+ x y)]))
+  (match/enum [eb p] [(point x y) (debox eb) (+ x y)]))
 
 (: point-demo (⊸ (⊗ i32 i32)))
 (define (point-demo)

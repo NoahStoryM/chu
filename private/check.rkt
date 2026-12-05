@@ -263,7 +263,7 @@
       (match checked-type
         [`(Box ,(and object (cons head _))) #:when (hash-has-key? match-variants head)
          (values object (hash-ref match-variants head))]
-        [_ (raise-syntax-error 'chu (format "match/box requires a Box of an enum or struct, got ~s"
+        [_ (raise-syntax-error 'chu (format "match/enum requires a Box of an enum or struct, got ~s"
                                           (type-datum checked-type)) source)]))
     (define seen (mutable-seteq))
     (define inputs
@@ -274,7 +274,7 @@
           (raise-syntax-error 'chu (format "variant ~a does not belong to ~a" name (nominal-name (car object)))
                               arm-source))
         (when (set-member? seen name)
-          (raise-syntax-error 'chu (format "duplicate match/box variant: ~a" name) arm-source))
+          (raise-syntax-error 'chu (format "duplicate match/enum variant: ~a" name) arm-source))
         (set-add! seen name)
         (define types (variant-field-types object alternative))
         (unless (= (length types) (length binders))
@@ -285,7 +285,7 @@
       (for/list ([alternative (in-list alternatives)] #:unless (set-member? seen (variant-name alternative)))
         (symbol->string (variant-name alternative))))
     (unless (null? missing)
-      (raise-syntax-error 'chu (format "non-exhaustive match/box; missing variants: ~a" (string-join missing ", "))
+      (raise-syntax-error 'chu (format "non-exhaustive match/enum; missing variants: ~a" (string-join missing ", "))
                           source))
     (define match-env (hash-set env ebox-binder `(EBox ,object)))
     (define merged
@@ -297,7 +297,7 @@
         (define target (combine-expected branch-expected expected))
         (define actual (infer arm-body branch-env target reachable?))
         (define actual-live (if (dead-expr? arm-body) 'dead actual))
-        (merge-branch-types branch-expected actual-live (match-arm-source arm) "match/box branch result")))
+        (merge-branch-types branch-expected actual-live (match-arm-source arm) "match/enum branch result")))
     (when (or (not merged) (eq? merged 'dead))
       (hash-set! dead expr #t))
     (or merged 'dead))))
@@ -620,8 +620,8 @@
             (when (and (dead-expr? yes) (dead-expr? no))
               (hash-set! dead expr #t))
             (merge-branch-types yes-live no-live source "if branch result")])]
-        [`(match/box ,ebox-binder ,scrutinee ,arms)
-         (define scrutinee-type (infer-single scrutinee "match/box scrutinee" #f reachable?))
+        [`(match/enum ,ebox-binder ,scrutinee ,arms)
+         (define scrutinee-type (infer-single scrutinee "match/enum scrutinee" #f reachable?))
          (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
         [`(match/values-at ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable?))
@@ -925,7 +925,7 @@
                             (show-bindings (set-subtract after-no after-yes))
                             (show-bindings (set-subtract after-yes after-no)))
                     source)])])]
-            [`(match/box ,ebox-binder ,scrutinee ,arms)
+            [`(match/enum ,ebox-binder ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (cond
                [(dead? after-scrutinee) 'dead]
@@ -942,7 +942,7 @@
                     (unless (dead? after-body)
                       (check-exit after-body branch-binders))
                     (cons after-body arm-source)))
-                (merge-arms arm-states "match/box branches consume different outer linear bindings")])]
+                (merge-arms arm-states "match/enum branches consume different outer linear bindings")])]
             [`(match/values-at ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (cond

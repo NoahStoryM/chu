@@ -6,8 +6,8 @@ Chu is organized as a three-tier Racket-style **Language Tower** (`chu/kernel` �
 flowchart TB
   subgraph Public["Public Language Tower"]
     direction TB
-    Main["chu/main (#lang chu)<br/>High-level heap ADTs: enum, match/box"]
-    Base["chu/base (#lang chu/base)<br/>Macros, define-type, Fin n, match, match/values, fast-path ops"]
+    Main["chu/main (#lang chu)<br/>High-level heap ADTs: enum, match/enum"]
+    Base["chu/base (#lang chu/base)<br/>Macros, define-type, Fin n, match, match/box, match/values, fast-path ops"]
     Kernel["chu/kernel (#lang chu/kernel)<br/>Irreducible linear core &amp; 0+ field stack structs"]
     Main --> Base --> Kernel
   end
@@ -46,8 +46,8 @@ Re-exports all of `chu/kernel` and adds hygienic macros, type aliases, sequentia
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Macros** | `define-syntax`, `syntax-rules`, `(for-syntax ... _)` | Front-end expander (`private/expand.rkt`) | Top-level hygienic macro definitions |
-| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `absurd` | Derivable sugar (`chu/kernel` `let-values` / `match/values-at`) | Sequencing, single/sequential bindings, and `0`-elimination |
-| **Sum Matching** | `match`, `match/values` | Derivable sugar (`expand.rkt`: `match` → `match/values` → `match/values-at`) | Single-value (`match`) and multi-value (`match/values`) untagged sequential arm numbering (`0, 1, ..., n-1`) with nested struct patterns |
+| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box` | Derivable `syntax-rules` sugar (`chu/kernel` `let-values`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, `0`-elimination, single-value stack matching (`match`), and boxed value/sum matching with `EBox` reclamation (`match/box`) |
+| **Sum Matching** | `match/values` | Derivable sugar (`expand.rkt`: `match/values` → `match/values-at`) | Multi-value untagged sequential arm numbering (`0, 1, ..., n-1`) with nested struct patterns |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
 | **Heap Fast Paths** | `swap`, `peek` | Derivable from `take` + `put` (fast-pathed in `private/lower.rkt`) | In-place box replacement and copyable box reads without intermediate `EBox` churn |
@@ -62,7 +62,7 @@ Re-exports all of `chu/base` and adds heap-allocated nominal sum types with fuse
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Nominal ADTs** | `enum` (`<variant>`, `<variant>-put`) | Derivable from `(Box (⊕ S0 ... Sn-1))` + `put`/`ebox` (fast-pathed in `private/`) | Heap-allocated nominal sums with Word fields and in-place `<variant>-put` reuse |
-| **Fused Match** | `match/box` (`(match/box [eb expr] [(variant field ...) body ...+] ...)`) | Derivable from `take` + `match/values` (fast-pathed in `private/lower.rkt`) | Consumes `Box`, snapshots active fields, and binds reclaimed `EBox` in one fused dispatch |
+| **Fused Match** | `match/enum` (`(match/enum [eb expr] [(variant field ...) body ...+] ...)`) | Derivable from `take` + `match/values` (fast-pathed in `private/lower.rkt`) | Consumes `Box` of nominal `enum`/`struct`, snapshots active fields, and binds reclaimed `EBox` in one fused dispatch |
 | **Programmatic API** | `compile-chu`, `compile-chu-wasm`, `compile-chu-checked` (`main.rkt`); `chu/wasm-ir`, `chu/eval`, `chu/wat` | Racket host entry points (re-exporting `private/` IR, evaluator, and WAT serializer) | Compile syntax forms to WAT text, structured `wasm-module` IR, or `checked-module` (accepts optional `#:tier 'kernel \| 'base \| 'main`), inspect IR, and run Path A |
 
 ---
@@ -71,7 +71,7 @@ Re-exports all of `chu/base` and adds heap-allocated nominal sum types with fuse
 
 All three tiers execute through the same parameterized pipeline in `private/language.rkt`:
 
-1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros, `match` → `match/values` → `match/values-at` desugaring, and lexical α-renaming.
+1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`), `match/values` → `match/values-at` desugaring, and lexical α-renaming.
 2. **`private/types.rkt` & `private/structs.rkt`** — Type normalization (shallow SOP), `define-type` alias validation, inline struct cycle checking, and nominal operation registration.
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.

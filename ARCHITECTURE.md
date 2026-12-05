@@ -31,11 +31,11 @@ The irreducible linear core. Every higher-level construct in Chu either desugars
 | Category | Public Forms / Operators | Role |
 | :--- | :--- | :--- |
 | **Kinds** | `Type`, `Word`, `Copy` | Polymorphic quantifier bounds (`Type` / `Word` = 1 Wasm `i32` slot; `Copy` = copyable `Word`) |
-| **Types** | `i32`, `Box`, `EBox`, `⊸`, `∀`, `0`, `1`, `⊗`, `⊕` | Scalars, linear heap handles, linear arrows, Word polymorphism, additive zero/sums, unit/products |
+| **Types** | `i32`, `Boolean`, `Box`, `EBox`, `⊸`, `∀`, `0`, `1`, `⊗`, `⊕` | 32-bit integers, built-in booleans (`#f`/`#t`), linear heap handles, linear arrows, Word polymorphism, additive zero/sums, unit/products |
 | **Declarations** | `:`, `define`, `struct` | Function signatures, first-order definitions, 0+ field stack-passable nominal products |
 | **Struct Ops** | `<ctor>`, `<ctor>->values` | Zero-allocation stack construction and unpacking of nominal `struct` values |
-| **Core Terms** | `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns and optional omission of uninhabited `0` arms), branching, type annotations, positional type instantiation |
-| **Primitives** | `+`, `-`, `<`, `ebox`, `debox`, `put`, `take` | 32-bit wrapping arithmetic, signed comparison, explicit linear heap allocation/release and box fill/empty |
+| **Core Terms** | `#f`, `#t`, `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Boolean literals, multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns and optional omission of uninhabited `0` arms), `Boolean`-conditioned branching, type annotations, positional type instantiation |
+| **Primitives** | `i32+`, `i32-`, `i32*`, `i32and`, `i32or`, `i32xor`, `i32shl`, `i32=`, `i32!=`, `s32shr`, `s32<`, `s32<=`, `s32>`, `s32>=`, `u32shr`, `u32<`, `u32<=`, `u32>`, `u32>=`, `ebox`, `debox`, `put`, `take` | Trap-free Wasm 32-bit arithmetic/bitwise/shift/comparison primitives (`i32` sign-agnostic, `s32` signed, `u32` unsigned; comparisons return `Boolean`), explicit linear heap allocation/release and box fill/empty |
 
 ---
 
@@ -46,7 +46,7 @@ Re-exports all of `chu/kernel` and adds hygienic macros, type aliases, sequentia
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Macros** | `define-syntax`, `syntax-rules`, `(for-syntax ... _)` | Front-end expander (`private/expand.rkt`) | Top-level hygienic macro definitions |
-| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`chu/kernel` `let-values`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
+| **Prelude Macros** | `begin`, `let`, `let*`, `let*-values`, `cond` (`else`), `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values` | Derivable `syntax-rules` sugar (`chu/kernel` `let-values`, `if`, `take`, `match/values` / `match/values-at`) | Sequencing, single/sequential bindings, total multi-way branching (`cond`), `0`-elimination, single-value stack matching (`match`), boxed value/sum matching with `EBox` reclamation (`match/box`), and sequential irrefutable pattern binding (`match-let*`, `match-let*-values`) |
 | **Sum Matching** | `match/values` | Type-directed tag resolution (`private/check.rkt`) | Multi-value untagged sequential matching that automatically skips uninhabited `0` arms when `K` inhabited arms are given (while still accepting all `N` arms) |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
@@ -71,7 +71,7 @@ Re-exports all of `chu/base` and adds heap-allocated nominal sum types with fuse
 
 All three tiers execute through the same parameterized pipeline in `private/language.rkt`:
 
-1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), and lexical α-renaming.
+1. **`private/expand.rkt`** — Hygienic `syntax-rules` expansion, prelude macros (`begin`, `let`, `let*`, `let*-values`, `cond`, `absurd`, `match`, `match/box`, `match-let*`, `match-let*-values`), and lexical α-renaming.
 2. **`private/types.rkt` & `private/structs.rkt`** — Type normalization (shallow SOP), `define-type` alias validation, inline struct cycle checking, and nominal operation registration.
 3. **`private/ast.rkt`** — Core AST construction.
 4. **`private/check.rkt`** — Bidirectional type/kind inference, unification, dead-branch propagation, and static linearity checking.

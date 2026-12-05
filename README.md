@@ -57,7 +57,9 @@ multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 
 ## Core Model (v0)
 
-Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), handles
+Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), built-in
+booleans (`Boolean`, with literals `#f` and `#t` lowered to `0` and `1`, distinct
+from `i32` and `2`, and not auto-exported as bare host scalars), handles
 (`Box A` and `EBox A`), and 1-field nominal `struct` wrappers whose single
 instantiated field is itself a `Word` (such as `(struct ascii ([code : i32]) #:type-name ASCII)`
 or `(struct owner ([ptr : (Box i32)]) #:type-name Owner)`) are Word types;
@@ -95,13 +97,13 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 `(∀ ([t : Type]) (⊸ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀` schemes such as
 `(∀ (a) (∀ (b) (⊸ a b (⊗ b a))))` automatically flatten into a single binder list
 `(∀ ([a : Type] [b : Type]) ...)`. A monomorphic entry uses an empty binder list, as in
-`(∀ () (⊸ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `+`.
+`(∀ () (⊸ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `i32+`.
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
 | `Type` (default) | Word types in v0 | Exactly once |
 | `Word` | Types that occupy one four-byte Wasm slot | Exactly once |
-| `Copy` | Copyable **Word** types (`i32`, `[t : Copy]`) | May be used more than once or dropped |
+| `Copy` | Copyable **Word** types (`i32`, `Boolean`, `[t : Copy]`) | May be used more than once or dropped |
 
 Concrete copyability is distinct from the Word-sized `[t : Copy]` quantifier:
 `0` is copyable, and `(⊕ T0 ... Tn-1)` is copyable iff every `Ti` is copyable,
@@ -131,7 +133,18 @@ When the primitive table is built, `(∀ (t) (⊸ (EBox t)))` expands to the
 | `swap` | `(⊸ (Box T) T ... (⊗ (Box T) T))` | Load old slots, overwrite all canonical slots with new value, return `(ptr, old ...)` |
 | `peek` | `(⊸ (Box T) (⊗ (Box T) T))` (copyable `T`) | Copy a concrete `copyable-type?` payload alongside the original box handle |
 
-Scalar arithmetic primitives (`+`, `-`, `<`) are typed as `(⊸ i32 i32 i32)`.
+Trap-free Wasm 32-bit primitives operate on the single `i32` type with explicit
+sign-agnostic (`i32`), signed (`s32`), and unsigned (`u32`) prefixes; all shift
+counts wrap `mod 32` and all comparisons return `Boolean`:
+
+| Category | Primitives | Linear Type | Wasm Lowering |
+| :--- | :--- | :--- | :--- |
+| **Sign-agnostic arithmetic** | `i32+`, `i32-`, `i32*` | `(⊸ i32 i32 i32)` | `i32.add`, `i32.sub`, `i32.mul` (32-bit wrapping) |
+| **Sign-agnostic bitwise** | `i32and`, `i32or`, `i32xor`, `i32shl` | `(⊸ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl` (`mod 32`) |
+| **Sign-agnostic equality** | `i32=`, `i32!=` | `(⊸ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
+| **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(⊸ i32 i32 i32)`; `(⊸ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
+| **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(⊸ i32 i32 i32)`; `(⊸ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
+
 Copy-payload mutation such as `set-box` is derivable directly from `swap` (see
 the examples below).
 
@@ -141,13 +154,13 @@ Chu keeps a small core AST and defines its surface binding and sequencing forms
 as hygienic `syntax-rules` prelude macros.
 
 **Core Forms**:
-- Integer literals, lexical variables, and first-order function/primitive calls.
+- Integer literals (`i32`), boolean literals (`#f`, `#t` of type `Boolean`), lexical variables, and first-order function/primitive calls.
 - `(values e ...)` returns zero or more values left to right; `(values)` produces `1`.
 - `(let-values ([(id ...) rhs]) body)` binds zero or more results of one
   expression and evaluates a single body.
-- `(if test then else)` takes the then branch for any nonzero `i32`; both
-  branches must agree on Chu result types and incoming linear consumption
-  (dead branches merge vacuously with live branches).
+- `(if test then else)` requires a `Boolean` condition (`#t` takes `then`, `#f`
+  takes `else`); both branches must agree on Chu result types and incoming linear
+  consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
   `(ann (ebox) (EBox i32))` or `(ann (values-at 0 7) (⊕ i32 1))`).
 - `((inst-at callee k T) arg ...)` explicitly instantiates the `k`-th remaining
@@ -186,6 +199,9 @@ as hygienic `syntax-rules` prelude macros.
   implicit `begin` body.
 - `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
   multi-value bindings in order with an implicit `begin` body.
+- `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
+  over `Boolean` tests with an implicit `begin` per clause and a mandatory final
+  `else` clause.
 - `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0`.
 - `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
   matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
@@ -198,7 +214,7 @@ as hygienic `syntax-rules` prelude macros.
   patterns (variables or nested `struct` patterns) via `match` with an implicit `begin` body.
 - `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
   irrefutable patterns via `match/values` with an implicit `begin` body—for example,
-  `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (+ x y))`.
+  `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
 > **Migration note**: The legacy fused heap-matching form in `chu/main`
 > (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)
@@ -209,7 +225,8 @@ as hygienic `syntax-rules` prelude macros.
 > `match/box`, and `match/enum` are reserved identifiers.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
-wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/box`,
+wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
+`s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,
 `match/values`, `match/values-at`, and `match/enum` bodies desugar like `begin`.
 
 ### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
@@ -300,8 +317,8 @@ phase 1):
 
 (: inc-twice (⊸ (Box i32) (Box i32)))
 (define (inc-twice b)
-  (let* ([b (update-box b v (+ v 1))]
-         [b (update-box b v (+ v 1))])
+  (let* ([b (update-box b v (i32+ v 1))]
+         [b (update-box b v (i32+ v 1))])
     b))
 ```
 
@@ -329,7 +346,7 @@ by prefix sums of preceding field slot widths. Zero-slot structs (`Nil`, `False`
 `ebox` emits `(i32.const 1)` and `debox` emits `(drop)` with zero heap traffic
 and unlimited live handles.
 A 1-field `struct` whose single instantiated field is `Word` inherits `Word`
-(e.g., `ASCII(i32)` is `Word` + `Copy`, still requiring `ascii->values` for `+`
+(e.g., `ASCII(i32)` is `Word` + `Copy`, still requiring `ascii->values` for `i32+`
 and not auto-exported as a scalar `i32`; `Owner(Box i32)` is `Word` + strictly
 linear). Multi-field structs like `Point(i32, i32)` are stack-passable and
 copyable, but non-`Word`.
@@ -453,7 +470,7 @@ cons shells in place and freeing the input's null shell.
 
 (: point-sum (⊸ (Box Point) i32))
 (define (point-sum p)
-  (match/enum [eb p] [(point x y) (debox eb) (+ x y)]))
+  (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)]))
 
 (: point-demo (⊸ (⊗ i32 i32)))
 (define (point-demo)
@@ -481,12 +498,12 @@ cons shells in place and freeing the input's null shell.
 (: inc-box (⊸ (Box i32) (Box i32)))
 (define (inc-box b)
   (let-values ([(eb v) (take b)])
-    (put eb (+ v 1))))
+    (put eb (i32+ v 1))))
 
 (: put-abs (⊸ (EBox i32) i32 (Box i32)))
 (define (put-abs eb x)
-  (if (< x 0)
-      (put eb (- 0 x))
+  (if (s32< x 0)
+      (put eb (i32- 0 x))
       (put eb x)))
 
 (: replace-inner (⊸ (Box (Box i32)) (Box i32) (Box (Box i32))))

@@ -38,14 +38,14 @@
   (let-values ([(eb v) (take b)])
     (begin
       (debox eb)
-      (+ v 1))))
+      (i32+ v 1))))
 
 (: prelude-demo (⊸ i32))
 (define (prelude-demo)
   (let* ([a (box 10)]
          [b (let ([c (box 20)]) c)])
     (debox (ann (ebox) (EBox i32)))
-    (+ (multi-body a) (unbox b))))
+    (i32+ (multi-body a) (unbox b))))
 SOURCE
        ))
     (check-regexp-match #rx"prelude-demo" wat))
@@ -56,10 +56,10 @@ SOURCE
        #<<SOURCE
 #lang chu
 (: core-probe (⊸ i32))
-(define (core-probe) (let ([if 1]) (if if 42 0)))
+(define (core-probe) (let ([if #t]) (if if 42 0)))
 
 (: prelude-probe (⊸ i32))
-(define (prelude-probe) (let ([let 41]) (let ([x let]) (+ x 1))))
+(define (prelude-probe) (let ([let 41]) (let ([x let]) (i32+ x 1))))
 SOURCE
        ))
     (check-regexp-match #rx"core-probe" wat)
@@ -89,7 +89,7 @@ SOURCE
      (let ([tmp (put (ebox) val)])
        (let*-values ([(eb v) (take tmp)])
          (debox eb)
-         (+ v body)))]))
+         (i32+ v body)))]))
 
 (: box (∀ (t) (⊸ t (Box t))))
 (define (box v) (put (ebox) v))
@@ -158,7 +158,7 @@ SOURCE
 (define (shadowed-literal yes linear-box)
   (let*-values ([(eb v) (take linear-box)])
     (debox eb)
-    (pick yes (values 1 2) (+ v yes))))
+    (pick yes (values 1 2) (i32+ v yes))))
 SOURCE
        ))
     (check-regexp-match #rx"i32[.]add" wat))
@@ -191,22 +191,22 @@ SOURCE
                      (= (syntax-line site) expected-line)
                      (= (syntax-column site) expected-col)))))
        (λ () (compile-chu-source source))))
-    ;; Error inside a macro argument: (+ x y) at line 5, column 8 (arg y is Box i32 at col 13).
+    ;; Error inside a macro argument: (i32+ x y) at line 5, column 8 (arg y is Box i32 at col 13).
     (check-location
      (string-append "#lang chu\n"
                     "(define-syntax wrap (syntax-rules () [(_ e) (let ([t e]) t)]))\n"
                     "(: bad (⊸ i32 (Box i32) i32))\n"
                     "(define (bad x y)\n"
-                    "  (wrap (+ x y)))")
-     5 13 #rx"[+] argument 2: expected i32, got [(]Box i32[)]")
+                    "  (wrap (i32+ x y)))")
+     5 16 #rx"i32[+] argument 2: expected i32, got [(]Box i32[)]")
     ;; Error inside an improper-list macro argument: unknown at line 5, column 16.
     (check-location
      (string-append "#lang chu\n"
                     "(define-syntax unpack (syntax-rules () [(_ (e . tail)) e]))\n"
                     "(: bad (⊸ i32))\n"
                     "(define (bad)\n"
-                    "  (unpack ((+ 1 unknown) . ignored)))")
-     5 16 #rx"unbound variable")
+                    "  (unpack ((i32+ 1 unknown) . ignored)))")
+     5 19 #rx"unbound variable")
     ;; Error inside a macro template: leaked EBox introduced by template points to call site (line 5, col 2).
     (check-location
      (string-append "#lang chu\n"
@@ -217,7 +217,7 @@ SOURCE
      5 2 #rx"unused linear binding: eb"))
 
   (test-case "Reserved macro names and malformed define-syntax forms are rejected"
-    (for ([name (in-list '(if let begin ebox match match/box match-let* match-let*-values define-syntax))])
+    (for ([name (in-list '(if cond let begin ebox match match/box match-let* match-let*-values define-syntax))])
       (check-exn
        (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"reserved macro name" (exn-message e))))
        (λ ()
@@ -247,7 +247,7 @@ SOURCE
 (: test-macros (⊸ i32 i32))
 (define (test-macros v)
   (let ([s (ann (values-at 1) (⊕ i32 1))])
-    (unwrap-or s (+ v 1))))
+    (unwrap-or s (i32+ v 1))))
 
 (: test-absurd (⊸ (⊕ 0 i32) i32))
 (define (test-absurd s)
@@ -301,14 +301,14 @@ SOURCE
   (syntax-rules ()
     [(_ p-expr px body)
      (match/values p-expr
-       [((point px tmp)) (+ body tmp)])]))
+       [((point px tmp)) (i32+ body tmp)])]))
 
 (: probe (⊸ i32))
 (define (probe)
   (let ([tmp 100])
-    (+ tmp
+    (i32+ tmp
        (if-bool (ann (values-at 1 (true)) Bool)
-                (with-point (point 10 20) x (+ x 5))
+                (with-point (point 10 20) x (i32+ x 5))
                 0))))
 SOURCE
        ))
@@ -336,18 +336,18 @@ SOURCE
   (syntax-rules ()
     [(_ p-expr px body)
      (match p-expr
-       [(point px tmp) (+ body tmp)])]))
+       [(point px tmp) (i32+ body tmp)])]))
 
 (: make-bool (⊸ i32 Bool))
 (define (make-bool n)
-  (if n (values-at 1 (true)) (values-at 0 (false))))
+  (if (i32!= n 0) (values-at 1 (true)) (values-at 0 (false))))
 
 (: probe (⊸ i32))
 (define (probe)
   (let ([tmp 100])
-    (+ tmp
+    (i32+ tmp
        (if-bool (make-bool 1)
-                (with-point (point 10 20) x (+ x 5))
+                (with-point (point 10 20) x (i32+ x 5))
                 0))))
 SOURCE
        ))
@@ -365,22 +365,22 @@ SOURCE
 (define (outer-val p)
   (let ([val 100])
     (match/box [eb p]
-      [(point x y) (debox eb) (+ val (+ x y))])))
+      [(point x y) (debox eb) (i32+ val (i32+ x y))])))
 
 (: eb-named-val (⊸ (Box Point) i32))
 (define (eb-named-val p)
   (match/box [val p]
-    [(point x y) (debox val) (+ x y)]))
+    [(point x y) (debox val) (i32+ x y)]))
 
 (: pat-named-val (⊸ (Box Point) i32))
 (define (pat-named-val p)
   (match/box [eb p]
-    [(point val y) (debox eb) (+ val y)]))
+    [(point val y) (debox eb) (i32+ val y)]))
 
 (: probe (⊸ i32))
 (define (probe)
-  (+ (outer-val (put (ebox) (point 1 2)))
-     (+ (eb-named-val (put (ebox) (point 3 4)))
+  (i32+ (outer-val (put (ebox) (point 1 2)))
+     (i32+ (eb-named-val (put (ebox) (point 3 4)))
         (pat-named-val (put (ebox) (point 5 6))))))
 SOURCE
        ))
@@ -398,22 +398,75 @@ SOURCE
     [(_ bp x-id body)
      (match-let*-values ([(eb (point x-id tmp)) (take bp)]
                          [() (debox eb)])
-       (+ body tmp))]))
+       (i32+ body tmp))]))
 
 (define-syntax shift-point-sum
   (syntax-rules ()
     [(_ p-expr dx body)
      (match-let* ([(point tmp y) p-expr]
-                  [shifted (+ tmp dx)])
-       (+ body (+ shifted y)))]))
+                  [shifted (i32+ tmp dx)])
+       (i32+ body (i32+ shifted y)))]))
 
 (: probe (⊸ i32))
 (define (probe)
   (let ([tmp 100])
-    (+ (with-unboxed-point (put (ebox) (point 3 4)) px (+ px tmp))
+    (i32+ (with-unboxed-point (put (ebox) (point 3 4)) px (i32+ px tmp))
        (shift-point-sum (point 10 20) 5 tmp))))
 SOURCE
        ))
     (check-regexp-match #rx"probe" wat))
+
+  (test-case "Prelude cond supports multi-branch, linear consistency, and hygienic else shadowing"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(define-syntax classify-sign
+  (syntax-rules ()
+    [(_ x)
+     (cond
+       [(s32< x 0) -1]
+       [(i32= x 0) 0]
+       [else 1])]))
+
+(: linear-cond (⊸ i32 (Box i32) i32))
+(define (linear-cond n b)
+  (cond
+    [(s32< n 0)
+     (match-let*-values ([(eb v) (take b)])
+       (debox eb)
+       (i32- 0 v))]
+    [(i32= n 0)
+     (match-let*-values ([(eb v) (take b)])
+       (debox eb)
+       v)]
+    [else
+     (match-let*-values ([(eb v) (take b)])
+       (debox eb)
+       (i32+ v 10))]))
+
+(: probe (⊸ i32))
+(define (probe)
+  (let ([else #f])
+    (i32+ (if else 100 (classify-sign 5))
+          (linear-cond 1 (put (ebox) 31)))))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat))
+
+  (test-case "Locally shadowing else prevents it from matching cond's else literal"
+    (check-exn
+     #rx"bad syntax"
+     (λ ()
+       (compile-chu-source
+        #<<SOURCE
+#lang chu
+(: bad (⊸ i32))
+(define (bad)
+  (let ([else #t])
+    (cond
+      [else 1])))
+SOURCE
+        ))))
 
 )

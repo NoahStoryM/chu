@@ -80,8 +80,8 @@
       (let-values ([(eb2 p) (take b)])
         (let-values ([() (debox eb2)])
           (let-values ([(x y) (point->values p)])
-            (values (+ x y)
-                    (bool->i32 (values-at 1 (true)))
+            (values (i32+ x y)
+                    (if (s32< -1 0) (bool->i32 (values-at 1 (true))) 0)
                     (unwrap-sparse (values-at 2 7)))))))))
 SOURCE
   )
@@ -99,7 +99,7 @@ SOURCE
   (syntax-rules ()
     [(_ b)
      (let*-values ([(eb v) (take b)])
-       (put eb (+ v 1)))]))
+       (put eb (i32+ v 1)))]))
 
 (: bool->i32 (⊸ Bool i32))
 (define (bool->i32 b)
@@ -118,14 +118,17 @@ SOURCE
 (define (sum-boxed-point bp)
   (let ([val 10])
     (match/box [eb bp]
-      [(point x y) (debox eb) (+ val (+ x y))])))
+      [(point x y) (debox eb) (i32+ val (i32+ x y))])))
 
 (: sum-via-match-let (⊸ (Box Point) i32))
 (define (sum-via-match-let bp)
   (match-let*-values ([(eb (point x y)) (take bp)]
                       [() (debox eb)])
     (match-let* ([(point a b) (point x y)])
-      (+ a b))))
+      (cond
+        [(s32< a 0) 0]
+        [(i32= a 19) (i32+ a b)]
+        [else 999]))))
 
 (: base-probe (⊸ (⊗ i32 i32 i32 i32 i32)))
 (define (base-probe)
@@ -140,9 +143,9 @@ SOURCE
                 [(b v2) (swap b 99)]
                 [(eb2 v3) (take b)])
     (debox eb2)
-    (values (+ (+ old-x cur-x) (+ fx fy))
-            (+ v1 (+ v2 v3))
-            (+ (bool->i32 (values-at 1 (true)))
+    (values (i32+ (i32+ old-x cur-x) (i32+ fx fy))
+            (i32+ v1 (i32+ v2 v3))
+            (i32+ (bool->i32 (values-at 1 (true)))
                (fin->i32 (values-at 2)))
             (sum-boxed-point (put (ebox) (point 11 21)))
             (sum-via-match-let (put (ebox) (point 19 23))))))
@@ -190,6 +193,8 @@ SOURCE
                    "#lang chu/kernel\n(: f (⊸ i32))\n(define (f) (let*-values ([(x) 1]) x))")
     (reject-kernel "begin in kernel" #rx"begin is not available in chu/kernel"
                    "#lang chu/kernel\n(: f (⊸ i32))\n(define (f) (begin (values) 1))")
+    (reject-kernel "cond in kernel" #rx"cond is not available in chu/kernel"
+                   "#lang chu/kernel\n(: f (⊸ i32))\n(define (f) (cond [else 1]))")
     (reject-kernel "absurd in kernel" #rx"absurd is not available in chu/kernel"
                    "#lang chu/kernel\n(: f (⊸ 0 i32))\n(define (f z) (absurd z))")
     (reject-kernel "match/values in kernel" #rx"match/values is not available in chu/kernel"
@@ -240,9 +245,9 @@ SOURCE
     (reject-base "enum in base" #rx"enum is not available in chu/base"
                  "#lang chu/base\n(enum Option (none) (some i32))\n(: f (⊸ i32))\n(define (f) 0)")
     (reject-base "match/enum in base" #rx"match/enum is not available in chu/base"
-                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) i32))\n(define (f p) (match/enum [eb p] [(point x y) (debox eb) (+ x y)]))")
+                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) i32))\n(define (f p) (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)]))")
     (reject-base "macro expanding to match/enum in base" #rx"match/enum is not available in chu/base"
-                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match/enum [eb p] [(point x y) (debox eb) (+ x y)])]))\n(: f (⊸ (Box Point) i32))\n(define (f p) (unp p))"))
+                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)])]))\n(: f (⊸ (Box Point) i32))\n(define (f p) (unp p))"))
 
   (test-case "#lang chu accepts full tower including enum and match"
     (define wat (eval-lang-module main-source))
@@ -259,7 +264,7 @@ SOURCE
               (: probe (⊸ i32))
               (define (probe)
                 (let-values ([(x y) (point->values (point 20 22))])
-                  (+ x y)))))
+                  (i32+ x y)))))
        #:tier 'kernel))
     (check-equal? (eval-chu-exports kernel-checked)
                   `(("probe" . ,(eval-ok '(42)))))
@@ -270,7 +275,7 @@ SOURCE
               (: probe (⊸ i32))
               (define (probe)
                 (let-values ([(x y) (point->values (point 20 22))])
-                  (+ x y)))))
+                  (i32+ x y)))))
        #:tier 'kernel))
     (check-true (wasm-module? kernel-wasm))
     (check-regexp-match #rx"export \"probe\"" (wasm-module->wat kernel-wasm))))

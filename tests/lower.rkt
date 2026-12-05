@@ -40,7 +40,7 @@
                (define (pick s)
                  (match/values-at s
                    [(0) (values 7 8)]
-                   [(1 x) (values x (+ x 1))]))
+                   [(1 x) (values x (i32+ x 1))]))
                (: probe (⊸ (⊗ i32 i32)))
                (define (probe) (pick (values-at 1 19))))))))
     (define mod (lower-to-wasm checked))

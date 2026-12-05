@@ -54,10 +54,10 @@
 
     (: fill (⊸ i32 (EBox (Box i32)) (EBox i32) (EBox i32) (⊗ i32 i32)))
     (define (fill n target spare-put spare-swap)
-      (if n
+      (if (i32!= n 0)
           (let*-values (,@(for/list ([slot (in-list scratch-slots)])
                             `((,slot) (ann (ebox) (EBox i32))))
-                        [(a b) (fill (- n 1) target spare-put spare-swap)])
+                        [(a b) (fill (i32- n 1) target spare-put spare-swap)])
             ,@(for/list ([slot (in-list scratch-slots)]) `(debox ,slot))
             (values a b))
           (at-capacity target spare-put spare-swap)))
@@ -69,10 +69,10 @@
     (define (repeat-demo) (order-demo))
 
     (: nonzero-demo (⊸ (⊗ i32 i32)))
-    (define (nonzero-demo) (if -1 (values 1 2) (values 3 4)))
+    (define (nonzero-demo) (if #t (values 1 2) (values 3 4)))
 
     (: zero-demo (⊸ (⊗ i32 i32)))
-    (define (zero-demo) (if 0 (values 1 2) (values 3 4)))))
+    (define (zero-demo) (if #f (values 1 2) (values 3 4)))))
 
 (module+ test
   (define wat2wasm (find-executable-path "wat2wasm"))
@@ -180,12 +180,12 @@
                    [(eb2 y) (take b)])
        (debox eb)
        (debox eb2)
-       (+ x y))]))
+       (i32+ x y))]))
 
 (: macro-probe (⊸ i32))
 (define (macro-probe)
   (let* ([eb (put (ebox) 10)]
-         [eb (update-box eb v (+ v 5))]
+         [eb (update-box eb v (i32+ v 5))]
          [other (put (ebox) 27)])
     (unbox-add plus eb other)))
 SOURCE
@@ -220,9 +220,9 @@ SOURCE
            (: dispatch-wide (⊸ (⊕ 1 (⊗ i32 i32) i32) (⊗ i32 i32)))
            (define (dispatch-wide s)
              (match/values-at s
-               [(2 n) (values n (+ n 1))]
+               [(2 n) (values n (i32+ n 1))]
                [(0) (values 10 20)]
-               [(1 a b) (values (+ a b) (- b a))]))
+               [(1 a b) (values (i32+ a b) (i32- b a))]))
 
            (: wide-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
            (define (wide-probe)
@@ -237,9 +237,9 @@ SOURCE
              (match/values-at s
                [(0 inner)
                 (match/values-at inner
-                  [(0 x) (+ x 100)]
+                  [(0 x) (i32+ x 100)]
                   [(1) 200])]
-               [(1 y) (+ y 300)]))
+               [(1 y) (i32+ y 300)]))
 
            (: nested-sum-probe (⊸ (⊗ i32 i32 i32)))
            (define (nested-sum-probe)
@@ -279,16 +279,16 @@ SOURCE
 
      (test-case "Dead operand truncation, strict dead propagation, unary channels, and contextual expected types assemble and run"
        (define review-program
-         '((: dead-values (⊸ i32 0 i32))
+         '((: dead-values (⊸ Boolean 0 i32))
            (define (dead-values flag z)
              (if flag (values (absurd z) 1 2) 42))
-           (: dead-call (⊸ i32 0 (⊗ i32 i32)))
+           (: dead-call (⊸ Boolean 0 (⊗ i32 i32)))
            (define (dead-call flag z)
-             (if flag (+ (absurd z) 1) (values 20 22)))
-           (: dead-ann (⊸ i32 0 (⊗ i32 i32)))
+             (if flag (i32+ (absurd z) 1) (values 20 22)))
+           (: dead-ann (⊸ Boolean 0 (⊗ i32 i32)))
            (define (dead-ann flag z)
              (if flag (ann (absurd z) i32) (values 20 22)))
-           (: dead-if-test (⊸ i32 0 (⊗ i32 i32)))
+           (: dead-if-test (⊸ Boolean 0 (⊗ i32 i32)))
            (define (dead-if-test flag z)
              (if flag (if (absurd z) 1 2) (values 20 22)))
 
@@ -297,13 +297,13 @@ SOURCE
            (: pair-sig (⊸ (⊕ (⊗ i32 i32))))
            (define (pair-sig) (values-at 0 20 22))
            (: in-pair (⊸ (⊕ (⊗ i32 i32)) i32))
-           (define (in-pair a b) (+ a b))
+           (define (in-pair a b) (i32+ a b))
 
            (: nothing (∀ (t) (⊸ (⊕ t 1))))
            (define (nothing) (values-at 1))
            (: id (∀ (t) (⊸ t t)))
            (define (id x) x)
-           (: choose-opt (⊸ i32 (⊕ i32 1)))
+           (: choose-opt (⊸ Boolean (⊕ i32 1)))
            (define (choose-opt flag)
              (if flag (nothing) (values-at 0 (values-at 0 42))))
 
@@ -324,7 +324,7 @@ SOURCE
            (: pick (⊸ (⊕ 0 i32) i32))
            (define (pick s)
              (match/values-at s
-               [(0 z) (+ (pair (absurd z)) 1)]
+               [(0 z) (i32+ (pair (absurd z)) 1)]
                [(1 x) x]))
            (: dead-let (⊸ 0 i32))
            (define (dead-let z) (let ([x (absurd z)]) x))
@@ -335,7 +335,7 @@ SOURCE
                (unit-sig)
                (let-values ([(a b) (pair-sig)])
                  (values (in-pair a b)
-                         (match/values-at (choose-opt 0) [(0 x) x] [(1) 0])
+                         (match/values-at (choose-opt #f) [(0 x) x] [(1) 0])
                          (id (values-at 0 7))
                          (unwrap-dead-arg (values-at 1 42))
                          (unwrap-dead-copy (values-at 1 42))
@@ -377,14 +377,14 @@ SOURCE
                            [(lb old-b old-n) (swap lb (box 7) 8)]
                            [(leb new-b new-n) (take lb)])
                (debox leb)
-               (values (+ p1 p2) (+ o1 n1) (+ (unbox old-b) old-n) (+ (unbox new-b) new-n))))
+               (values (i32+ p1 p2) (i32+ o1 n1) (i32+ (unbox old-b) old-n) (i32+ (unbox new-b) new-n))))
 
            ;; 3. Short-arm overwrite regression (swap & take+put) on Box (⊕ 1 (⊗ i32 i32) i32)
            (: eval-wide (⊸ (⊕ 1 (⊗ i32 i32) i32) i32))
            (define (eval-wide s)
              (match/values-at s
                [(0) 1000]
-               [(1 a b) (+ a b)]
+               [(1 a b) (i32+ a b)]
                [(2 n) n]))
 
            (: sum-overwrite-probe (⊸ (⊗ i32 i32 i32 i32)))
@@ -401,15 +401,15 @@ SOURCE
                (debox eb3)
                (values (eval-wide old1)
                        (eval-wide peeked)
-                       (+ (eval-wide short1) (eval-wide old2))
+                       (i32+ (eval-wide short1) (eval-wide old2))
                        (eval-wide final))))
 
            ;; 4. Nested sum inside Box + linear sum inside Box + inhabited (⊕ 0 i32) inside Box
            (: eval-nested (⊸ (⊕ (⊕ i32 1) i32) i32))
            (define (eval-nested s)
              (match/values-at s
-               [(0 inner) (match/values-at inner [(0 x) (+ x 10)] [(1) 20])]
-               [(1 y) (+ y 30)]))
+               [(0 inner) (match/values-at inner [(0 x) (i32+ x 10)] [(1) 20])]
+               [(1 y) (i32+ y 30)]))
 
            (: nested-and-linear-box-probe (⊸ (⊗ i32 i32 i32 i32)))
            (define (nested-and-linear-box-probe)
@@ -461,7 +461,7 @@ SOURCE
                            [() (debox eb3)]
                            [(eb4 s4) (take (shared-dead-first (values-at 1 42)))]
                            [() (debox eb4)])
-               (values (match/values-at s1 [(0 n) (+ n 1)] [(1) 42])
+               (values (match/values-at s1 [(0 n) (i32+ n 1)] [(1) 42])
                        (match/values-at s2 [(0 n) n] [(1) 0])
                        (match/values-at s3 [(0 z _n) (absurd z)] [(1 n) n])
                        (match/values-at s4 [(0 n) n] [(1) 0]))))))
@@ -491,7 +491,7 @@ SOURCE
            (define (sum-list xs)
              (match/enum [eb xs]
                [(null) (debox eb) 0]
-               [(cons h t) (debox eb) (+ h (sum-list t))]))
+               [(cons h t) (debox eb) (i32+ h (sum-list t))]))
 
            (: alias-inst-probe (⊸ (⊗ Int Int Int)))
            (define (alias-inst-probe)
@@ -507,7 +507,7 @@ SOURCE
                            [() (debox eb-num)]
                            [(xs) (rev-onto (cons 3 (cons 7 (cons 11 ((inst-at null 0 Int)))))
                                            ((inst-at null 0 Int)))])
-               (values v1 (+ n-num v-box) (sum-list xs))))))
+               (values v1 (i32+ n-num v-box) (sum-list xs))))))
        (check-exports (compile-and-run (compile-datums alias-inst-program))
                       '("alias-inst-probe() => i32:42, i32:35, i32:21")))
 
@@ -538,7 +538,7 @@ SOURCE
                (debox eb2)
                (debox meb)
                (values (match/values-at flag [(0) 10] [(1) 20])
-                       (+ (index t) (index t2)))))))
+                       (i32+ (index t) (index t2)))))))
        (check-exports (compile-and-run (compile-datums fin-program))
                       '("probe() => i32:2"
                         "bool-and-box-probe() => i32:20, i32:2")))
@@ -558,7 +558,7 @@ SOURCE
             (define (pick s)
               (match/values-at s
                 [(0) (values 7 8)]
-                [(1 x) (values x (+ x 1))]))
+                [(1 x) (values x (i32+ x 1))]))
             (: probe (⊸ (⊗ i32 i32)))
             (define (probe) (pick (values-at 1 19))))))
        (check-equal? (map wasm-export-name (wasm-module-exports br-table-mod))
@@ -587,8 +587,8 @@ SOURCE
                [(nil) (debox eb) acc]
                [(cons h t)
                 (debox eb)
-                (fold-digits t (+ (+ (+ acc acc) (+ (+ acc acc) (+ acc acc)))
-                                  (+ (+ acc acc) (+ (+ acc acc) h))))]))
+                (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
+                                  (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))]))
            (: rev-onto-probe (⊸ i32))
            (define (rev-onto-probe)
              (fold-digits (rev-onto (mk-cons 2 (mk-cons 5 (mk-cons 9 (mk-nil))))
@@ -604,28 +604,28 @@ SOURCE
            (: eval-at (⊸ Sparse i32))
            (define (eval-at s)
              (match/values-at s
-               [(2 n) (+ n 10)]
+               [(2 n) (i32+ n 10)]
                [(5 b)
                 (match-let*-values ([(eb v) (take b)])
                   (debox eb)
-                  (+ v 20))]))
+                  (i32+ v 20))]))
            (: eval-match (⊸ Sparse i32))
            (define (eval-match s)
              (match s
-               [n (+ n 100)]
+               [n (i32+ n 100)]
                [b
                 (match-let*-values ([(eb v) (take b)])
                   (debox eb)
-                  (+ v 200))]))
+                  (i32+ v 200))]))
            (: result-probe (⊸ (Result i32 0) i32))
            (define (result-probe r)
              (match-let* ([v r])
-               (+ (match r [x x])
-                  (+ (match r [e (absurd e)] [x x])
-                     (+ (match/values-at r [(1 x) x]) v)))))
+               (i32+ (match r [x x])
+                  (i32+ (match r [e (absurd e)] [x x])
+                     (i32+ (match/values-at r [(1 x) x]) v)))))
            (: zero-factor-probe (⊸ (⊕ (⊗ 0 i32) i32) i32))
            (define (zero-factor-probe s)
-             (+ (match/values-at s [(1 n) n])
+             (i32+ (match/values-at s [(1 n) n])
                 (match s [n n])))
            (: all-dead-at (⊸ (⊕ 0 0) i32))
            (define (all-dead-at s) (match/values-at s))
@@ -654,20 +654,20 @@ SOURCE
            (define (id x) x)
            (: hold-unit-boxes (⊸ i32 i32))
            (define (hold-unit-boxes n)
-             (if n
+             (if (i32!= n 0)
                  (let*-values (,@(for/list ([s (in-list zst-slots)])
                                    `((,s) (id (put (ann (ebox) (EBox 1))))))
-                               [(r) (hold-unit-boxes (- n 1))])
+                               [(r) (hold-unit-boxes (i32- n 1))])
                    ,@(for/list ([s (in-list zst-slots)])
                        `(debox (take ,s)))
                    r)
                  16800))
            (: hold-nil-boxes (⊸ i32 i32))
            (define (hold-nil-boxes n)
-             (if n
+             (if (i32!= n 0)
                  (let*-values (,@(for/list ([s (in-list zst-slots)])
                                    `((,s) (id (put (ebox) (nil)))))
-                               [(r) (hold-nil-boxes (- n 1))])
+                               [(r) (hold-nil-boxes (i32- n 1))])
                    ,@(for/list ([s (in-list zst-slots)])
                        `(let-values ([(eb _n) (take ,s)]) (debox eb)))
                    r)
@@ -684,5 +684,29 @@ SOURCE
        (define wat (compile-datums zst-unlimited-program))
        (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat))
        (check-exports (compile-and-run wat)
-                      '("zst-probe() => i32:16800, i32:16800, i32:42")))]
+                      '("zst-probe() => i32:16800, i32:16800, i32:42")))
+
+     (test-case "Boolean, cond, and trap-free Wasm 32-bit primitives assemble, validate, and run"
+       (define bool-prims-program
+         '((: b2i (⊸ Boolean i32))
+           (define (b2i b) (if b 1 0))
+           (: classify (⊸ i32 i32))
+           (define (classify n)
+             (cond
+               [(s32< n 0) -1]
+               [(i32= n 0) 0]
+               [else 1]))
+           (: bool-prims-probe (⊸ (⊗ i32 i32 i32 i32 i32 i32)))
+           (define (bool-prims-probe)
+             (let*-values ([(bb) (put (ebox) (u32< 1 -1))]
+                           [(eb flag) (take bb)]
+                           [() (debox eb)])
+               (values (i32+ (classify -7) (i32+ (classify 0) (classify 9)))
+                       (b2i flag)
+                       (b2i (s32< -1 1))
+                       (s32shr -1 1)
+                       (u32shr -1 1)
+                       (i32shl 1 33))))))
+       (check-exports (compile-and-run (compile-datums bool-prims-program))
+                      '("bool-prims-probe() => i32:0, i32:1, i32:1, i32:4294967295, i32:2147483647, i32:2")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

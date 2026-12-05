@@ -156,19 +156,30 @@
         (append acc (eval-expr e env))))
 
     (define (apply-primitive callee arg-vals)
+      (define (bin2 f)
+        (match arg-vals
+          [(list a b) (list (f a b))]
+          [_ (trap! 'arity)]))
       (case callee
-        [(+)
-         (match arg-vals
-           [(list a b) (list (i32-signed (+ a b)))]
-           [_ (trap! 'arity)])]
-        [(-)
-         (match arg-vals
-           [(list a b) (list (i32-signed (- a b)))]
-           [_ (trap! 'arity)])]
-        [(<)
-         (match arg-vals
-           [(list a b) (list (if (< (i32-signed a) (i32-signed b)) 1 0))]
-           [_ (trap! 'arity)])]
+        [(i32+)   (bin2 (λ (a b) (i32-signed (+ a b))))]
+        [(i32-)   (bin2 (λ (a b) (i32-signed (- a b))))]
+        [(i32*)   (bin2 (λ (a b) (i32-signed (* a b))))]
+        [(i32and) (bin2 (λ (a b) (i32-signed (bitwise-and (i32-bits a) (i32-bits b)))))]
+        [(i32or)  (bin2 (λ (a b) (i32-signed (bitwise-ior (i32-bits a) (i32-bits b)))))]
+        [(i32xor) (bin2 (λ (a b) (i32-signed (bitwise-xor (i32-bits a) (i32-bits b)))))]
+        [(i32shl) (bin2 (λ (a b) (i32-signed (arithmetic-shift (i32-bits a) (bitwise-and b 31)))))]
+        [(i32=)   (bin2 (λ (a b) (= (i32-bits a) (i32-bits b))))]
+        [(i32!=)  (bin2 (λ (a b) (not (= (i32-bits a) (i32-bits b)))))]
+        [(s32shr) (bin2 (λ (a b) (i32-signed (arithmetic-shift (i32-signed a) (- (bitwise-and b 31))))))]
+        [(s32<)   (bin2 (λ (a b) (< (i32-signed a) (i32-signed b))))]
+        [(s32<=)  (bin2 (λ (a b) (<= (i32-signed a) (i32-signed b))))]
+        [(s32>)   (bin2 (λ (a b) (> (i32-signed a) (i32-signed b))))]
+        [(s32>=)  (bin2 (λ (a b) (>= (i32-signed a) (i32-signed b))))]
+        [(u32shr) (bin2 (λ (a b) (i32-signed (arithmetic-shift (i32-bits a) (- (bitwise-and b 31))))))]
+        [(u32<)   (bin2 (λ (a b) (< (i32-bits a) (i32-bits b))))]
+        [(u32<=)  (bin2 (λ (a b) (<= (i32-bits a) (i32-bits b))))]
+        [(u32>)   (bin2 (λ (a b) (> (i32-bits a) (i32-bits b))))]
+        [(u32>=)  (bin2 (λ (a b) (>= (i32-bits a) (i32-bits b))))]
         [(ebox)
          (unless (null? arg-vals) (trap! 'arity))
          (list (alloc-empty!))]
@@ -286,6 +297,7 @@
       (consume-fuel!)
       (match (expression-form expr)
         [`(const ,n) (list (i32-signed n))]
+        [`(bool ,b) (list b)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(ann ,value ,_) (eval-expr value env)]
         [`(values ,args) (eval-operands args env)]
@@ -307,9 +319,10 @@
         [`(if ,test ,yes ,no)
          (match (eval-expr test env)
            [(list flag)
-            (if (zero? flag)
-                (eval-expr no env)
-                (eval-expr yes env))]
+            (unless (boolean? flag) (trap! 'ownership))
+            (if flag
+                (eval-expr yes env)
+                (eval-expr no env))]
            [_ (trap! 'arity)])]
         [`(match/enum ,ebox-binder ,scrutinee ,arms)
          (match (eval-expr scrutinee env)

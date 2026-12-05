@@ -68,7 +68,7 @@
 
     (: climb (∀ (t) (⊸ i32 t t)))
     (define (climb n x)
-      (if n (unbox (climb (- n 1) (box x))) (ann x t)))
+      (if (i32!= n 0) (unbox (climb (i32- n 1) (box x))) (ann x t)))
 
     (: probe (⊸ (⊗ i32 i32)))
     (define (probe)
@@ -107,7 +107,7 @@
      (define (copy-probe)
        (let*-values ([(x y) (dup (copy-round-trip 7))]
                      [(b before) (read-box (box x))]
-                     [(b) (set-box b (+ y 26))]
+                     [(b) (set-box b (i32+ y 26))]
                      [(b after) (read-box b)])
          (drop (unbox b))
          (values x before after))))))
@@ -147,7 +147,7 @@
                     [(p swapped) (point-x p)]
                     [(p) (point-set-x p 19)]
                     [(eb x y) (point-take p)]
-                    [(p) (point-put eb (+ x y) old)]
+                    [(p) (point-put eb (i32+ x y) old)]
                     [(eb sum previous) (point-take p)])
         (debox eb)
         (values before swapped x sum previous)))
@@ -178,8 +178,8 @@
     ;; allocation alone.
     (: churn-points (⊸ i32 1))
     (define (churn-points n)
-      (if n
-          (begin ,@(make-list 12 '(recycle-point)) (churn-points (- n 1)))
+      (if (i32!= n 0)
+          (begin ,@(make-list 12 '(recycle-point)) (churn-points (i32- n 1)))
           (values)))))
 
 (define struct-match-program

@@ -41,7 +41,7 @@
     (: stamp (⊸ (EBox (Option (Box i32))) (Box i32) (Box (Option (Box i32)))))
     (define (stamp eb b)
       (let*-values ([(b n) (peek b)]
-                    [(b old) (swap b (+ n 1))])
+                    [(b old) (swap b (i32+ n 1))])
         (some-put eb b)))
 
     (: once-probe (⊸ i32))
@@ -112,26 +112,26 @@
               (match/enum [eb (put (ebox) (pair-words 101 102))]
                 [(pair-words x y)
                  (debox eb)
-                 (values (+ old-number x) (+ new-number y)
+                 (values (i32+ old-number x) (i32+ new-number y)
                          (unbox old-box) (unbox new-box))])])])))
 
     (: cycle-units (⊸ i32 1))
     (define (cycle-units count)
-      (if (< count 1)
+      (if (s32< count 1)
           (values)
           (match/enum [eb (ann (unit) (Box (Unit i32)))]
             [(unit)
              (match/enum [eb (unit-put eb)]
-               [(unit) (debox eb) (cycle-units (- count 1))])])))
+               [(unit) (debox eb) (cycle-units (i32- count 1))])])))
 
     ;; Exceed one page's allocation capacity while keeping call depth bounded.
     (: cycle-unit-batches (⊸ i32 1))
     (define (cycle-unit-batches count)
-      (if (< count 1)
+      (if (s32< count 1)
           (values)
           (begin
             (cycle-units 200)
-            (cycle-unit-batches (- count 1)))))
+            (cycle-unit-batches (i32- count 1)))))
 
     (: tagless-unit-probe (⊸ i32))
     (define (tagless-unit-probe)
@@ -187,8 +187,8 @@
 
     (: churn-lists (⊸ i32 1))
     (define (churn-lists n)
-      (if n
-          (begin ,@(make-list 12 '(cycle-list n)) (churn-lists (- n 1)))
+      (if (i32!= n 0)
+          (begin ,@(make-list 12 '(cycle-list n)) (churn-lists (i32- n 1)))
           (values)))
 
     (: mixed-probe (⊸ (⊗ i32 i32 i32 i32)))
@@ -222,19 +222,19 @@
     (: pressure-leaf (⊸ i32 i32))
     (define (pressure-leaf mode)
       (let ([spare (ann (ebox) (EBox Chunk))])
-        (if (< mode 1)
+        (if (s32< mode 1)
             (read-and-free (chunk-put spare 11 73))
-            (if (< mode 2)
+            (if (s32< mode 2)
                 (read-and-free (chunk 11 (release-and-value spare)))
                 (let ([extra (chunk 11 73)])
                   (begin (debox spare) (read-and-free extra)))))))
 
     (: pressure (⊸ i32 i32 i32))
     (define (pressure n mode)
-      (if n
+      (if (i32!= n 0)
           (let* (,@(for/list ([slot (in-list pressure-slots)])
                      `(,slot (ann (ebox) (EBox Chunk))))
-                 [result (pressure (- n 1) mode)])
+                 [result (pressure (i32- n 1) mode)])
             ,@(for/list ([slot (in-list pressure-slots)]) `(debox ,slot))
             result)
           (pressure-leaf mode)))

@@ -143,6 +143,8 @@
      (unless (<= (- (expt 2 31)) n (sub1 (expt 2 32)))
        (raise-syntax-error 'chu "integer literal out of i32 range" source))
      (expression `(const ,n) source)]
+    [(? boolean? b)
+     (expression `(bool ,b) source)]
     [(? symbol? name)
      (define binder
        (hash-ref scope name

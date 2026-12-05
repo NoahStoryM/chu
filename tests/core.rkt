@@ -409,7 +409,7 @@
                                  (define (empty) (null)))))
     (check-regexp-match #rx"[(]call [$]alloc-12[)]" wat))
 
-  (test-case "Single-variant enums omit tags, keep a four-byte floor, and match directly"
+  (test-case "Single-variant enums omit tags, lower 0-field units as ZSTs, and match directly"
     (define-values (types _ enums)
       (parse-nominals (list #'(enum Single (only i32))
                             #'(enum Unit (unit)))))
@@ -417,7 +417,8 @@
     (define unit (hash-ref types 'Unit))
     (check-equal? (type-layout (list single)) (layout 4 4 '(0)))
     (check-equal? (map variant-tag (hash-ref enums single)) '(#f))
-    (check-equal? (type-layout (list unit)) (layout 4 4 '()))
+    (check-equal? (type-layout (list unit)) (layout 0 4 '()))
+    (check-true (zero-slot-object? (list unit)))
     (check-equal? (map variant-tag (hash-ref enums unit)) '(#f))
     (define single-wat
       (compile-datums '((enum Single (only i32))
@@ -438,8 +439,9 @@
       (compile-datums '((enum Unit (unit))
                         (: cycle (⊸ 1))
                         (define (cycle) (match/enum [eb (unit)] [(unit) (debox eb)])))))
-    (check-regexp-match #rx"[(]call [$]alloc-4[)]" unit-wat)
-    (check-regexp-match #rx"[(]call [$]free-4[)]" unit-wat)
+    (check-false (regexp-match? #rx"[$]alloc-4|[$]free-4|[$]free-head-4" unit-wat))
+    (check-regexp-match #rx"[(]i32[.]const 1[)]" unit-wat)
+    (check-regexp-match #rx"[(]drop[)]" unit-wat)
     (match-define `(module ,unit-fields ...) (read (open-input-string unit-wat)))
     (match-define `(func $f0 ,unit-body ...)
       (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) unit-fields))
@@ -1067,7 +1069,7 @@
   ;; --- Slice 2a: Generalized Box/EBox & heap primitives for 1, ⊗, ⊕ ---
 
   (test-case "Heap layouts for 1, ⊗, ⊕, and rejection of 0"
-    (check-equal? (type-layout '1) (layout 4 4 '()))
+    (check-equal? (type-layout '1) (layout 0 4 '()))
     (check-equal? (type-layout '(⊗ i32 i32)) (layout 8 4 '(0 4)))
     (check-equal? (type-layout '(⊕ 1 1)) (layout 4 4 '(0)))
     (check-equal? (type-layout '(⊕ 0 i32)) (layout 8 4 '(0 4)))
@@ -1076,7 +1078,7 @@
     (check-false (type-layout '0))
     (check-false (type-layout '(⊗ 0 i32))))
 
-  (test-case "Box 1 / EBox 1 allocates 4-byte bucket and supports put/take/swap/peek with 0 payload args"
+  (test-case "Box 1 / EBox 1 lowers as zero-allocation ZST (i32.const 1 + drop) with no allocator bucket"
     (define wat
       (compile-datums
        '((: unit-cycle (⊸ 1))
@@ -1087,9 +1089,9 @@
                   [b (swap b)]
                   [eb (take b)])
              (debox eb))))))
-    (check-regexp-match #rx"[(]call [$]alloc-4[)]" wat)
-    (check-regexp-match #rx"[(]call [$]free-4[)]" wat)
-    (check-false (regexp-match? #rx"[$]alloc-0" wat)))
+    (check-regexp-match #rx"[(]i32[.]const 1[)]" wat)
+    (check-regexp-match #rx"[(]drop[)]" wat)
+    (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat)))
 
   (test-case "Box (⊗ ...) and Box (⊕ ...) support bidirectional put/swap, multi-word take, and copyable peek"
     (define wat
@@ -1573,7 +1575,7 @@
 
   ;; --- Issue #22 Stage 1: 0+ field stack-passable nominal structs ---
 
-  (test-case "0-field structs have 0 stack slots, 4B heap floor, and Bool=(⊕ False True) does not fold to 2"
+  (test-case "0-field structs have 0 stack slots, 0B ZST heap layout, and Bool=(⊕ False True) does not fold to 2"
     (define-values (nominals _ops _variants)
       (parse-nominals
        (list #' (struct false () #:type-name False)
@@ -1592,9 +1594,10 @@
     (define Segment (list (hash-ref nominals 'Segment)))
     (define Bool `(⊕ ,False ,True))
 
-    ;; 0-field structs: 0 stack slots, 4-byte minimum heap layout, Copy, non-Word.
+    ;; 0-field structs: 0 stack slots, 0-byte ZST heap layout, Copy, non-Word.
     (check-equal? (type-slots Nil) 0)
-    (check-equal? (layout-size (type-layout Nil)) 4)
+    (check-equal? (layout-size (type-layout Nil)) 0)
+    (check-true (zero-slot-object? Nil))
     (check-true (copyable-type? Nil))
     (check-false (word-type? Nil))
     (check-true (stack-type? Nil))
@@ -1646,9 +1649,9 @@
                          [(eb2) (nil-take b2)])
              (debox eb2)
              (bool->i32 (values-at 1 (true))))))))
-    (check-regexp-match #rx"call [$]alloc-4" wat)
-    (check-regexp-match #rx"call [$]free-4" wat)
-    (check-false (regexp-match? #rx"[$]free-head-8" wat)))
+    (check-regexp-match #rx"[(]i32[.]const 1[)]" wat)
+    (check-regexp-match #rx"[(]drop[)]" wat)
+    (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat)))
 
   (reject "0-field structs are nominally distinct from each other"
           #rx"bad return: expected True, got False"
@@ -2405,5 +2408,61 @@
                 [a 0]
                 [b 1]
                 [c 2]))))
+
+  ;; --- Zero-allocation ZST boxes ---
+
+  (test-case "zero-slot-object? distinguishes ZSTs from non-ZSTs and multi-variant tag-only enums"
+    (define-values (nominals _ops _variants)
+      (parse-nominals
+       (list #'(struct nil () #:type-name Nil)
+             #'(struct pair-nil ([a : Nil] [b : Nil]) #:type-name PairNil)
+             #'(struct point ([x : i32] [y : i32]) #:type-name Point)
+             #'(enum Unit (unit))
+             #'(enum Flag (yes) (no)))))
+    (define Nil (list (hash-ref nominals 'Nil)))
+    (define PairNil (list (hash-ref nominals 'PairNil)))
+    (define Point (list (hash-ref nominals 'Point)))
+    (define Unit (list (hash-ref nominals 'Unit)))
+    (define Flag (list (hash-ref nominals 'Flag)))
+    (check-true (zero-slot-object? '1))
+    (check-true (zero-slot-object? Nil))
+    (check-true (zero-slot-object? PairNil))
+    (check-true (zero-slot-object? `(⊗ ,Nil ,Nil)))
+    (check-true (zero-slot-object? Unit))
+    (check-false (zero-slot-object? 'i32))
+    (check-false (zero-slot-object? 2))
+    (check-false (zero-slot-object? Point))
+    (check-false (zero-slot-object? Flag))
+    (check-false (zero-slot-object? '0))
+    (check-false (zero-slot-object? `(⊕ ,Nil ,Nil))))
+
+  (test-case "ZST boxes pass through ∀(t) as 1-Word linear handles with zero allocator buckets"
+    (define wat
+      (compile-datums
+       '((struct nil () #:type-name Nil)
+         (struct pair-nil ([a : Nil] [b : Nil]) #:type-name PairNil)
+         (enum Unit (unit))
+         (: id (∀ (t) (⊸ t t)))
+         (define (id x) x)
+         (: zst-poly-probe (⊸ i32))
+         (define (zst-poly-probe)
+           (let*-values ([(b1) (id (put (ann (ebox) (EBox 1))))]
+                         [(eb1) (id (take b1))]
+                         [() (debox eb1)]
+                         [(bn) (id (put (ebox) (nil)))]
+                         [(ebn _n) (take bn)]
+                         [() (debox ebn)]
+                         [(bp) (id (pair-nil-put (ebox) (nil) (nil)))]
+                         [(bp _a) (pair-nil-a bp)]
+                         [(bp) (pair-nil-set-b bp (nil))]
+                         [(ebp _a2 _b2) (pair-nil-take bp)]
+                         [() (debox ebp)]
+                         [(bu) (id (unit))])
+             (match/enum [ebu bu]
+               [(unit) (debox ebu) 42]))))))
+    (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat))
+    (check-regexp-match #rx"[(]i32[.]const 1[)]" wat)
+    (check-regexp-match #rx"[(]drop[)]" wat)
+    (check-regexp-match #rx"export \"zst-poly-probe\"" wat))
 
 )

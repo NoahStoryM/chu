@@ -194,6 +194,10 @@ as hygienic `syntax-rules` prelude macros.
 - `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
   irrefutable patterns via `match/values` with an implicit `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (+ x y))`.
+  Because both forms expand to single-arm matches, a clause whose sole result is a multi-arm
+  sum (such as `(⊕ 1 i32)`) is rejected as non-exhaustive even with a bare variable pattern;
+  bind a whole multi-arm sum with `let`, `let*`, or `let*-values` before eliminating it with
+  `match` or `match/values`.
 
 > **Migration note**: The legacy fused heap-matching form in `chu/main`
 > (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)

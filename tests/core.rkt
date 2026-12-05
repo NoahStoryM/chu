@@ -1847,4 +1847,15 @@
             (match/values-at (holder-unpack (holder-pack (values-at 1 19 23)))
               [(0) 0]
               [(1 a b) (+ a b)])))))))
+
+  (reject "Struct field validates Box inhabitedness even inside an unused alias argument"
+          #rx"Box and EBox cannot contain uninhabited type 0"
+          '((define-type (Ignore t) i32)
+            (struct sample ([x : (Ignore (Box 0))]))))
+
+  (reject "Struct field validates nominal Copy kind bounds even inside an unused alias argument"
+          #rx"CopyWrap requires a Copy type argument, got [(]Box i32[)]"
+          '((define-type (Ignore t) i32)
+            (struct ([a : Copy]) copy-wrap ([v : a]) #:type-name CopyWrap)
+            (struct sample ([x : (Ignore (CopyWrap (Box i32)))]))))
 )

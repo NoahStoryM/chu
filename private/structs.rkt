@@ -63,6 +63,10 @@
       (parse-struct-header source bindings tail)))
 
 (define (parse-enum-header source bindings tail)
+  (unless (eq? (current-chu-tier) 'main)
+    (raise-syntax-error 'chu
+                        (format "enum is not available in chu/~a; use #lang chu" (current-chu-tier))
+                        source))
   (match tail
     [(cons name raw-variants)
      (when (null? raw-variants)
@@ -129,7 +133,8 @@
   (for ([decl (in-list struct-decls)])
     (walk-struct (declaration-head decl) '() (declaration-source decl))))
 
-(define (parse-nominals forms [aliases (hasheq)])
+(define (parse-nominals forms [aliases (hasheq)] #:tier [tier (current-chu-tier)])
+  (parameterize ([current-chu-tier tier])
   ;; Pass 1: Register all nominal struct/enum headers before expanding any fields.
   (define declarations
     (for/list ([form (in-list forms)] #:when (nominal-declaration? form))
@@ -233,7 +238,7 @@
                        #:tag tag #:variant-name name)
             (variant name tag fields))))
     (hash-set! match-variants head alternatives))
-  (values nominals operations match-variants))
+  (values nominals operations match-variants)))
 
 (define (suffix-name name suffix)
   (string->symbol (format "~a-~a" name suffix)))
@@ -247,7 +252,8 @@
   ;; Stack constructor and unpack: bare <ctor> constructs S, <ctor>->values unpacks S.
   (register! ctor 'pack field-types (list object) #:variant-name ctor)
   (register! (string->symbol (format "~a->values" ctor)) 'unpack (list object) field-types #:variant-name ctor)
-  ;; Explicit heap operations on Box S / EBox S.
+  ;; Explicit heap operations on Box S / EBox S (registered in all tiers for consistent
+  ;; collision rules; call-site availability in chu/kernel is gated in check.rkt).
   (register! (operation-name "put") 'put (cons ebox field-types) (list box) #:variant-name ctor)
   (register! (operation-name "take") 'take (list box) (cons ebox field-types))
   ;; Field-level operations using prefix-sum byte offsets and slot counts.

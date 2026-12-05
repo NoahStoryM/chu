@@ -8,7 +8,7 @@
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
-         reserved-forms reserved-name?
+         current-chu-tier reserved-forms reserved-name?
          word-type? stack-type? zero-factor? copyable-type? scalar-type? kind-allows?
          apply-kind-env
          type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
@@ -41,9 +41,11 @@
 ;; A transparent parameterized type alias (non-recursive across aliases).
 (struct type-alias (name params body source) #:transparent)
 
+(define current-chu-tier (make-parameter 'main))
+
 (define reserved-forms
   '(let let* let-values let*-values values begin if ann ⊗ ⊕ : define define-syntax syntax-rules
-        define-type struct enum match values-at match/values-at absurd inst-at))
+        define-type struct enum match match/box values-at match/values match/values-at absurd inst-at))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
@@ -115,6 +117,7 @@
             [(? symbol? name) (hash-ref subs name name)]
             [`(,head ,args ...) `(,head ,@(map loop args))]
             [_ t])))))
+
 
 (define (scalar-type? type)
   (eq? type 'i32))
@@ -226,9 +229,13 @@
     [(cons head _) (eq? (syntax-e head) 'define-type)]
     [_ #f]))
 
-(define (parse-type-aliases forms)
+(define (parse-type-aliases forms #:tier [tier (current-chu-tier)])
   (define aliases (make-hasheq))
   (for ([source (in-list forms)] #:when (type-alias-declaration? source))
+    (when (eq? tier 'kernel)
+      (raise-syntax-error 'chu
+                          "define-type is not available in chu/kernel; use #lang chu/base or #lang chu"
+                          source))
     (match (syntax->list source)
       [(list _ header body)
        (define-values (name-stx param-stxs)
@@ -382,6 +389,10 @@
     (normalize-channel-datum d te kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
     [(? exact-nonnegative-integer? n)
+     (when (and (eq? (current-chu-tier) 'kernel) (>= n 2))
+       (raise-syntax-error 'chu
+                           (format "finite type literal ~a is not available in chu/kernel; use #lang chu/base or #lang chu" n)
+                           source))
      (when (> n (expt 2 32))
        (raise-syntax-error 'chu
                            "finite type literal exceeds 32-bit tag limit (max 4294967296)"

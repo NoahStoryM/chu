@@ -26,7 +26,8 @@
           '-     (normalize-scheme #'(⊸ i32 i32 i32))
           '<     (normalize-scheme #'(⊸ i32 i32 i32))))
 
-(define (check-module parsed)
+(define (check-module parsed #:tier [tier (current-chu-tier)])
+  (parameterize ([current-chu-tier tier])
   (match-define (program definitions operations match-variants) parsed)
   (define builtin-schemes
     (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
@@ -42,7 +43,7 @@
   (for ([def (in-list definitions)])
     (define inputs (check-types def schemes operations match-variants results dead))
     (check-linearity def inputs match-variants results))
-  (checked-module definitions operations match-variants results dead))
+  (checked-module definitions operations match-variants results dead)))
 
 (define (check-types def schemes operations match-variants results dead)
   (match-define (definition name params scheme body _) def)
@@ -182,6 +183,13 @@
     (hash-has-key? dead expr))
 
   (define (call-signature expr name source reachable? [insts '()])
+    (define op (hash-ref operations name #f))
+    (when (and op
+               (eq? (current-chu-tier) 'kernel)
+               (not (memq (nominal-operation-action op) '(pack unpack))))
+      (raise-syntax-error 'chu
+                          (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu" name)
+                          source))
     (define scheme
       (hash-ref schemes name
                 (λ ()
@@ -255,7 +263,7 @@
       (match checked-type
         [`(Box ,(and object (cons head _))) #:when (hash-has-key? match-variants head)
          (values object (hash-ref match-variants head))]
-        [_ (raise-syntax-error 'chu (format "match requires a Box of an enum or struct, got ~s"
+        [_ (raise-syntax-error 'chu (format "match/box requires a Box of an enum or struct, got ~s"
                                           (type-datum checked-type)) source)]))
     (define seen (mutable-seteq))
     (define inputs
@@ -266,7 +274,7 @@
           (raise-syntax-error 'chu (format "variant ~a does not belong to ~a" name (nominal-name (car object)))
                               arm-source))
         (when (set-member? seen name)
-          (raise-syntax-error 'chu (format "duplicate match variant: ~a" name) arm-source))
+          (raise-syntax-error 'chu (format "duplicate match/box variant: ~a" name) arm-source))
         (set-add! seen name)
         (define types (variant-field-types object alternative))
         (unless (= (length types) (length binders))
@@ -277,7 +285,7 @@
       (for/list ([alternative (in-list alternatives)] #:unless (set-member? seen (variant-name alternative)))
         (symbol->string (variant-name alternative))))
     (unless (null? missing)
-      (raise-syntax-error 'chu (format "non-exhaustive match; missing variants: ~a" (string-join missing ", "))
+      (raise-syntax-error 'chu (format "non-exhaustive match/box; missing variants: ~a" (string-join missing ", "))
                           source))
     (define match-env (hash-set env ebox-binder `(EBox ,object)))
     (define merged
@@ -289,7 +297,7 @@
         (define target (combine-expected branch-expected expected))
         (define actual (infer arm-body branch-env target reachable?))
         (define actual-live (if (dead-expr? arm-body) 'dead actual))
-        (merge-branch-types branch-expected actual-live (match-arm-source arm) "match branch result")))
+        (merge-branch-types branch-expected actual-live (match-arm-source arm) "match/box branch result")))
     (when (or (not merged) (eq? merged 'dead))
       (hash-set! dead expr #t))
     (or merged 'dead))))
@@ -612,8 +620,8 @@
             (when (and (dead-expr? yes) (dead-expr? no))
               (hash-set! dead expr #t))
             (merge-branch-types yes-live no-live source "if branch result")])]
-        [`(match ,ebox-binder ,scrutinee ,arms)
-         (define scrutinee-type (infer-single scrutinee "match scrutinee" #f reachable?))
+        [`(match/box ,ebox-binder ,scrutinee ,arms)
+         (define scrutinee-type (infer-single scrutinee "match/box scrutinee" #f reachable?))
          (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
         [`(match/values-at ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable?))
@@ -653,6 +661,10 @@
     types)
 
   (define (infer-heap-op expr name args env source expected reachable? [insts '()])
+    (when (and (eq? (current-chu-tier) 'kernel) (memq name '(swap peek)))
+      (raise-syntax-error 'chu
+                          (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu" name)
+                          source))
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
       (match (infer arg env (and want (list want)) arg-reachable?)
         ['dead 'dead]
@@ -913,7 +925,7 @@
                             (show-bindings (set-subtract after-no after-yes))
                             (show-bindings (set-subtract after-yes after-no)))
                     source)])])]
-            [`(match ,ebox-binder ,scrutinee ,arms)
+            [`(match/box ,ebox-binder ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (cond
                [(dead? after-scrutinee) 'dead]
@@ -930,7 +942,7 @@
                     (unless (dead? after-body)
                       (check-exit after-body branch-binders))
                     (cons after-body arm-source)))
-                (merge-arms arm-states "match branches consume different outer linear bindings")])]
+                (merge-arms arm-states "match/box branches consume different outer linear bindings")])]
             [`(match/values-at ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (cond

@@ -149,16 +149,20 @@
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match)
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/box)
+     (unless (eq? (current-chu-tier) 'main)
+       (raise-syntax-error 'chu
+                           (format "match/box is not available in chu/~a; use #lang chu" (current-chu-tier))
+                           source))
      (match parts
        [(cons (app syntax->list (list eb-id scrutinee)) arms)
         (define ebox-binder (car (parse-binders (list eb-id) (car parts))))
         (define match-scope (extend-scope scope (list ebox-binder)))
-        (expression `(match ,ebox-binder ,(subexpression scrutinee)
-                            ,(for/list ([arm (in-list arms)])
-                               (parse-match-arm arm ebox-binder match-scope type-bindings nominals aliases)))
+        (expression `(match/box ,ebox-binder ,(subexpression scrutinee)
+                                ,(for/list ([arm (in-list arms)])
+                                   (parse-match-arm arm ebox-binder match-scope type-bindings nominals aliases)))
                     source)]
-       [_ (raise-syntax-error 'chu "expected (match [eb expr] [(variant field ...) body ...+] ...)"
+       [_ (raise-syntax-error 'chu "expected (match/box [eb expr] [(variant field ...) body ...+] ...)"
                               source)])]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'values-at)
      (match parts
@@ -192,9 +196,10 @@
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]
     [_ (raise-syntax-error 'chu "invalid expression" source)]))
 
-(define (parse-module forms)
-  (define aliases (parse-type-aliases forms))
-  (define-values (nominals operations match-variants) (parse-nominals forms aliases))
+(define (parse-module forms #:tier [tier (current-chu-tier)])
+  (parameterize ([current-chu-tier tier])
+  (define aliases (parse-type-aliases forms #:tier tier))
+  (define-values (nominals operations match-variants) (parse-nominals forms aliases #:tier tier))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
@@ -246,4 +251,4 @@
       (definition symbol bindings scheme
         (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals aliases)
         source)))
-  (program definitions operations match-variants))
+  (program definitions operations match-variants)))

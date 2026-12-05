@@ -4,6 +4,8 @@ An experimental linear systems language built in Racket, targeting WebAssembly (
 
 `Chu` explores whether a small, strictly linear core—centered on initialized boxes (`Box T`), empty write-once boxes (`EBox T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
 
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang chu/kernel` → `#lang chu/base` → `#lang chu`) and per-layer operator tables.
+
 ## Context
 
 This repository is the concrete implementation sandbox for the design discussion in `ideal-computing/genesis#20`.
@@ -30,13 +32,18 @@ wat2wasm /tmp/chu-demo.wat -o /tmp/chu-demo.wasm
 wasm-interp /tmp/chu-demo.wasm --run-all-exports
 ```
 
-Requiring a `#lang chu` module from Racket provides `wat` as a string. The
-compiler pipeline runs hygienic expansion (`expand.rkt`), core AST parsing
-(`ast.rkt`), type/kind/linearity checking (`check.rkt`), a single lowering pass
-(`lower.rkt`) producing a shared structured `wasm-module` IR (`wasm-ir.rkt`),
-and pure WAT serialization (`wat.rkt`). Programmatic callers can use `compile-chu` for WAT text, `compile-chu-wasm`
-for the lowered `wasm-module`, or `compile-chu-checked` for the `checked-module`
-from `main.rkt`. An independent source-level evaluator (`eval.rkt`, Path A)
+Requiring a `#lang chu`, `#lang chu/base`, or `#lang chu/kernel` module from
+Racket provides `wat` as a string. All three tiers share a single compiler
+pipeline in `private/`: hygienic expansion (`private/expand.rkt`), core AST
+parsing (`private/ast.rkt`), type/kind/linearity checking (`private/check.rkt`),
+a single lowering pass (`private/lower.rkt`) producing a shared structured
+`wasm-module` IR (`private/wasm-ir.rkt`), and pure WAT serialization
+(`private/wat.rkt`). Programmatic callers can use `compile-chu` for WAT text,
+`compile-chu-wasm` for the lowered `wasm-module`, or `compile-chu-checked` for
+the `checked-module` from `main.rkt` (each accepting an optional `#:tier` of
+`'kernel`, `'base`, or `'main`), alongside public forwarding modules `chu/wasm-ir`,
+`chu/eval`, and `chu/wat`. An independent source-level evaluator
+(`private/eval.rkt`, Path A)
 interprets `checked-module` directly over an abstract linear heap with dynamic
 ownership and zero-leak checks, using an explicit outcome algebra
 (`eval-ok`, `eval-trap`, `eval-limit`). Because Path A shares front-end
@@ -158,8 +165,21 @@ as hygienic `syntax-rules` prelude macros.
   additive zero `0` with 0 branches (`unreachable`). Each `pat` is either a
   variable binder or an arbitrarily nested irrefutable `struct` pattern
   `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
-- `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
-  of a nominal `enum` or `struct` (see below).
+- `(match/values expr [(pat ...) body ...+] ...)` (`chu/base` and `chu`) is
+  sequential untagged sugar over `match/values-at` that numbers arms
+  `0, 1, ..., n-1` in source order (for example `[((nil)) ...]` and
+  `[((cons h t)) ...]`), while `match/values-at` remains strictly explicit.
+- `(match expr [pat body ...+] ...)` (`chu/base` and `chu`) is single-value
+  sugar for `(match/values expr [(pat) body ...+] ...)` (for example
+  `[(nil) ...]` and `[(cons h t) ...]`), mirroring `let` vs `let-values`.
+- `(match/box [eb expr] [(variant field ...) body ...+] ...)` (`chu`)
+  destructures a `Box` of a nominal `enum` or `struct` while binding the
+  reclaimed `EBox` (see below).
+
+> **Migration note**: Existing `(match [eb expr] ...)` fused heap-match forms
+> have been renamed to `(match/box [eb expr] ...)` so bare `(match expr [pat body ...+] ...)`
+> can serve as single-value sugar over `match/values` without S-expression
+> ambiguity. `match/values` and `match/box` are reserved identifiers.
 
 **Prelude Macros** (expanded before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
@@ -172,8 +192,8 @@ as hygienic `syntax-rules` prelude macros.
 - `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
-wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, and
-`match/values-at` bodies desugar like `begin`.
+wraps at 32 bits, and `<` is signed. Multi-expression `define`, `match`, `match/values`, `match/values-at`, and
+`match/box` bodies desugar like `begin`.
 
 ### Unboxed Additive Sums (`⊕`) and Additive Zero (`0`)
 
@@ -311,7 +331,7 @@ nominal `struct` as 1 logical value (`(take b)` on `Box Point` returns
 Heap allocation is always explicit (`(put (ebox) (s ...))` or `(s-put (ebox) ...)`).
 A `Box S` created via either path shares the exact same heap cell and layout
 across generic `put`/`take`/`swap`/`peek`, `s-put`/`s-take`/field ops, and
-`match [eb b]`. `peek` requires concrete
+`match/box [eb b]`. `peek` requires concrete
 `copyable-type?`. User polymorphism `∀ (t)` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
@@ -341,7 +361,7 @@ allocating, so a field expression can make room by releasing a block. A
 nullary constructor infers its type arguments from context. For an ambiguous
 call, use `(inst-at null 0 i32)` or an annotation such as `(ann (null) (Listof i32))`.
 
-`(match [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
+`(match/box [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
 of an enum or struct and binds `eb` to the reclaimed `(EBox object)` across all
 branches (`eb` cannot collide with a field name in any branch). An enum match
 takes each declared variant exactly once, in any branch order. A struct match
@@ -360,13 +380,13 @@ other branches on both outer linear consumption and result types.
 
 (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
-  (match [eb xs]
+  (match/box [eb xs]
     [(null)           (debox eb) acc]
     [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
 (: free-list (∀ ([a : Copy]) (⊸ (Listof a) 1)))
 (define (free-list xs)
-  (match [eb xs]
+  (match/box [eb xs]
     [(null)           (debox eb)]
     [(cons head tail) (debox eb) (free-list tail)]))
 
@@ -390,7 +410,7 @@ cons shells in place and freeing the input's null shell.
 
 (: point-sum (⊸ (Box Point) i32))
 (define (point-sum p)
-  (match [eb p] [(point x y) (debox eb) (+ x y)]))
+  (match/box [eb p] [(point x y) (debox eb) (+ x y)]))
 
 (: point-demo (⊸ (⊗ i32 i32)))
 (define (point-demo)

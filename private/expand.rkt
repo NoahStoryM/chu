@@ -33,7 +33,7 @@
     [(inst-at . _) #t]
     [_ #f]))
 
-(define (expand-definition def top-level-names)
+(define (expand-definition def top-level-names tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -139,7 +139,16 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if ann match values-at match/values-at inst-at)
+            #:datum-literals (let-values values if ann match match/box values-at match/values match/values-at inst-at
+                               begin let let* let*-values absurd define-syntax syntax-rules)
+            [(kw:id . _)
+             #:when (and (eq? tier 'kernel)
+                         (memq (syntax-e #'kw)
+                               '(begin let let* let*-values absurd match match/values define-syntax syntax-rules)))
+             (raise-syntax-error 'chu
+                                 (format "~a is not available in chu/kernel; use #lang chu/base or #lang chu"
+                                         (syntax-e #'kw))
+                                 site)]
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
                [(([(x ...) rhs]) body)
@@ -175,6 +184,50 @@
                                 (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
                                 (map sub (syntax->list #'(arg ...)))))]
                [_ (raise-syntax-error 'chu "expected (values-at k expr ...)" site)])]
+            [(match parts ...)
+             (syntax-parse #'(parts ...)
+               [(scrutinee arm ...)
+                (define wrapped-arms
+                  (for/list ([arm (in-list (syntax->list #'(arm ...)))])
+                    (define arm-site (or (syntax-property arm source-key) call arm))
+                    (syntax-parse arm
+                      [(pat body ...)
+                       (define bodies (syntax->list #'(body ...)))
+                       (when (null? bodies)
+                         (raise-syntax-error 'chu "match branch requires at least one body expression" arm-site))
+                       (define pat-site (or (syntax-property #'pat source-key) call #'pat))
+                       (datum->syntax arm
+                                      (cons (datum->syntax #'pat (list #'pat) pat-site) bodies)
+                                      arm-site)]
+                      [_ (raise-syntax-error 'chu "expected [pattern body ...+]" arm-site)])))
+                (walk (datum->syntax form (list* #'match/values #'scrutinee wrapped-arms) site)
+                      ctx call)]
+               [_ (raise-syntax-error 'chu "expected (match expr [pattern body ...+] ...)"
+                                      site)])]
+            [(match/values parts ...)
+             (syntax-parse #'(parts ...)
+               [(scrutinee arm ...)
+                (define numbered-arms
+                  (for/list ([arm (in-list (syntax->list #'(arm ...)))] [idx (in-naturals)])
+                    (define arm-site (or (syntax-property arm source-key) call arm))
+                    (syntax-parse arm
+                      [((pat ...) body ...)
+                       (define bodies (syntax->list #'(body ...)))
+                       (when (null? bodies)
+                         (raise-syntax-error 'chu "match/values branch requires at least one body expression" arm-site))
+                       (define pats (syntax->list #'(pat ...)))
+                       (define k-stx (datum->syntax arm idx arm-site))
+                       (datum->syntax arm
+                                      (cons (datum->syntax arm (cons k-stx pats) arm-site) bodies)
+                                      arm-site)]
+                      [(pattern body ...)
+                       (raise-syntax-error 'chu "expected (pattern ...)"
+                                           (or (syntax-property #'pattern source-key) call #'pattern))]
+                      [_ (raise-syntax-error 'chu "expected [(pattern ...) body ...+]" arm-site)])))
+                (walk (datum->syntax form (list* #'match/values-at #'scrutinee numbered-arms) site)
+                      ctx call)]
+               [_ (raise-syntax-error 'chu "expected (match/values expr [(pattern ...) body ...+] ...)"
+                                      site)])]
             [(match/values-at parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
@@ -240,7 +293,11 @@
                 (rebuild (list* #'match/values-at scrutinee* arms*))]
                [_ (raise-syntax-error 'chu "expected (match/values-at expr [(tag field ...) body ...+] ...)"
                                       site)])]
-            [(match parts ...)
+            [(match/box parts ...)
+             (unless (eq? tier 'main)
+               (raise-syntax-error 'chu
+                                   (format "match/box is not available in chu/~a; use #lang chu" tier)
+                                   site))
              (syntax-parse #'(parts ...)
                [([eb scrutinee] arm ...)
                 (unless (identifier? #'eb)
@@ -258,7 +315,7 @@
                       [((variant:id field ...) body ...)
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'chu "match branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'chu "match/box branch requires at least one body expression" arm-site))
                        (define fields-raw (syntax->list #'(field ...)))
                        (for ([f (in-list fields-raw)])
                          (unless (identifier? f)
@@ -281,8 +338,8 @@
                        (raise-syntax-error 'chu "expected (variant field ...)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
                       [_ (raise-syntax-error 'chu "expected [(variant field ...) body ...+]" arm-site)])))
-                (rebuild (list* #'match (list eb* scrutinee*) arms*))]
-               [_ (raise-syntax-error 'chu "expected (match [eb expr] [(variant field ...) body ...+] ...)"
+                (rebuild (list* #'match/box (list eb* scrutinee*) arms*))]
+               [_ (raise-syntax-error 'chu "expected (match/box [eb expr] [(variant field ...) body ...+] ...)"
                                       site)])]
             [(_ arg ...)
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
@@ -300,9 +357,9 @@
                     def)]
     [_ def]))
 
-(define (expand-module forms)
+(define (expand-module forms #:tier [tier (current-chu-tier)])
   (define top-level-names (collect-top-level-names forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names)]
+      [((~datum define) . _) (expand-definition form top-level-names tier)]
       [_ form])))

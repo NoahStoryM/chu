@@ -15,7 +15,7 @@
 
     (: keep-option (∀ (a) (⊸ (Box (Option a)) (Box (Option a)))))
     (define (keep-option option)
-      (match [eb option]
+      (match/box [eb option]
         [(some x) (some-put eb x)]
         [(none) (none-put eb)]))
 
@@ -26,7 +26,7 @@
 
     (: read-number (⊸ (Box (Option i32)) i32))
     (define (read-number option)
-      (match [eb option]
+      (match/box [eb option]
         [(none) (debox eb) 0]
         [(some x) (debox eb) x]))
 
@@ -34,7 +34,7 @@
     (define (option-probe)
       (values (read-number (empty-number))
               (read-number (keep-option (some 13)))
-              (match [eb (keep-option (some (box 29)))]
+              (match/box [eb (keep-option (some (box 29)))]
                 [(some b) (debox eb) (unbox b)]
                 [(none) (debox eb) 0])))
 
@@ -47,7 +47,7 @@
     (: once-probe (⊸ i32))
     (define (once-probe)
       (let* ([eb (ebox)] [b (box 40)])
-        (match [eb (stamp eb b)]
+        (match/box [eb (stamp eb b)]
           [(some b) (debox eb) (unbox b)]
           [(none) (debox eb) 0])))))
 
@@ -59,7 +59,7 @@
 
     (: rank (⊸ (Box Ordering) i32))
     (define (rank order)
-      (match [eb order]
+      (match/box [eb order]
         [(greater) (debox eb) 3]
         [(less) (debox eb) 1]
         [(equal) (debox eb) 2]))
@@ -67,29 +67,29 @@
     (: tags-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (tags-probe)
       (values (rank (less)) (rank (equal)) (rank (greater))
-              (match [eb (only 77)] [(only x) (debox eb) x])))
+              (match/box [eb (only 77)] [(only x) (debox eb) x])))
 
     (: expand-packet (⊸ (Box Packet) (Box Packet)))
     (define (expand-packet packet)
-      (match [eb packet]
+      (match/box [eb packet]
         [(short) (long-put eb 81 (box 82))]
         [(long n b) (long-put eb n b)]))
 
     (: inspect-packet (⊸ (Box Packet) i32 (Box i32) (⊗ i32 i32 i32 i32)))
     (define (inspect-packet packet previous old)
-      (match [eb packet]
+      (match/box [eb packet]
         [(short) (debox eb) (values previous (unbox old) 0 0)]
         [(long next new) (debox eb) (values previous (unbox old) next (unbox new))]))
 
     (: rewrite-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (rewrite-probe)
-      (match [eb (long 11 (box 12))]
+      (match/box [eb (long 11 (box 12))]
         [(long n old) (inspect-packet (expand-packet (short-put eb)) n old)]
         [(short) (debox eb) (values 0 0 0 0)]))
 
     (: recycle-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (recycle-probe)
-      (match [eb (long 21 (box 22))]
+      (match/box [eb (long 21 (box 22))]
         [(short) (debox eb) (values 0 0 0 0)]
         [(long n old)
          (debox eb)
@@ -104,12 +104,12 @@
     (: tagless-snapshot (⊸ (⊗ i32 i32 i32 i32)))
     (define (tagless-snapshot)
       (let ([slot (box 37)])
-        (match [slot (packet 11 slot)]
+        (match/box [slot (packet 11 slot)]
           [(packet old-number old-box)
-           (match [eb (packet-put slot 99 (box 51))]
+           (match/box [eb (packet-put slot 99 (box 51))]
              [(packet new-number new-box)
               (debox eb)
-              (match [eb (put (ebox) (pair-words 101 102))]
+              (match/box [eb (put (ebox) (pair-words 101 102))]
                 [(pair-words x y)
                  (debox eb)
                  (values (+ old-number x) (+ new-number y)
@@ -119,9 +119,9 @@
     (define (cycle-units count)
       (if (< count 1)
           (values)
-          (match [eb (ann (unit) (Box (Unit i32)))]
+          (match/box [eb (ann (unit) (Box (Unit i32)))]
             [(unit)
-             (match [eb (unit-put eb)]
+             (match/box [eb (unit-put eb)]
                [(unit) (debox eb) (cycle-units (- count 1))])])))
 
     ;; Exceed one page's allocation capacity while keeping call depth bounded.
@@ -146,13 +146,13 @@
 
     (: rev-onto (∀ (a) (⊸ (Box (Listof a)) (Box (Listof a)) (Box (Listof a)))))
     (define (rev-onto xs acc)
-      (match [eb xs]
+      (match/box [eb xs]
         [(null) (debox eb) acc]
         [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
     (: free-list (⊸ (Box (Listof i32)) 1))
     (define (free-list xs)
-      (match [eb xs]
+      (match/box [eb xs]
         [(null) (debox eb)]
         [(cons head tail) (debox eb) (free-list tail)]))
 
@@ -160,7 +160,7 @@
 
     (: list-head (⊸ (Box (Listof i32)) (⊗ i32 (Box (Listof i32)))))
     (define (list-head xs)
-      (match [eb xs]
+      (match/box [eb xs]
         [(cons head tail) (debox eb) (values head tail)]
         [(null) (values 0 (null-put eb))]))
 
@@ -212,7 +212,7 @@
 
     (: read-and-free (⊸ (Box Chunk) i32))
     (define (read-and-free b)
-      (match [eb b]
+      (match/box [eb b]
         [(empty-chunk) (debox eb) 0]
         [(chunk first last) (debox eb) last]))
 

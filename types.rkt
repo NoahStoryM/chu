@@ -10,7 +10,7 @@
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          reserved-forms reserved-name?
          word-type? stack-type? zero-factor? copyable-type? scalar-type? kind-allows?
-         apply-kind-env validate-deferred-type!
+         apply-kind-env
          type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
 ;; Both forms of type variable range over Word types.
@@ -115,35 +115,6 @@
             [(? symbol? name) (hash-ref subs name name)]
             [`(,head ,args ...) `(,head ,@(map loop args))]
             [_ t])))))
-
-;; Post-cycle validation for struct field types whose nominal kind bounds and
-;; Box/EBox inhabitedness were deferred until all struct fields were populated
-;; and inline cycles were ruled out.
-(define (validate-deferred-type! type kind-env source)
-  (let walk ([t type])
-    (match t
-      [`(,ctor ,element) #:when (memq ctor '(Box EBox))
-       (when (zero-factor? element)
-         (raise-syntax-error 'chu
-                             (format "Box and EBox cannot contain uninhabited type ~s"
-                                     (type-datum element))
-                             source))
-       (walk element)]
-      [`(,(? nominal? head) ,args ...)
-       (for ([arg (in-list args)] [parameter (in-list (nominal-bindings head))])
-         (match-define `(,_ : ,kind) parameter)
-         (define kind-type (apply-kind-env arg kind-env))
-         (unless (kind-allows? kind kind-type)
-           (raise-syntax-error 'chu
-                               (format "~a requires a ~a type argument, got ~s"
-                                       (nominal-name head)
-                                       (if (eq? kind 'Type) 'Word kind)
-                                       (type-datum arg))
-                               source))
-         (walk arg))]
-      [`(⊗ ,parts ...) (for ([p (in-list parts)]) (walk p))]
-      [`(⊕ ,arms ...) (for ([a (in-list arms)]) (walk a))]
-      [_ (void)])))
 
 (define (scalar-type? type)
   (eq? type 'i32))

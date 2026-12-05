@@ -9,7 +9,7 @@
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          current-preracket-tier reserved-forms reserved-name?
-         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? scalar-type? kind-allows?
+         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
          type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
@@ -138,6 +138,14 @@
 
 (define (scalar-type? type)
   (eq? type 'i32))
+
+;; Shared host-export eligibility predicate for both Path A (eval.rkt) and Path C (lower.rkt):
+;; only monomorphic functions whose inputs and outputs are all bare i32 scalars are exported.
+(define (scalar-export-scheme? scheme)
+  (define-values (type-bindings arrow) (scheme-parts scheme))
+  (define-values (inputs outputs) (signature-parts arrow))
+  (and (null? type-bindings)
+       (andmap scalar-type? (append inputs outputs))))
 
 ;; Quantifier [t : Copy] means copyable AND 1 Word; Type/Word mean 1 Word.
 (define (kind-allows? kind type)

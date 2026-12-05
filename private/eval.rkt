@@ -47,18 +47,9 @@
   (define u (i32-bits n))
   (if (>= u #x80000000) (- u #x100000000) u))
 
-(define (scalar-export-definition? def)
-  (define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
-  (define-values (inputs outputs) (signature-parts arrow))
-  (and (null? type-bindings)
-       (andmap scalar-type? (append inputs outputs))))
-
 (define (zero-arg-scalar-export? def)
-  (define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
-  (define-values (inputs outputs) (signature-parts arrow))
-  (and (null? type-bindings)
-       (null? inputs)
-       (andmap scalar-type? outputs)))
+  (and (scalar-export-scheme? (definition-scheme def))
+       (null? (definition-params def))))
 
 (define (sum-result-type? type)
   (or (match type [`(⊕ ,_ ...) #t] [_ #f])
@@ -79,10 +70,17 @@
       (values (definition-name def) def)))
   (define target-sym
     (if (symbol? export-name) export-name (string->symbol export-name)))
+  (unless (and (list? args) (andmap exact-integer? args))
+    (raise-argument-error 'eval-preracket-export "(listof exact-integer?)" args))
   (define target-def
     (hash-ref def-by-name target-sym
               (λ () (raise-arguments-error 'eval-preracket-export "unknown PreRacket function"
                                            "name" export-name))))
+  (unless (scalar-export-scheme? (definition-scheme target-def))
+    (raise-arguments-error 'eval-preracket-export
+                           "function is not eligible for scalar host export (requires monomorphic i32-only inputs and outputs)"
+                           "name" export-name
+                           "scheme" (type-datum (definition-scheme target-def))))
   (unless (= (length args) (length (definition-params target-def)))
     (raise-arguments-error 'eval-preracket-export "argument count mismatch"
                            "expected" (length (definition-params target-def))
@@ -395,10 +393,9 @@
     (define final-vals (call-definition target-def initial-args))
     ;; Zero-leak invariant: on normal return of a monomorphic scalar export,
     ;; every allocated heap handle must have been explicitly freed via debox.
-    (when (scalar-export-definition? target-def)
-      (for ([(_id cell) (in-hash heap)])
-        (unless (eq? (heap-cell-state cell) 'freed)
-          (trap! 'leak))))
+    (for ([(_id cell) (in-hash heap)])
+      (unless (eq? (heap-cell-state cell) 'freed)
+        (trap! 'leak)))
     (eval-ok final-vals)))
 
 (define (eval-preracket-exports checked #:fuel [fuel default-fuel])

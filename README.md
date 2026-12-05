@@ -165,7 +165,8 @@ counts wrap `mod 32` and all comparisons return `Boolean`:
 | **Sign-agnostic equality** | `i32=`, `i32!=` | `(→ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
 | **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
 | **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
-| **Boolean negation** | `not` | `(→ Boolean Boolean)` | `i32.eqz` |
+| **Boolean negation** (`base`) | `not` | `(→ Boolean Boolean)` | `i32.eqz` (derivable from `(if b #f #t)`) |
+| **Zero-value unit** (`base`) | `void` | `(→ Void)` | Zero instructions (0 Wasm stack slots, derivable from `(values)`) |
 
 Copy-payload mutation such as `set-box` is derivable directly from `swap` (see
 the examples below).
@@ -242,22 +243,6 @@ as hygienic `syntax-rules` prelude macros.
   irrefutable patterns via `match/values` with an implicit `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
-> **Migration note (`match/enum`)**: The legacy fused heap-matching form in `pre-racket/main`
-> (previously `(match/box [eb expr] ...)` and earlier `(match [eb expr] ...)`)
-> has been renamed to `(match/enum [eb expr] ...)`; nominal `enum` clients
-> should rename `match/box` to `match/enum` (since `match/box` now expands via
-> generic `take`). Bare `match` and `match/box` are now hygienic `syntax-rules`
-> prelude macros in `pre-racket/base` (re-exported by `pre-racket`), and `match/values`,
-> `match/box`, and `match/enum` are reserved identifiers.
-
-> **Migration note (`Boolean`, `→`, & 32-bit primitives)**: Legacy `+`, `-`, and `<`
-> have been replaced by `i32+`, `i32-`, and `s32<` (alongside the rest of the
-> `i32*`/`s32*`/`u32*` Wasm 32-bit primitive suite). Because `if` now requires a
-> `Boolean` condition and comparisons return `Boolean`, rewrite existing integer
-> truth tests as `(if (i32!= n 0) ...)` and old `0`/`1` comparison results as
-> `(if (s32< a b) 1 0)`. Top-level reusable function signatures now use `→` or `->`
-> (with `⊸` reserved for future one-shot linear closures).
-
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,
@@ -290,15 +275,16 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 ```racket
 #lang pre-racket/base
 
-(struct false () #:type-name False)
-(struct true () #:type-name True)
-(define-type Bool (⊕ False True))
+;; Zero-field nominal structs + unboxed sum (distinct from built-in Boolean)
+(struct off () #:type-name Off)
+(struct on () #:type-name On)
+(define-type Switch (⊕ Off On))
 
-(: bool->i32 (→ Bool i32))
-(define (bool->i32 b)
-  (match b
-    [(false) 0]
-    [(true)  1]))
+(: switch->i32 (-> Switch i32))
+(define (switch->i32 s)
+  (match s
+    [(off) 0]
+    [(on)  1]))
 
 (struct nil () #:type-name Nil)
 (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
@@ -348,7 +334,7 @@ phase 1):
   (let*-values ([(eb val-var) (take b)])
     (put eb expr)))
 
-(: inc-twice (→ (Boxof i32) (Boxof i32)))
+(: inc-twice (-> (Boxof i32) (Boxof i32)))
 (define (inc-twice b)
   (let* ([b (update-box b v (i32+ v 1))]
          [b (update-box b v (i32+ v 1))])
@@ -478,19 +464,19 @@ other branches on both outer linear consumption and result types.
 (define-type (Listof a) (Boxof (List-Node a)))
 (enum (a) List-Node (null) (cons a (Listof a)))
 
-(: rev-onto (All (a) (→ (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (match/enum [eb xs]
     [(null)           (debox eb) acc]
     [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
 
-(: free-list (All ([a : Copy]) (→ (Listof a) Void)))
+(: free-list (All ([a : Copy]) (-> (Listof a) Void)))
 (define (free-list xs)
   (match/enum [eb xs]
     [(null)           (debox eb)]
     [(cons head tail) (debox eb) (free-list tail)]))
 
-(: reverse-demo (→ Void))
+(: reverse-demo (-> Void))
 (define (reverse-demo)
   (free-list (rev-onto (cons 2 (cons 5 (cons 9 ((inst-at null 0 i32)))))
                        (cons 7 ((inst-at null 0 i32))))))
@@ -506,15 +492,18 @@ cons shells in place and freeing the input's null shell.
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
-(struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
+(struct node ([val : i32] [next : (EBoxof Node)]) #:type-name Node)
 
-(: point-sum (→ (Box Point) i32))
+(: point-sum (-> (Boxof Point) i32))
 (define (point-sum p)
-  (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)]))
+  (match/box [eb p]
+    [(point x y)
+     (debox eb)
+     (i32+ x y)]))
 
-(: point-demo (→ (Values i32 i32)))
+(: point-demo (-> (Values i32 i32)))
 (define (point-demo)
-  (let*-values ([(p) (point-put (ann (ebox) (EBox Point)) 3 4)]
+  (let*-values ([(p) (point-put (ebox) 3 4)]
                 [(p old) (point-swap-x p 5)]
                 [(p x) (point-x p)]
                 [(p) (point-set-x p 6)]
@@ -522,38 +511,52 @@ cons shells in place and freeing the input's null shell.
     (debox eb)
     (values x final-x)))
 
-(: box (∀ (t) (→ t (Box t))))
+(: box (All (t) (-> t (Boxof t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (∀ ([t : Type]) (→ (Box t) t)))
+(: unbox (All ([t : Type]) (-> (Boxof t) t)))
 (define (unbox b)
-  (let-values ([(eb v) (take b)])
-    (begin (debox eb) v)))
+  (let*-values ([(eb v) (take b)])
+    (debox eb)
+    v))
 
-(: set-box (∀ ([t : Copy]) (→ (Box t) t (Box t))))
+(: set-box (All ([t : Copy]) (-> (Boxof t) t (Boxof t))))
 (define (set-box b v)
   (let-values ([(b2 _old) (swap b v)])
     b2))
 
-(: inc-box (→ (Box i32) (Box i32)))
+(: inc-box (-> (Boxof i32) (Boxof i32)))
 (define (inc-box b)
   (let-values ([(eb v) (take b)])
     (put eb (i32+ v 1))))
 
-(: put-abs (→ (EBox i32) i32 (Box i32)))
+(: in-range? (-> i32 i32 i32 Boolean))
+(define (in-range? x lo hi)
+  (and (s32>= x lo) (s32<= x hi)))
+
+(: classify-point (-> (Boxof Point) i32))
+(define (classify-point bp)
+  (match-let*-values ([(eb (point x y)) (take bp)]
+                      [() (debox eb)])
+    (cond
+      [(or (s32< x 0) (s32< y 0)) -1]
+      [(and (in-range? x 0 10) (not (i32= y 0))) (i32+ x y)]
+      [else 0])))
+
+(: put-abs (-> (EBoxof i32) i32 (Boxof i32)))
 (define (put-abs eb x)
   (if (s32< x 0)
       (put eb (i32- 0 x))
       (put eb x)))
 
-(: replace-inner (→ (Box (Box i32)) (Box i32) (Box (Box i32))))
+(: replace-inner (-> (Boxof (Boxof i32)) (Boxof i32) (Boxof (Boxof i32))))
 (define (replace-inner outer new-inner)
   (let*-values ([(outer2 old-inner) (swap outer new-inner)]
                 [(eb _v) (take old-inner)])
     (debox eb)
     outer2))
 
-(: nested-demo (→ i32))
+(: nested-demo (-> i32))
 (define (nested-demo)
   (unbox (unbox (replace-inner (box (box 11)) (box 23)))))
 ```
@@ -563,7 +566,7 @@ cons shells in place and freeing the input's null shell.
 1. **In-place update (`inc-box`)**: Transform a boxed value via `take` → compute → `put` without `Option` sentinels or reallocation, lowering to a single `load` + `store`.
 2. **Branch-consistent environments (`put-abs`)**: Verify that both arms of `if` consume the exact same set of linear handles.
 3. **Nested linear ownership (`replace-inner`)**: Swap a `Box i32` inside a `Box (Box i32)` and explicitly `take` + `debox` the displaced inner box, ensuring nested linear resources cannot be silently overwritten or leaked.
-4. **Compile-time rejection suite**: Reject deboxing a full `Box`, reading an `EBox`, peeking a non-scalar `Box (Box i32)`, leaking a handle, aliasing the same `Box` in `swap`, and mismatched branch consumption.
+4. **Compile-time rejection suite**: Reject deboxing a full `Box`, reading an `EBox`, peeking a non-`Copy` (linear) `Box (Box i32)`, leaking a handle, aliasing the same `Box` in `swap`, and mismatched branch consumption.
 
 ## Explicit Non-Goals for v0.1
 

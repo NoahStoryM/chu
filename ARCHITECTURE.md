@@ -35,7 +35,7 @@ The irreducible linear core. Every higher-level construct in PreRacket either de
 | **Declarations** | `:`, `define`, `struct` | Function signatures, first-order definitions, 0+ field stack-passable nominal products |
 | **Struct Ops** | `<ctor>`, `<ctor>->values` | Zero-allocation stack construction and unpacking of nominal `struct` values |
 | **Core Terms** | `#f`, `#t`, `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Boolean literals, multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns and optional omission of uninhabited `0`/`Nothing` arms), `Boolean`-conditioned branching, type annotations, positional type instantiation |
-| **Primitives** | `not`, `i32+`, `i32-`, `i32*`, `i32and`, `i32or`, `i32xor`, `i32shl`, `i32=`, `i32!=`, `s32shr`, `s32<`, `s32<=`, `s32>`, `s32>=`, `u32shr`, `u32<`, `u32<=`, `u32>`, `u32>=`, `ebox`, `debox`, `put`, `take` | Boolean negation (`i32.eqz`), trap-free Wasm 32-bit arithmetic/bitwise/shift/comparison primitives (`i32` sign-agnostic, `s32` signed, `u32` unsigned; comparisons return `Boolean`), explicit linear heap allocation/release and box fill/empty |
+| **Primitives** | `i32+`, `i32-`, `i32*`, `i32and`, `i32or`, `i32xor`, `i32shl`, `i32=`, `i32!=`, `s32shr`, `s32<`, `s32<=`, `s32>`, `s32>=`, `u32shr`, `u32<`, `u32<=`, `u32>`, `u32>=`, `ebox`, `debox`, `put`, `take` | Trap-free Wasm 32-bit arithmetic/bitwise/shift/comparison primitives (`i32` sign-agnostic, `s32` signed, `u32` unsigned; comparisons return `Boolean`), explicit linear heap allocation/release and box fill/empty |
 
 ---
 
@@ -50,6 +50,7 @@ Re-exports all of `pre-racket/kernel` and adds hygienic macros, type aliases, se
 | **Sum Matching** | `match/values` | Type-directed tag resolution (`private/check.rkt`) | Multi-value untagged sequential matching that automatically skips uninhabited `0` arms when `K` inhabited arms are given (while still accepting all `N` arms) |
 | **Type System** | `define-type` | Derivable sugar (transparent alias expansion) | Nullary and parameterized type aliases |
 | **Finite Types** | `2`, `3`, ... (`n ≤ 2^32`) | Derivable from `(⊕ 1 ... 1)` (fast-pathed in `O(1)` space) | Canonical `n`-way unit sums occupying 1 `i32` tag slot |
+| **Base Functions** | `void`, `not` | Derivable from `(values)` and `(if b #f #t)` (fast-pathed in `private/lower.rkt` to 0 instructions / `i32.eqz`) | Zero-arg `Void` constructor and boolean negation |
 | **Heap Fast Paths** | `swap`, `peek` | Derivable from `take` + `put` (fast-pathed in `private/lower.rkt`) | In-place box replacement and copyable box reads without intermediate `EBox` churn |
 | **Struct Fast Paths** | `<ctor>-put`, `<ctor>-take`, `<ctor>-<field>`, `<ctor>-set-<field>`, `<ctor>-swap-<field>` | Derivable from `put`/`take` + `<ctor>`/`<ctor>->values` (fast-pathed in `private/lower.rkt`) | Direct field-offset loads/stores on `Box S` / `EBox S` without copying untouched fields |
 

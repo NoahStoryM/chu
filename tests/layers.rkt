@@ -81,7 +81,7 @@
         (let-values ([() (debox eb2)])
           (let-values ([(x y) (point->values p)])
             (values (i32+ x y)
-                    (if (not (s32< 0 -1)) (bool->i32 (values-at 1 (true))) 0)
+                    (if (s32< -1 0) (bool->i32 (values-at 1 (true))) 0)
                     (unwrap-sparse (values-at 2 7)))))))))
 SOURCE
   )
@@ -140,6 +140,7 @@ SOURCE
                 [(b v1) (peek b)]
                 [(b v2) (swap b 99)]
                 [(eb2 v3) (take b)])
+    (void)
     (debox eb2)
     (values (i32+ (i32+ old-x cur-x) (i32+ fx fy))
             (i32+ v1 (i32+ v2 v3))
@@ -193,6 +194,10 @@ SOURCE
                    "#lang pre-racket/kernel\n(: f (→ i32))\n(define (f) (begin (values) 1))")
     (reject-kernel "cond in kernel" #rx"cond is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ i32))\n(define (f) (cond [else 1]))")
+    (reject-kernel "void in kernel" #rx"void is not available in pre-racket/kernel"
+                   "#lang pre-racket/kernel\n(: f (→ Void))\n(define (f) (void))")
+    (reject-kernel "not in kernel" #rx"not is not available in pre-racket/kernel"
+                   "#lang pre-racket/kernel\n(: f (→ Boolean))\n(define (f) (not #f))")
     (reject-kernel "and in kernel" #rx"and is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ Boolean))\n(define (f) (and #t #f))")
     (reject-kernel "or in kernel" #rx"or is not available in pre-racket/kernel"

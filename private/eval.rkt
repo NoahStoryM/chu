@@ -159,6 +159,8 @@
           [(list a b) (list (f a b))]
           [_ (trap! 'arity)]))
       (case callee
+        [(void)
+         (if (null? arg-vals) '() (trap! 'arity))]
         [(not)
          (match arg-vals
            [(list b)

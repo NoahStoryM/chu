@@ -52,7 +52,7 @@
 (define (reserved-name? name)
   (or (memq name reserved-forms)
       (memq name '(i32 Boolean Box Boxof EBox EBoxof Struct Values Void Nothing
-                   → -> ⊸ ∀ All Type Word Copy not ebox debox put take swap peek
+                   → -> ⊸ ∀ All Type Word Copy void not ebox debox put take swap peek
                    i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
                    s32shr s32< s32<= s32> s32>=
                    u32shr u32< u32<= u32> u32>=))))

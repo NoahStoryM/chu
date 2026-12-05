@@ -31,7 +31,7 @@ The irreducible linear core. Every higher-level construct in PreRacket either de
 | Category | Public Forms / Operators | Role |
 | :--- | :--- | :--- |
 | **Kinds** | `Type`, `Word`, `Copy` | Polymorphic quantifier bounds (`Type` / `Word` = 1 Wasm `i32` slot; `Copy` = copyable `Word`) |
-| **Types & Arrows** | `i32`, `Boolean`, `Box` / `Boxof`, `EBox` / `EBoxof`, `→` / `->`, `∀` / `All`, `0` / `Nothing`, `1` / `Void`, `⊗` / `Values`, `⊕` | 32-bit integers, built-in booleans (`#f`/`#t`), linear heap handles, reusable top-level function arrows (`⊸` is reserved for future one-shot linear closures), Word polymorphism, additive zero/sums, unit/products |
+| **Types & Arrows** | `i32`, `Boolean`, `Box` / `Boxof`, `EBox` / `Empty-Boxof`, `→` / `->`, `∀` / `All`, `0` / `Nothing`, `1` / `Void`, `⊗` / `Values`, `⊕` | 32-bit integers, built-in booleans (`#f`/`#t`), linear heap handles, reusable top-level function arrows (`⊸` is reserved for future one-shot linear closures), Word polymorphism, additive zero/sums, unit/products |
 | **Declarations** | `:`, `define`, `struct` | Function signatures, first-order definitions, 0+ field stack-passable nominal products |
 | **Struct Ops** | `<ctor>`, `<ctor>->values` | Zero-allocation stack construction and unpacking of nominal `struct` values |
 | **Core Terms** | `#f`, `#t`, `values`, `values-at`, `let-values`, `match/values-at`, `if`, `ann`, `inst-at` | Boolean literals, multi-value channels, explicit tagged sum injection/elimination (with nested irrefutable struct patterns and optional omission of uninhabited `0`/`Nothing` arms), `Boolean`-conditioned branching, type annotations, positional type instantiation |

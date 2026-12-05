@@ -761,14 +761,14 @@
     (define (b2i b) (if b 1 0))
     (: id (All (t) (-> t t)))
     (define (id x) x)
-    (: drop-void-box (-> (EBoxof Void) Void))
+    (: drop-void-box (-> (Empty-Boxof Void) Void))
     (define (drop-void-box eb)
       (begin (debox eb) (void)))
     (: unwrap-nothing-sum (-> (⊕ Nothing i32) i32))
     (define (unwrap-nothing-sum s) (match s [n n]))
     (: surface-polish-probe (-> (Values i32 i32 i32 i32)))
     (define (surface-polish-probe)
-      (drop-void-box (ann (ebox) (EBoxof Void)))
+      (drop-void-box (ann (ebox) (Empty-Boxof Void)))
       (let* ([b (id (ann (box-val 42) (Boxof i32)))]
              ;; Short-circuiting must skip spin-false on both (and #f ...) and (or #t ...).
              [sc1 (and #f (spin-false 0))]

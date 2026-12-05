@@ -2,7 +2,7 @@
 
 An experimental linear systems language built in Racket, targeting WebAssembly (WAT) linear memory.
 
-`PreRacket` explores whether a small, strictly linear core—centered on initialized boxes (`Box T` / `Boxof T`), empty write-once boxes (`EBox T` / `EBoxof T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
+`PreRacket` explores whether a small, strictly linear core—centered on initialized boxes (`Box T` / `Boxof T`), empty write-once boxes (`EBox T` / `Empty-Boxof T`), and resource exchange (`swap`)—can provide memory safety and zero-overhead lowering to WebAssembly without a garbage collector or a complex borrow checker.
 
 See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the complete three-tier Language Tower specification (`#lang pre-racket/kernel` → `#lang pre-racket/base` → `#lang pre-racket`) and per-layer operator tables.
 
@@ -60,7 +60,7 @@ multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), built-in
 booleans (`Boolean`, with literals `#f` and `#t` lowered to `0` and `1`, distinct
 from `i32` and `2`, and not auto-exported as bare host scalars), handles
-(`Box A` / `Boxof A` and `EBox A` / `EBoxof A`), and 1-field nominal `struct` wrappers whose single
+(`Box A` / `Boxof A` and `EBox A` / `Empty-Boxof A`), and 1-field nominal `struct` wrappers whose single
 instantiated field is itself a `Word` (such as `(struct ascii ([code : i32]) #:type-name ASCII)`
 or `(struct owner ([ptr : (Box i32)]) #:type-name Owner)`) are Word types;
 finite sums like `2` and `Bool = (⊕ False True)` remain non-`Word`. PreRacket also
@@ -71,7 +71,7 @@ Wasm stack, respectively.
 
 Types support both compact mathematical notation (`→`, `⊗`, `1`, `⊕`, `0`, `∀`)
 and Typed Racket–aligned spellings (`->`, `Values`, `Void`, `Nothing`, `Boxof`,
-`EBoxof`, `All`), normalizing to the same canonical internal representation across
+`Empty-Boxof`, `All`), normalizing to the same canonical internal representation across
 all tiers (including `pre-racket/kernel`):
 
 | Typed Racket–Aligned | Mathematical / Canonical | Meaning |
@@ -79,7 +79,7 @@ all tiers (including `pre-racket/kernel`):
 | `(-> Arg ... Ret)` | `(→ Arg ... Ret)` | Reusable top-level function arrow (`⊸` is reserved for future one-shot linear closures) |
 | `(All (t ...) T)` | `(∀ (t ...) T)` | Word-polymorphic type scheme |
 | `(Boxof T)` | `(Box T)` | Linear initialized heap box handle |
-| `(EBoxof T)` | `(EBox T)` | Linear empty write-once heap box handle |
+| `(Empty-Boxof T)` | `(EBox T)` | Linear empty write-once heap box handle |
 | `(Values A B ...)` | `(⊗ A B ...)` | Multi-value channel (`(Values)` ≡ `1`, `(Values T)` ≡ `T`) |
 | `Void` | `1` | **0 return values** `(Values)` (note: unlike Racket's 1-value `(void)`) |
 | `Nothing` | `0` | Uninhabited bottom type / empty sum `(⊕)` |
@@ -185,7 +185,7 @@ as hygienic `syntax-rules` prelude macros.
   takes `else`); both branches must agree on PreRacket result types and incoming linear
   consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
-  `(ann (ebox) (EBoxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
+  `(ann (ebox) (Empty-Boxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
 - `((inst-at callee k T) arg ...)` explicitly instantiates the `k`-th remaining
   uninstantiated type parameter (0-based) of `callee` in call-head position,
   and composes by nesting `((inst-at (inst-at f 0 i32) 0 (Box i32)) x y)`.
@@ -492,7 +492,7 @@ cons shells in place and freeing the input's null shell.
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
-(struct node ([val : i32] [next : (EBoxof Node)]) #:type-name Node)
+(struct node ([val : i32] [next : (Empty-Boxof Node)]) #:type-name Node)
 
 (: point-sum (-> (Boxof Point) i32))
 (define (point-sum p)
@@ -543,7 +543,7 @@ cons shells in place and freeing the input's null shell.
       [(and (in-range? x 0 10) (not (i32= y 0))) (i32+ x y)]
       [else 0])))
 
-(: put-abs (-> (EBoxof i32) i32 (Boxof i32)))
+(: put-abs (-> (Empty-Boxof i32) i32 (Boxof i32)))
 (define (put-abs eb x)
   (if (s32< x 0)
       (put eb (i32- 0 x))

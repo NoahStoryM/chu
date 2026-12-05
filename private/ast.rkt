@@ -149,20 +149,20 @@
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/box)
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/enum)
      (unless (eq? (current-chu-tier) 'main)
        (raise-syntax-error 'chu
-                           (format "match/box is not available in chu/~a; use #lang chu" (current-chu-tier))
+                           (format "match/enum is not available in chu/~a; use #lang chu" (current-chu-tier))
                            source))
      (match parts
        [(cons (app syntax->list (list eb-id scrutinee)) arms)
         (define ebox-binder (car (parse-binders (list eb-id) (car parts))))
         (define match-scope (extend-scope scope (list ebox-binder)))
-        (expression `(match/box ,ebox-binder ,(subexpression scrutinee)
-                                ,(for/list ([arm (in-list arms)])
-                                   (parse-match-arm arm ebox-binder match-scope type-bindings nominals aliases)))
+        (expression `(match/enum ,ebox-binder ,(subexpression scrutinee)
+                                 ,(for/list ([arm (in-list arms)])
+                                    (parse-match-arm arm ebox-binder match-scope type-bindings nominals aliases)))
                     source)]
-       [_ (raise-syntax-error 'chu "expected (match/box [eb expr] [(variant field ...) body ...+] ...)"
+       [_ (raise-syntax-error 'chu "expected (match/enum [eb expr] [(variant field ...) body ...+] ...)"
                               source)])]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'values-at)
      (match parts

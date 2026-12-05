@@ -311,7 +311,7 @@
                 (eval-expr no env)
                 (eval-expr yes env))]
            [_ (trap! 'arity)])]
-        [`(match/box ,ebox-binder ,scrutinee ,arms)
+        [`(match/enum ,ebox-binder ,scrutinee ,arms)
          (match (eval-expr scrutinee env)
            [(list b)
             (define-values (id gen payload) (require-full! b))

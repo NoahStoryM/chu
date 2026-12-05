@@ -16,7 +16,7 @@
 (provide (rename-out [chu-module-begin #%module-begin])
          kernel-module-begin
          base-module-begin
-         begin let let* let*-values absurd
+         begin let let* let*-values absurd match match/box
          (for-syntax ... _))
 
 (define-syntax begin
@@ -54,6 +54,19 @@
   (chu-rule
    (syntax-rules ()
      [(_ e) (match/values-at e)])))
+
+(define-syntax match
+  (chu-rule
+   (syntax-rules ()
+     [(_ expr [pat body1 body ...] ...)
+      (match/values expr [(pat) body1 body ...] ...)])))
+
+(define-syntax match/box
+  (chu-rule
+   (syntax-rules ()
+     [(_ [eb expr] [pat body1 body ...] ...)
+      (let-values ([(eb val) (take expr)])
+        (match val [pat body1 body ...] ...))])))
 
 (define-for-syntax (wasm-module->expr mod)
   (match-define (wasm-module (wasm-memory min-pages max-pages) globals functions exports) mod)
@@ -167,10 +180,10 @@
 
 (module+ expand-base-lang
   (provide (rename-out [base-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd
+           begin let let* let*-values absurd match match/box
            (for-syntax ... _)))
 
 (module+ expand-lang
   (provide (rename-out [chu-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd
+           begin let let* let*-values absurd match match/box
            (for-syntax ... _)))

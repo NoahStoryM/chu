@@ -128,10 +128,10 @@
     (define (bucket-probe)
       (let*-values ([(small) (box 5)]
                     [(guard) (box 41)]
-                    [(eb x y) (point-take (point 11 12))]
+                    [(eb x y) (point-take (put (ebox) (point 11 12)))]
                     [() (debox eb)]
                     [(old) (unbox small)]
-                    [(p) (point 101 102)]
+                    [(p) (point-put (ebox) 101 102)]
                     [(small) (box 72)]
                     [(eb x y) (point-take p)])
         (debox eb)
@@ -154,7 +154,7 @@
 
     (: pair-probe (⊸ (⊗ i32 i32 i32)))
     (define (pair-probe)
-      (let*-values ([(p) (pair 7 (box 31))]
+      (let*-values ([(p) (put (ebox) (pair 7 (box 31)))]
                     [(p fst) (pair-fst p)]
                     [(p old) (pair-swap-snd p (box 42))]
                     [(eb tag new) (pair-take p)])
@@ -163,7 +163,7 @@
 
     (: node-probe (⊸ i32))
     (define (node-probe)
-      (let*-values ([(node) (node 77 (ebox))]
+      (let*-values ([(node) (node-put (ebox) 77 (ebox))]
                     [(eb v tail) (node-take node)])
         (debox tail)
         (debox eb)
@@ -171,7 +171,7 @@
 
     (: recycle-point (⊸ 1))
     (define (recycle-point)
-      (let-values ([(eb x y) (point-take (point 1 2))])
+      (let-values ([(eb x y) (point-take (point-put (ebox) 1 2))])
         (debox eb)))
 
     ;; The probe recycles 8,400 points, too many to fit on one page with bump
@@ -194,7 +194,7 @@
 
     (: point-match-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (point-match-probe)
-      (match [eb (point 10 20)]
+      (match [eb (put (ebox) (point 10 20))]
         [(point x y)
          (match [eb (point-put eb 31 42)]
            [(point new-x new-y)
@@ -207,16 +207,16 @@
 
     (: pair-match-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (pair-match-probe)
-      (match [eb (pair 7 (box 31))]
+      (match [eb (put (ebox) (pair 7 (box 31)))]
         [(pair n old)
          (debox eb)
-         (let*-values ([(eb new new-n) (flip-fields (pair 9 (box 42)))])
+         (let*-values ([(eb new new-n) (flip-fields (pair-put (ebox) 9 (box 42)))])
            (debox eb)
            (values n (unbox old) new-n (unbox new)))]))
 
     (: node-match-probe (⊸ i32))
     (define (node-match-probe)
-      (match [eb (node 77 (ebox))]
+      (match [eb (put (ebox) (node 77 (ebox)))]
         [(node value next)
          (debox next)
          (debox eb)

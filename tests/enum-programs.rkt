@@ -109,7 +109,7 @@
            (match [eb (packet-put slot 99 (box 51))]
              [(packet new-number new-box)
               (debox eb)
-              (match [eb (pair-words 101 102)]
+              (match [eb (put (ebox) (pair-words 101 102))]
                 [(pair-words x y)
                  (debox eb)
                  (values (+ old-number x) (+ new-number y)
@@ -177,7 +177,7 @@
     (: cycle-list (⊸ i32 1))
     (define (cycle-list n)
       (let*-values ([(small) (box n)]
-                    [(pair) (pair-words n n)]
+                    [(pair) (pair-words-put (ebox) n n)]
                     [(xs) (rev-onto (cons n (null)) (null))]
                     [(eb x y) (pair-words-take pair)]
                     [(ebs v) (take small)])
@@ -194,7 +194,7 @@
     (: mixed-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (mixed-probe)
       (let*-values ([(small) (box 41)]
-                    [(pair) (pair-words 43 47)]
+                    [(pair) (put (ebox) (pair-words 43 47))]
                     [(xs) (cons 97 (null))]
                     [() (churn-lists 500)]
                     [(eb x y) (pair-words-take pair)]

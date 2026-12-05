@@ -153,9 +153,11 @@ as hygienic `syntax-rules` prelude macros.
   of an unboxed sum against a known expected type (from return signature, call
   argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
   than degrading to `values`).
-- `(match/values-at expr [(k x ...) body ...+] ...)` eliminates an unboxed sum
+- `(match/values-at expr [(k pat ...) body ...+] ...)` eliminates an unboxed sum
   via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
-  additive zero `0` with 0 branches (`unreachable`).
+  additive zero `0` with 0 branches (`unreachable`). Each `pat` is either a
+  variable binder or an arbitrarily nested irrefutable `struct` pattern
+  `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
 - `(match [eb expr] [(variant field ...) body ...+] ...)` destructures a `Box`
   of a nominal `enum` or `struct` (see below).
 
@@ -272,7 +274,7 @@ occupies 1 tag slot and does not fold to `2`). Heap allocation uses
 `max(4, 4 * type-slots(S))` bytes (4-byte minimum bucket for `Box Nil`/`EBox Nil`)
 with field byte offsets computed by prefix sums of preceding field slot widths.
 A 1-field `struct` whose single instantiated field is `Word` inherits `Word`
-(e.g., `ASCII(i32)` is `Word` + `Copy`, still requiring `ascii-unpack` for `+`
+(e.g., `ASCII(i32)` is `Word` + `Copy`, still requiring `ascii->values` for `+`
 and not auto-exported as a scalar `i32`; `Owner(Box i32)` is `Word` + strictly
 linear). Multi-field structs like `Point(i32, i32)` are stack-passable and
 copyable, but non-`Word`.
@@ -281,9 +283,8 @@ Each constructor `s` generates these operations for its declared type `S`:
 
 | Operation | Effect |
 | :--- | :--- |
-| `s-pack` | Pack the fields left-to-right into a stack value of type `S` |
-| `s-unpack` | Unpack a stack value of type `S` into `(⊗ F0 ... Fn-1)` (or `1` for 0 fields) |
-| `s` | Allocate a block and store the fields in order, yielding `Box S` |
+| `s` | Construct a stack value of type `S` from its fields (zero heap allocation) |
+| `s->values` | Unpack a stack value of type `S` into `(⊗ F0 ... Fn-1)` (or `1` for 0 fields) |
 | `s-put` | Consume `EBox S` and the fields, then return `Box S` |
 | `s-take` | Consume `Box S` and return `EBox S` followed by all fields |
 | `s-swap-field` | Consume the box and a replacement value, then return the box and the old field |
@@ -307,9 +308,10 @@ are disallowed in v0, while inhabited sums like `(Box (⊕ 0 i32))` are valid.
 `1` and `⊗` into 0 or multiple logical arguments and results while preserving a
 nominal `struct` as 1 logical value (`(take b)` on `Box Point` returns
 `(EBox Point, Point)`, whereas `(point-take b)` returns `(EBox Point, x, y)`).
-A `Box S` created via `(s ...)` or `(put (ebox) (s-pack ...))` shares the exact
-same heap cell and layout across generic `put`/`take`/`swap`/`peek`, legacy
-`s-put`/`s-take`/field ops, and `match [eb b]`. `peek` requires concrete
+Heap allocation is always explicit (`(put (ebox) (s ...))` or `(s-put (ebox) ...)`).
+A `Box S` created via either path shares the exact same heap cell and layout
+across generic `put`/`take`/`swap`/`peek`, `s-put`/`s-take`/field ops, and
+`match [eb b]`. `peek` requires concrete
 `copyable-type?`. User polymorphism `∀ (t)` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the

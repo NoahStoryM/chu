@@ -61,7 +61,26 @@
 (define (memory-instruction opcode offset)
   (if offset (list opcode (string->symbol (format "offset=~a" offset))) (list opcode)))
 
-(define scalar-ops '((+ . i32.add) (- . i32.sub) (< . i32.lt_s)))
+(define scalar-ops
+  '((i32+   . i32.add)
+    (i32-   . i32.sub)
+    (i32*   . i32.mul)
+    (i32and . i32.and)
+    (i32or  . i32.or)
+    (i32xor . i32.xor)
+    (i32shl . i32.shl)
+    (i32=   . i32.eq)
+    (i32!=  . i32.ne)
+    (s32shr . i32.shr_s)
+    (s32<   . i32.lt_s)
+    (s32<=  . i32.le_s)
+    (s32>   . i32.gt_s)
+    (s32>=  . i32.ge_s)
+    (u32shr . i32.shr_u)
+    (u32<   . i32.lt_u)
+    (u32<=  . i32.le_u)
+    (u32>   . i32.gt_u)
+    (u32>=  . i32.ge_u)))
 
 (define (result-clause types [names '()])
   (if (or (eq? types 'dead) (null? types))
@@ -162,6 +181,7 @@
   (define (lower expr env)
     (match (expression-form expr)
       [`(const ,n) `((i32.const ,n))]
+      [`(bool ,b) `((i32.const ,(if b 1 0)))]
       [`(var ,binder) (map (λ (local) `(local.get ,local)) (hash-ref env binder))]
       [`(ann ,value ,_) (lower value env)]
       [`(values ,args)
@@ -473,8 +493,10 @@
          [(take peek) (take-slots (slot-offsets (box-payload (car args))))]
          [(put) (put-slots (slot-offsets (box-payload expr)))]
          [(swap) (swap-slots (slot-offsets (box-payload (car args))))]
-         [(+ - <) `((,(cdr (assq callee scalar-ops))))]
-         [else `((call ,(hash-ref names callee)))])]))
+         [else
+          (cond
+            [(assq callee scalar-ops) => (λ (pair) `((,(cdr pair))))]
+            [else `((call ,(hash-ref names callee)))])])]))
 
   (define env (for/hasheq ([param (in-list params)] [group (in-list param-local-groups)])
                 (values param group)))

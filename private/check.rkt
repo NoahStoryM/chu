@@ -16,15 +16,33 @@
 (define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
-  (hasheq 'ebox  (normalize-scheme #'(∀ (t) (⊸ (EBox t))))
-          'debox (normalize-scheme #'(∀ (t) (⊸ (EBox t) 1)))
-          'put   (normalize-scheme #'(∀ (t) (⊸ (EBox t) t (Box t))))
-          'take  (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (EBox t) t))))
-          'swap  (normalize-scheme #'(∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
-          'peek  (normalize-scheme #'(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
-          '+     (normalize-scheme #'(⊸ i32 i32 i32))
-          '-     (normalize-scheme #'(⊸ i32 i32 i32))
-          '<     (normalize-scheme #'(⊸ i32 i32 i32))))
+  (let ([bin-i32  (normalize-scheme #'(⊸ i32 i32 i32))]
+        [cmp-i32  (normalize-scheme #'(⊸ i32 i32 Boolean))])
+    (hasheq 'ebox   (normalize-scheme #'(∀ (t) (⊸ (EBox t))))
+            'debox  (normalize-scheme #'(∀ (t) (⊸ (EBox t) 1)))
+            'put    (normalize-scheme #'(∀ (t) (⊸ (EBox t) t (Box t))))
+            'take   (normalize-scheme #'(∀ (t) (⊸ (Box t) (⊗ (EBox t) t))))
+            'swap   (normalize-scheme #'(∀ (t) (⊸ (Box t) t (⊗ (Box t) t))))
+            'peek   (normalize-scheme #'(∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
+            'i32+   bin-i32
+            'i32-   bin-i32
+            'i32*   bin-i32
+            'i32and bin-i32
+            'i32or  bin-i32
+            'i32xor bin-i32
+            'i32shl bin-i32
+            'i32=   cmp-i32
+            'i32!=  cmp-i32
+            's32shr bin-i32
+            's32<   cmp-i32
+            's32<=  cmp-i32
+            's32>   cmp-i32
+            's32>=  cmp-i32
+            'u32shr bin-i32
+            'u32<   cmp-i32
+            'u32<=  cmp-i32
+            'u32>   cmp-i32
+            'u32>=  cmp-i32)))
 
 (define (check-module parsed #:tier [tier (current-chu-tier)])
   (parameterize ([current-chu-tier tier])
@@ -542,6 +560,7 @@
     (define types
       (match form
         [`(const ,_) '(i32)]
+        [`(bool ,_) '(Boolean)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(call ,name ,args) #:when (memq name '(put take swap peek))
          (infer-heap-op expr name args env source expected reachable? '())]
@@ -675,9 +694,9 @@
            (hash-set! dead expr #t))
          want-types]
         [`(if ,test ,yes ,no)
-         (define cond-type (infer-single test "if condition" 'i32 reachable?))
+         (define cond-type (infer-single test "if condition" 'Boolean reachable?))
          (unless (eq? cond-type 'dead)
-           (unify! 'i32 cond-type (expression-source test) "if condition"))
+           (unify! 'Boolean cond-type (expression-source test) "if condition"))
          (define branch-reachable? (and reachable? (not (dead-expr? test))))
          (define yes-types (infer yes env expected branch-reachable?))
          (define yes-live (if (dead-expr? yes) 'dead yes-types))
@@ -969,7 +988,7 @@
         (let ()
           (match-define (expression form source) expr)
           (match form
-            [`(const ,_) state]
+            [(or `(const ,_) `(bool ,_)) state]
             [`(var ,binder)
              (cond
                [(copyable-type? (car (hash-ref results expr))) state]

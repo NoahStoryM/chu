@@ -108,7 +108,13 @@ SOURCE
     [() 20]
     [() 30]))
 
-(: base-probe (⊸ (⊗ i32 i32 i32)))
+(: sum-boxed-point (⊸ (Box Point) i32))
+(define (sum-boxed-point bp)
+  (let ([val 10])
+    (match/box [eb bp]
+      [(point x y) (debox eb) (+ val (+ x y))])))
+
+(: base-probe (⊸ (⊗ i32 i32 i32 i32)))
 (define (base-probe)
   (let*-values ([(p) (point-put (ebox) 3 4)]
                 [(p old-x) (point-swap-x p 10)]
@@ -124,7 +130,8 @@ SOURCE
     (values (+ (+ old-x cur-x) (+ fx fy))
             (+ v1 (+ v2 v3))
             (+ (bool->i32 (values-at 1 (true)))
-               (fin->i32 (values-at 2))))))
+               (fin->i32 (values-at 2)))
+            (sum-boxed-point (put (ebox) (point 11 21))))))
 SOURCE
   )
 
@@ -136,7 +143,7 @@ SOURCE
 
 (: main-probe (⊸ i32))
 (define (main-probe)
-  (match/box [eb (some 42)]
+  (match/enum [eb (some 42)]
     [(none) (debox eb) 0]
     [(some x) (debox eb) x]))
 SOURCE
@@ -194,16 +201,18 @@ SOURCE
     (reject-kernel "match in kernel" #rx"match is not available in chu/kernel"
                    "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ p i32))\n(define (f v) (match v [(p x) x]))")
     (reject-kernel "match/box in kernel" #rx"match/box is not available in chu/kernel"
-                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match/box [eb b] [(p x) (debox eb) x]))"))
+                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match/box [eb b] [(p x) (debox eb) x]))")
+    (reject-kernel "match/enum in kernel" #rx"match/enum is not available in chu/kernel"
+                   "#lang chu/kernel\n(struct p ([x : i32]))\n(: f (⊸ (Box p) i32))\n(define (f b) (match/enum [eb b] [(p x) (debox eb) x]))"))
 
   (test-case "#lang chu/base compiles base programs and runs via WABT when available"
     (define wat (eval-lang-module base-source))
     (check-regexp-match #rx"export \"base-probe\"" wat)
     (when (and wat2wasm wasm-interp)
       (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
-                    '("base-probe() => i32:43, i32:183, i32:31"))))
+                    '("base-probe() => i32:43, i32:183, i32:31, i32:42"))))
 
-  (test-case "#lang chu/base rejects enum and match/box with clear tier diagnostics"
+  (test-case "#lang chu/base rejects enum and match/enum with clear tier diagnostics"
     (define (reject-base label pattern source)
       (check-exn (λ (exn)
                    (and (exn:fail:syntax? exn)
@@ -212,10 +221,10 @@ SOURCE
                  label))
     (reject-base "enum in base" #rx"enum is not available in chu/base"
                  "#lang chu/base\n(enum Option (none) (some i32))\n(: f (⊸ i32))\n(define (f) 0)")
-    (reject-base "match/box in base" #rx"match/box is not available in chu/base"
-                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) i32))\n(define (f p) (match/box [eb p] [(point x y) (debox eb) (+ x y)]))")
-    (reject-base "macro expanding to match/box in base" #rx"match/box is not available in chu/base"
-                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match/box [eb p] [(point x y) (debox eb) (+ x y)])]))\n(: f (⊸ (Box Point) i32))\n(define (f p) (unp p))"))
+    (reject-base "match/enum in base" #rx"match/enum is not available in chu/base"
+                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (⊸ (Box Point) i32))\n(define (f p) (match/enum [eb p] [(point x y) (debox eb) (+ x y)]))")
+    (reject-base "macro expanding to match/enum in base" #rx"match/enum is not available in chu/base"
+                 "#lang chu/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match/enum [eb p] [(point x y) (debox eb) (+ x y)])]))\n(: f (⊸ (Box Point) i32))\n(define (f p) (unp p))"))
 
   (test-case "#lang chu accepts full tower including enum and match"
     (define wat (eval-lang-module main-source))

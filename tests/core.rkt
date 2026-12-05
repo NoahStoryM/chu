@@ -325,7 +325,7 @@
     (define wat (compile-datums '((struct point ([x : i32] [y : i32]) #:type-name Point)
                                  (: point-sum (⊸ (Box Point) i32))
                                  (define (point-sum p)
-                                   (match/box [eb p] [(point x y) (debox eb) (+ x y)])))))
+                                   (match/enum [eb p] [(point x y) (debox eb) (+ x y)])))))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
     (match-define `(func $f0 ,body ...)
       (findf (λ (field) (match field [`(func $f0 ,_ ...) #t] [_ #f])) fields))
@@ -341,14 +341,14 @@
             `((struct point ([x : i32] [y : i32]) #:type-name Point)
               (struct other ([x : i32] [y : i32]))
               (: bad (⊸ (Box Point) i32))
-              (define (bad p) (match/box [eb p] ,@arms)))))
+              (define (bad p) (match/enum [eb p] ,@arms)))))
   (reject-struct-match "Struct matches use the constructor name, not the type name"
                        #rx"variant Point does not belong to Point" '([(Point x y) (debox eb) x]))
   (reject-struct-match "A different struct constructor does not match"
                        #rx"variant other does not belong to Point" '([(other x y) (debox eb) x]))
-  (reject-struct-match "A struct match/box requires its one branch"
-                       #rx"non-exhaustive match/box; missing variants: point" '())
-  (reject-struct-match "A struct match/box rejects duplicate branches" #rx"duplicate match/box variant: point"
+  (reject-struct-match "A struct match/enum requires its one branch"
+                       #rx"non-exhaustive match/enum; missing variants: point" '())
+  (reject-struct-match "A struct match/enum rejects duplicate branches" #rx"duplicate match/enum variant: point"
                        '([(point x y) (debox eb) x] [(point x y) (debox eb) y]))
   (reject-struct-match "A struct match checks field arity" #rx"variant point requires 2 field"
                        '([(point x) (debox eb) x]))
@@ -364,17 +364,17 @@
                        '([(point x y) (debox eb) y x]))
   (for ([type (in-list '(i32 (EBox Point)))])
     (reject (format "A struct match rejects ~s as a scrutinee" type)
-            #rx"match/box requires a Box of an enum or struct, got"
+            #rx"match/enum requires a Box of an enum or struct, got"
             `((struct point ([x : i32] [y : i32]) #:type-name Point)
-              (: bad (⊸ ,type i32)) (define (bad p) (match/box [eb p] [(point x y) (debox eb) x])))))
+              (: bad (⊸ ,type i32)) (define (bad p) (match/enum [eb p] [(point x y) (debox eb) x])))))
   (reject "A struct match cannot leak a linear field" #rx"unused linear binding: b"
           '((struct crate ([payload : (Box i32)]))
             (: bad (⊸ (Box crate) i32))
-            (define (bad p) (match/box [eb p] [(crate b) (debox eb) 0]))))
+            (define (bad p) (match/enum [eb p] [(crate b) (debox eb) 0]))))
   (reject "A struct match cannot duplicate a linear field" #rx"linear binding already consumed: b"
           '((struct crate ([payload : (Box i32)]))
             (: bad (⊸ (Box crate) (⊗ (Box i32) (Box i32))))
-            (define (bad p) (match/box [eb p] [(crate b) (debox eb) (values b b)]))))
+            (define (bad p) (match/enum [eb p] [(crate b) (debox eb) (values b b)]))))
 
   (test-case "One polymorphic Option function accepts both payload representations"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums option-program))))
@@ -391,7 +391,7 @@
               (define (annotated) (ann (none) (Box (Option i32))))
               (: inferred (⊸ i32))
               (define (inferred)
-                (match/box [eb (none)]
+                (match/enum [eb (none)]
                   [(none) (debox eb) 0]
                   [(some x) (debox eb) (+ x 1)])))))))
 
@@ -422,7 +422,7 @@
     (define single-wat
       (compile-datums '((enum Single (only i32))
                         (: unwrap (⊸ (Box Single) i32))
-                        (define (unwrap s) (match/box [eb s] [(only x) (debox eb) x]))
+                        (define (unwrap s) (match/enum [eb s] [(only x) (debox eb) x]))
                         (: wrap (⊸ i32 (Box Single)))
                         (define (wrap x) (only x)))))
     (match-define `(module ,fields ...) (read (open-input-string single-wat)))
@@ -437,7 +437,7 @@
     (define unit-wat
       (compile-datums '((enum Unit (unit))
                         (: cycle (⊸ 1))
-                        (define (cycle) (match/box [eb (unit)] [(unit) (debox eb)])))))
+                        (define (cycle) (match/enum [eb (unit)] [(unit) (debox eb)])))))
     (check-regexp-match #rx"[(]call [$]alloc-4[)]" unit-wat)
     (check-regexp-match #rx"[(]call [$]free-4[)]" unit-wat)
     (match-define `(module ,unit-fields ...) (read (open-input-string unit-wat)))
@@ -457,7 +457,7 @@
     (define wat (compile-datums '((enum Packet (long i32 i32) (short))
                                  (: inspect (⊸ (Box Packet) i32))
                                  (define (inspect b)
-                                   (match/box [eb b]
+                                   (match/enum [eb b]
                                      [(short) (debox eb) 0]
                                      [(long x y) (debox eb) (+ x y)])))))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
@@ -490,7 +490,7 @@
   (reject "Inferred constructors check enum parameter kinds" #rx"some: type parameter requires a Copy type"
           '((enum ([a : Copy]) Option (none) (some a))
             (: bad (⊸ (Box i32) (Box i32)))
-            (define (bad x) (match/box [eb (some x)] [(some y) (debox eb) y] [(none) (debox eb) (put (ebox) 0)]))))
+            (define (bad x) (match/enum [eb (some x)] [(some y) (debox eb) y] [(none) (debox eb) (put (ebox) 0)]))))
   (reject "Variants require Word fields" #rx"expected a Word type"
           '((struct pair ([x : i32] [y : i32])) (enum Bad (bad pair))))
   (reject "A single-variant unit enum still cannot be passed by value" #rx"expected a Word type"
@@ -532,9 +532,9 @@
     (reject label message
             `((enum Event (quiet) (live i32)) (enum Other (alien))
               (: bad (⊸ (Box Event) i32))
-              (define (bad e) (match/box [eb e] ,@arms)))))
-  (reject-match "Match/box rejects missing branches" #rx"non-exhaustive match/box.*live" '([(quiet) (debox eb) 0]))
-  (reject-match "Match/box rejects duplicate branches" #rx"duplicate match/box variant: quiet"
+              (define (bad e) (match/enum [eb e] ,@arms)))))
+  (reject-match "Match/enum rejects missing branches" #rx"non-exhaustive match/enum.*live" '([(quiet) (debox eb) 0]))
+  (reject-match "Match/enum rejects duplicate branches" #rx"duplicate match/enum variant: quiet"
                 '([(quiet) (debox eb) 0] [(quiet) (debox eb) 0]))
   (reject-match "Match rejects variants of a different enum" #rx"variant alien does not belong to Event"
                 '([(alien) (debox eb) 0]))
@@ -548,42 +548,42 @@
                 '([(quiet) 0] [(live x) (debox eb) x]))
   (reject-match "Match rejects reused empty boxes" #rx"linear binding already consumed: eb"
                 '([(quiet) (debox eb) (debox eb) 0] [(live x) (debox eb) x]))
-  (reject-match "Match/box branches agree on result count" #rx"match/box branch result: expected 1 value.*got 2"
+  (reject-match "Match/enum branches agree on result count" #rx"match/enum branch result: expected 1 value.*got 2"
                 '([(quiet) (debox eb) 0] [(live x) (debox eb) (values x x)]))
   (reject-match "Match body sequences require zero intermediate results" #rx"let-values pattern: expected 0 value"
                 '([(quiet) (debox eb) 1 0] [(live x) (debox eb) x]))
-  (reject "Match/box requires the [eb expr] binding pair" #rx"expected [(]match/box \\[eb expr\\]"
+  (reject "Match/enum requires the [eb expr] binding pair" #rx"expected [(]match/enum \\[eb expr\\]"
           '((enum Event (quiet) (live i32))
             (: bad (⊸ (Box Event) i32))
-            (define (bad e) (match/box e [(quiet) 0] [(live x) x]))))
+            (define (bad e) (match/enum e [(quiet) 0] [(live x) x]))))
   (reject "Match rejects a non-identifier ebox binder" #rx"expected binding identifiers"
           '((enum Event (quiet))
             (: bad (⊸ (Box Event) i32))
-            (define (bad e) (match/box [1 e] [(quiet) 0]))))
+            (define (bad e) (match/enum [1 e] [(quiet) 0]))))
   (for ([type (in-list '(i32 (EBox Event) (Box i32)))])
-    (reject (format "Match/box rejects ~s as a scrutinee" type) #rx"match/box requires a Box of an enum or struct"
+    (reject (format "Match/enum rejects ~s as a scrutinee" type) #rx"match/enum requires a Box of an enum or struct"
             `((enum Event (quiet))
-              (: bad (⊸ ,type i32)) (define (bad x) (match/box [eb x] [(quiet) (debox eb) 0])))))
-  (reject "Match/box requires a single scrutinee result" #rx"match/box scrutinee: expected 1 value, got 2"
+              (: bad (⊸ ,type i32)) (define (bad x) (match/enum [eb x] [(quiet) (debox eb) 0])))))
+  (reject "Match/enum requires a single scrutinee result" #rx"match/enum scrutinee: expected 1 value, got 2"
           '((enum EmptyField (empty-field))
             (: bad (⊸ i32))
-            (define (bad) (match/box [eb (values (empty-field) (empty-field))] [(empty-field) (debox eb) 0]))))
-  (reject "Match/box branches agree on Chu types even when both erase to i32" #rx"match/box branch result: expected [(]Box i32[)], got [(]EBox i32[)]"
+            (define (bad) (match/enum [eb (values (empty-field) (empty-field))] [(empty-field) (debox eb) 0]))))
+  (reject "Match/enum branches agree on Chu types even when both erase to i32" #rx"match/enum branch result: expected [(]Box i32[)], got [(]EBox i32[)]"
           '((enum Event (quiet) (live i32))
             (: bad (⊸ (Box Event) (Box i32)))
-            (define (bad e) (match/box [eb e]
+            (define (bad e) (match/enum [eb e]
                               [(quiet) (debox eb) (put (ebox) 0)]
                               [(live x) (debox eb) (ann (ebox) (EBox i32))]))))
-  (reject "Match/box branches agree on outer linear consumption" #rx"match/box branches consume different outer linear bindings"
+  (reject "Match/enum branches agree on outer linear consumption" #rx"match/enum branches consume different outer linear bindings"
           '((enum Event (quiet) (live i32))
             (: bad (⊸ (Box Event) (EBox i32) i32))
-            (define (bad e x) (match/box [eb e] [(quiet) (debox eb) (debox x) 0] [(live v) (debox eb) v]))))
+            (define (bad e x) (match/enum [eb e] [(quiet) (debox eb) (debox x) 0] [(live v) (debox eb) v]))))
   (reject "Match cannot leak a linear field" #rx"unused linear binding: b"
           '((enum Cargo (cargo (Box i32))) (: bad (⊸ (Box Cargo) i32))
-            (define (bad e) (match/box [eb e] [(cargo b) (debox eb) 0]))))
+            (define (bad e) (match/enum [eb e] [(cargo b) (debox eb) 0]))))
   (reject "Match cannot duplicate a linear field" #rx"linear binding already consumed: b"
           '((enum Cargo (cargo (Box i32))) (: bad (⊸ (Box Cargo) (⊗ (Box i32) (Box i32))))
-            (define (bad e) (match/box [eb e] [(cargo b) (debox eb) (values b b)]))))
+            (define (bad e) (match/enum [eb e] [(cargo b) (debox eb) (values b b)]))))
 
   (for ([body (in-list '((begin (ebox) 1) (begin 42 1) (begin (values 1 2) 3)))])
     (reject (format "Begin rejects the non-unit intermediate in ~s" body)
@@ -1017,7 +1017,7 @@
               [(1) (values-at 0 (values-at 0 42))]))
           (: choose-match (⊸ (Box Flag) (⊕ i32 1)))
           (define (choose-match f)
-            (match/box [eb f]
+            (match/enum [eb f]
               [(yes) (debox eb) (nothing)]
               [(no) (debox eb) (values-at 0 (values-at 0 42))]))
           (enum Flag (yes) (no))
@@ -1322,7 +1322,7 @@
          (define (pair-flip x y) (values y x))
          (: free-list (⊸ (Box (List-Node i32)) 1))
          (define (free-list xs)
-           (match/box [eb xs]
+           (match/enum [eb xs]
              [(null) (debox eb)]
              [(cons _h t) (debox eb) (free-list t)]))
          (: probe (⊸ i32))
@@ -1341,7 +1341,7 @@
                          [(eb2 v2) (take b2)]
                          [() (debox eb2)]
                          [(xs) ((inst-at null 0 i32))])
-             (match/box [eb xs]
+             (match/enum [eb xs]
                [(null) (debox eb)
                       (+ (+ n2 v2)
                          (+ (match/values-at s1 [(0 k) k] [(1) 0])
@@ -1414,13 +1414,13 @@
 
          (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
          (define (rev-onto xs acc)
-           (match/box [eb xs]
+           (match/enum [eb xs]
              [(null) (debox eb) acc]
              [(cons h t) (rev-onto t (cons-put eb h acc))]))
 
          (: sum-list (⊸ (Listof Int) Int))
          (define (sum-list xs)
-           (match/box [eb xs]
+           (match/enum [eb xs]
              [(null) (debox eb) 0]
              [(cons h t) (debox eb) (+ h (sum-list t))]))
 
@@ -2138,9 +2138,9 @@
              [(cons h t)
               (rev-onto t (put eb (values-at 1 (cons h acc))))]))))))))
 
-  (reject "match/box is reserved as a variant name"
+  (reject "match/enum is reserved as a variant name"
           #rx"reserved.*identifier"
-          '((enum E (match/box))))
+          '((enum E (match/enum))))
 
   (reject "match rejects multi-value scrutinees"
           #rx"match/values-at tag 0 requires 2 field binding[(]s[)], got 1"
@@ -2164,9 +2164,60 @@
                 [(seg2 (point x y) (point x z)) x]))))
 
   (reject "match requires at least one body expression per branch"
-          #rx"match branch requires at least one body expression"
+          #rx"bad syntax"
           '((: bad (⊸ i32 i32))
             (define (bad n)
               (match n [x]))))
+
+  ;; --- match/box prelude macro (Box Struct and Box (⊕ ...) + val hygiene) ---
+
+  (test-case "match/box destructures Box Struct and Box (⊕ ...) and stays hygienic around caller val"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct point ([x : i32] [y : i32]) #:type-name Point)
+          (struct nil () #:type-name Nil)
+          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+          (: sum-boxed-point (⊸ (Box Point) i32))
+          (define (sum-boxed-point p)
+            (let ([val 100])
+              (match/box [eb p]
+                [(point x y)
+                 (debox eb)
+                 (+ val (+ x y))])))
+
+          (: val-binder-hygiene (⊸ (Box Point) i32))
+          (define (val-binder-hygiene p)
+            (match/box [val p]
+              [(point x y)
+               (debox val)
+               (+ x y)]))
+
+          (: val-field-hygiene (⊸ (Box Point) i32))
+          (define (val-field-hygiene p)
+            (match/box [eb p]
+              [(point val y)
+               (debox eb)
+               (+ val y)]))
+
+          (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
+          (define (rev-onto xs acc)
+            (match/box [eb xs]
+              [(nil) (debox eb) acc]
+              [(cons h t)
+               (rev-onto t (put eb (values-at 1 (cons h acc))))])))))))
+
+  (reject "match/box is reserved as a variant name"
+          #rx"reserved.*identifier"
+          '((enum E (match/box))))
+
+  (reject "match/box rejects missing body expression"
+          #rx"bad syntax"
+          '((struct point ([x : i32] [y : i32]) #:type-name Point)
+            (: bad (⊸ (Box Point) i32))
+            (define (bad p)
+              (match/box [eb p] [(point x y)]))))
 
 )

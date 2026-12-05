@@ -354,4 +354,36 @@ SOURCE
     (check-regexp-match #rx"probe" wat)
     (check-regexp-match #rx"br_table" wat))
 
+  (test-case "Prelude match/box stays hygienic when caller binds val in outer scope, eb, or pattern"
+    (define wat
+      (compile-chu-source
+       #<<SOURCE
+#lang chu
+(struct point ([x : i32] [y : i32]) #:type-name Point)
+
+(: outer-val (⊸ (Box Point) i32))
+(define (outer-val p)
+  (let ([val 100])
+    (match/box [eb p]
+      [(point x y) (debox eb) (+ val (+ x y))])))
+
+(: eb-named-val (⊸ (Box Point) i32))
+(define (eb-named-val p)
+  (match/box [val p]
+    [(point x y) (debox val) (+ x y)]))
+
+(: pat-named-val (⊸ (Box Point) i32))
+(define (pat-named-val p)
+  (match/box [eb p]
+    [(point val y) (debox eb) (+ val y)]))
+
+(: probe (⊸ i32))
+(define (probe)
+  (+ (outer-val (put (ebox) (point 1 2)))
+     (+ (eb-named-val (put (ebox) (point 3 4)))
+        (pat-named-val (put (ebox) (point 5 6))))))
+SOURCE
+       ))
+    (check-regexp-match #rx"probe" wat))
+
 )

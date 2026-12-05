@@ -194,20 +194,20 @@
 
     (: point-match-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (point-match-probe)
-      (match/box [eb (put (ebox) (point 10 20))]
+      (match/enum [eb (put (ebox) (point 10 20))]
         [(point x y)
-         (match/box [eb (point-put eb 31 42)]
+         (match/enum [eb (point-put eb 31 42)]
            [(point new-x new-y)
             (debox eb)
             (values x y new-x new-y)])]))
 
     (: flip-fields (∀ (a b) (⊸ (Box (Pair a b)) (⊗ (EBox (Pair a b)) b a))))
     (define (flip-fields p)
-      (match/box [eb p] [(pair x y) (values eb y x)]))
+      (match/enum [eb p] [(pair x y) (values eb y x)]))
 
     (: pair-match-probe (⊸ (⊗ i32 i32 i32 i32)))
     (define (pair-match-probe)
-      (match/box [eb (put (ebox) (pair 7 (box 31)))]
+      (match/enum [eb (put (ebox) (pair 7 (box 31)))]
         [(pair n old)
          (debox eb)
          (let*-values ([(eb new new-n) (flip-fields (pair-put (ebox) 9 (box 42)))])
@@ -216,7 +216,7 @@
 
     (: node-match-probe (⊸ i32))
     (define (node-match-probe)
-      (match/box [eb (put (ebox) (node 77 (ebox)))]
+      (match/enum [eb (put (ebox) (node 77 (ebox)))]
         [(node value next)
          (debox next)
          (debox eb)

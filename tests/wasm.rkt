@@ -483,13 +483,13 @@ SOURCE
 
            (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
-             (match/box [eb xs]
+             (match/enum [eb xs]
                [(null) (debox eb) acc]
                [(cons h t) (rev-onto t (cons-put eb h acc))]))
 
            (: sum-list (⊸ (Listof Int) Int))
            (define (sum-list xs)
-             (match/box [eb xs]
+             (match/enum [eb xs]
                [(null) (debox eb) 0]
                [(cons h t) (debox eb) (+ h (sum-list t))]))
 
@@ -577,20 +577,18 @@ SOURCE
            (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
            (: rev-onto (∀ (a) (⊸ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
-             (let-values ([(eb node) (take xs)])
-               (match/values-at node
-                 [(0 (nil)) (debox eb) acc]
-                 [(1 (cons h t))
-                  (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+             (match/box [eb xs]
+               [(nil) (debox eb) acc]
+               [(cons h t)
+                (rev-onto t (put eb (values-at 1 (cons h acc))))]))
            (: fold-digits (⊸ (Listof i32) i32 (⊗ i32)))
            (define (fold-digits xs acc)
-             (let-values ([(eb node) (take xs)])
-               (match/values-at node
-                 [(0 (nil)) (debox eb) acc]
-                 [(1 (cons h t))
-                  (debox eb)
-                  (fold-digits t (+ (+ (+ acc acc) (+ (+ acc acc) (+ acc acc)))
-                                    (+ (+ acc acc) (+ (+ acc acc) h))))])))
+             (match/box [eb xs]
+               [(nil) (debox eb) acc]
+               [(cons h t)
+                (debox eb)
+                (fold-digits t (+ (+ (+ acc acc) (+ (+ acc acc) (+ acc acc)))
+                                  (+ (+ acc acc) (+ (+ acc acc) h))))]))
            (: rev-onto-probe (⊸ i32))
            (define (rev-onto-probe)
              (fold-digits (rev-onto (mk-cons 2 (mk-cons 5 (mk-cons 9 (mk-nil))))

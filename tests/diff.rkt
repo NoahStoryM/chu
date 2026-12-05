@@ -619,6 +619,42 @@
               (result-ops (values-at 1 11))
               (zero-factor-ops (values-at 1 21))))))
 
+(define zst-boxes-diff-program
+  '((struct nil () #:type-name Nil)
+    (struct pair-nil ([a : Nil] [b : Nil]) #:type-name PairNil)
+    (enum Unit (unit))
+    (: id (∀ (t) (⊸ t t)))
+    (define (id x) x)
+    (: zst-boxes-probe (⊸ (⊗ i32 i32 i32)))
+    (define (zst-boxes-probe)
+      (let*-values ([(b1) (id (put (ann (ebox) (EBox 1))))]
+                    [(b1) (peek b1)]
+                    [(b1) (swap b1)]
+                    [(eb1) (id (take b1))]
+                    [() (debox eb1)]
+                    [(bn) (id (put (ebox) (nil)))]
+                    [(bn _n0) (peek bn)]
+                    [(bn _n1) (swap bn (nil))]
+                    [(ebn _n2) (take bn)]
+                    [() (debox ebn)]
+                    [(bp) (id (pair-nil-put (ebox) (nil) (nil)))]
+                    [(bp _a) (pair-nil-a bp)]
+                    [(bp) (pair-nil-set-b bp (nil))]
+                    [(bp _old) (pair-nil-swap-a bp (nil))]
+                    [(ebp _a2 _b2) (pair-nil-take bp)]
+                    [() (debox ebp)]
+                    [(bt) (id (put (ann (ebox) (EBox (⊗ Nil Nil))) (nil) (nil)))]
+                    [(ebt _t1 _t2) (take bt)]
+                    [() (debox ebt)]
+                    [(bu) (id (unit))])
+        (match/enum [ebu bu]
+          [(unit)
+           (let ([bu2 (unit-put ebu)])
+             (match/enum [ebu2 bu2]
+               [(unit)
+                (debox ebu2)
+                (values 1 2 3)]))])))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -706,6 +742,8 @@ SOURCE
                   `(("match-let-probe" . ,(eval-ok '(42 42)))))
     (check-equal? (eval-chu-exports (compile-datums-checked sparse-sums-diff-program))
                   `(("sparse-sums-probe" . ,(eval-ok '(15 27 105 207 44 42)))))
+    (check-equal? (eval-chu-exports (compile-datums-checked zst-boxes-diff-program))
+                  `(("zst-boxes-probe" . ,(eval-ok '(1 2 3)))))
     (check-equal? (eval-chu-exports (compile-chu-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -877,6 +915,7 @@ SOURCE
              (cons "single-value-match-diff-program" (compile-datums-checked single-value-match-diff-program))
              (cons "match-let-diff-program" (compile-datums-checked match-let-diff-program))
              (cons "sparse-sums-diff-program" (compile-datums-checked sparse-sums-diff-program))
+             (cons "zst-boxes-diff-program" (compile-datums-checked zst-boxes-diff-program))
              (cons "macro-diff-source" (compile-chu-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list diff-fixtures)])

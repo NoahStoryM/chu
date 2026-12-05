@@ -361,16 +361,19 @@
        (append scrutinee-code (local-sets (append* groups)) (lower body arm-env))]))
 
   (define (store-fields offsets allocation [tag #f])
-    (define values (map (λ (_) (new-local!)) offsets))
-    (define ptr (new-local!))
-    `(,@(local-sets values)
-      ,@allocation
-      (local.set ,ptr)
-      ,@(if tag `((local.get ,ptr) (i32.const ,tag) (i32.store offset=0)) '())
-      ,@(append*
-         (for/list ([offset (in-list offsets)] [value (in-list values)])
-           `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
-      (local.get ,ptr)))
+    (cond
+      [(and (null? offsets) (not tag) (null? allocation)) '()]
+      [else
+       (define values (map (λ (_) (new-local!)) offsets))
+       (define ptr (new-local!))
+       `(,@(local-sets values)
+         ,@allocation
+         (local.set ,ptr)
+         ,@(if tag `((local.get ,ptr) (i32.const ,tag) (i32.store offset=0)) '())
+         ,@(append*
+            (for/list ([offset (in-list offsets)] [value (in-list values)])
+              `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
+         (local.get ,ptr))]))
 
   (define (update-field-slots offsets swap?)
     ;; Evaluate both operands before reading the old field or overwriting it.
@@ -393,7 +396,7 @@
 
   (define (ebox-size expr)
     (match-define `((EBox ,payload)) (hash-ref results expr))
-    (layout-size (type-layout payload)))
+    (layout-size (type-layout payload type-names)))
 
   (define (slot-offsets payload)
     (define count (type-slots payload type-names))
@@ -449,7 +452,11 @@
              (layout-offsets storage)))
        (case action
          [(pack unpack) '()]
-         [(construct) (store-fields offsets (list (allocator-call 'alloc (layout-size storage))) tag)]
+         [(construct)
+          (define size (layout-size storage))
+          (if (zero? size)
+              '((i32.const 1))
+              (store-fields offsets (list (allocator-call 'alloc size)) tag))]
          [(put) (store-fields offsets '() tag)]
          [(take) (load-fields offsets)]
          [(read) (load-fields (field-slot-offsets offset field-slots))]
@@ -457,8 +464,12 @@
          [(set) (update-field-slots (field-slot-offsets offset field-slots) #f)])]
       [#f
        (case callee
-         [(ebox) (list (allocator-call 'alloc (ebox-size expr)))]
-         [(debox) (list (allocator-call 'free (ebox-size (car args))))]
+         [(ebox)
+          (define size (ebox-size expr))
+          (if (zero? size) '((i32.const 1)) (list (allocator-call 'alloc size)))]
+         [(debox)
+          (define size (ebox-size (car args)))
+          (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
          [(take peek) (take-slots (slot-offsets (box-payload (car args))))]
          [(put) (put-slots (slot-offsets (box-payload expr)))]
          [(swap) (swap-slots (slot-offsets (box-payload (car args))))]

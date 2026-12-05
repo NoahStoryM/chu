@@ -640,5 +640,49 @@ SOURCE
                      (result-probe (values-at 1 11))
                      (zero-factor-probe (values-at 1 21))))))
        (check-exports (compile-and-run (compile-datums sparse-program))
-                      '("sparse-probe() => i32:15, i32:27, i32:105, i32:207, i32:44, i32:42")))]
+                      '("sparse-probe() => i32:15, i32:27, i32:105, i32:207, i32:44, i32:42")))
+
+     (test-case "ZST boxes emit zero allocator buckets and hold >16,384 live handles without OOM"
+       (define zst-slots
+         (for/list ([i (in-range slots-per-frame)])
+           (string->symbol (format "zst-~a" i))))
+       ;; 280 frames × 60 handles = 16,800 live Box 1 / Box Nil handles simultaneously (> 16,384 words).
+       (define zst-unlimited-program
+         `((struct nil () #:type-name Nil)
+           (enum Unit (unit))
+           (: id (∀ (t) (⊸ t t)))
+           (define (id x) x)
+           (: hold-unit-boxes (⊸ i32 i32))
+           (define (hold-unit-boxes n)
+             (if n
+                 (let*-values (,@(for/list ([s (in-list zst-slots)])
+                                   `((,s) (id (put (ann (ebox) (EBox 1))))))
+                               [(r) (hold-unit-boxes (- n 1))])
+                   ,@(for/list ([s (in-list zst-slots)])
+                       `(debox (take ,s)))
+                   r)
+                 16800))
+           (: hold-nil-boxes (⊸ i32 i32))
+           (define (hold-nil-boxes n)
+             (if n
+                 (let*-values (,@(for/list ([s (in-list zst-slots)])
+                                   `((,s) (id (put (ebox) (nil)))))
+                               [(r) (hold-nil-boxes (- n 1))])
+                   ,@(for/list ([s (in-list zst-slots)])
+                       `(let-values ([(eb _n) (take ,s)]) (debox eb)))
+                   r)
+                 16800))
+           (: zst-probe (⊸ (⊗ i32 i32 i32)))
+           (define (zst-probe)
+             (let ([u (id (unit))])
+               (match/enum [eb u]
+                 [(unit)
+                  (debox eb)
+                  (values (hold-unit-boxes 280)
+                          (hold-nil-boxes 280)
+                          42)])))))
+       (define wat (compile-datums zst-unlimited-program))
+       (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat))
+       (check-exports (compile-and-run wat)
+                      '("zst-probe() => i32:16800, i32:16800, i32:42")))]
     [else (eprintf "Skipping Chu Wasm tests: wat2wasm and wasm-interp are required.\n")]))

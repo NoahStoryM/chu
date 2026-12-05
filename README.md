@@ -124,8 +124,8 @@ When the primitive table is built, `(∀ (t) (⊸ (EBox t)))` expands to the
 
 | Primitive | Linear Type | Wasm Lowering |
 | :--- | :--- | :--- |
-| `ebox` | `(EBox T)` (statically known layout) | Reserve an empty block of `T`'s static size (`≥ 4` bytes) |
-| `debox` | `(⊸ (EBox T) 1)` | Return an empty block to its size class |
+| `ebox` | `(EBox T)` (statically known layout) | Reserve an empty block of `T`'s static size (`i32.const 1` sentinel with zero allocation for 0-slot ZSTs) |
+| `debox` | `(⊸ (EBox T) 1)` | Return an empty block to its size class (`drop` with zero memory traffic for 0-slot ZSTs) |
 | `put` | `(⊸ (EBox T) T ... (Box T))` | Store all canonical slots of stack-passable `T` at offsets `0, 4, ...` |
 | `take` | `(⊸ (Box T) (⊗ (EBox T) T))` | Load all slots of stack-passable `T`, returning `(EBox T)` and unpacked `T` |
 | `swap` | `(⊸ (Box T) T ... (⊗ (Box T) T))` | Load old slots, overwrite all canonical slots with new value, return `(ptr, old ...)` |
@@ -323,9 +323,11 @@ A nominal `struct` is always 1 logical Chu value with inline stack width
 `type-slots(S) = sum(type-slots(Fi))` (0 Wasm slots for 0-field `Nil`, `False`,
 `True`), copyable iff every instantiated field is copyable, and distinct from
 structural `1` or other nominal structs (so `(define-type Bool (⊕ False True))`
-occupies 1 tag slot and does not fold to `2`). Heap allocation uses
-`max(4, 4 * type-slots(S))` bytes (4-byte minimum bucket for `Box Nil`/`EBox Nil`)
-with field byte offsets computed by prefix sums of preceding field slot widths.
+occupies 1 tag slot and does not fold to `2`). Heap allocation uses `4 * type-slots(S)` bytes with field byte offsets computed
+by prefix sums of preceding field slot widths. Zero-slot structs (`Nil`, `False`,
+`True`, or structs whose fields all have 0 slots) are **zero-allocation ZSTs**:
+`ebox` emits `(i32.const 1)` and `debox` emits `(drop)` with zero heap traffic
+and unlimited live handles.
 A 1-field `struct` whose single instantiated field is `Word` inherits `Word`
 (e.g., `ASCII(i32)` is `Word` + `Copy`, still requiring `ascii->values` for `+`
 and not auto-exported as a scalar `i32`; `Owner(Box i32)` is `Word` + strictly
@@ -351,11 +353,18 @@ Calls evaluate arguments left to right before writing, including 0-slot
 side-effecting expressions.
 
 `ebox` and `debox` accept any valid heap object with a statically known layout:
-Word types, `1` (unit, allocated in the 4-byte minimum bucket so freed cells can
-hold a free-list link), `(⊗ ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
+Word types, `1` (unit), `(⊗ ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
 bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`),
-and nominal structures and enums. `Box 0` and `EBox 0` (and `⊗` containing `0`)
-are disallowed in v0, while inhabited sums like `(Box (⊕ 0 i32))` are valid.
+and nominal structures and enums. Zero-slot payloads (`1`, 0-slot nominal
+`struct`s such as `Nil`/`False`/`True`, 0-slot products, and tagless
+single-variant 0-field `enum`s such as `(enum Unit (unit))`) require **zero heap
+allocation and zero memory traffic**: `ebox` / `(unit)` emit the 1-Word sentinel
+`(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass the
+sentinel handle through with zero loads or stores—supporting unlimited live ZST
+handles while remaining strictly linear 1-Word values compatible with `∀ (t)` and
+Path A's dynamic linearity/zero-leak oracle. `Box 0` and `EBox 0` (and `⊗`
+containing `0`) remain disallowed in v0, while inhabited sums like
+`(Box (⊕ 0 i32))` are valid.
 `put`, `take`, `swap`, and `peek` work on any stack-passable payload (`Word`,
 `1`, `⊗`, `⊕`, and nominal `struct`, still rejecting nominal `enum`), unpacking
 `1` and `⊗` into 0 or multiple logical arguments and results while preserving a
@@ -383,8 +392,9 @@ Enums with two or more variants store a four-byte tag at offset 0 (the
 variant's zero-based declaration index), with fields starting at offset 4 and
 block size four bytes times one plus the largest field count. Single-variant
 enums omit the tag—matching `struct` layout—with fields starting at offset 0
-and block size `(max 4 (* 4 arity))` so zero-field blocks still hold a free-list
-link. In `List-Node`, both `null` and `cons` use 12-byte blocks. Bare enum types
+and block size `(* 4 arity)` (so 0-field tagless enums like `(enum Unit (unit))`
+are zero-allocation ZSTs emitting `(i32.const 1)` and `(drop)` with no heap
+bucket). In `List-Node`, both `null` and `cons` use 12-byte blocks. Bare enum types
 stay in memory, including four-byte single-variant or tag-only enums.
 
 A variant `v` generates an allocating constructor `v` and an in-place

@@ -11,7 +11,7 @@
          current-chu-tier reserved-forms reserved-name?
          word-type? stack-type? zero-factor? uninhabited-type? copyable-type? scalar-type? kind-allows?
          apply-kind-env
-         type-layout fixed-slot-layout? type-slots unpack-channel-type type-datum)
+         type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
 ;; Both forms of type variable range over Word types.
 (struct unknown ())
@@ -156,20 +156,25 @@
        [(nominal-layout head) => values]
        [else
         (let ([slots (type-slots type names)])
-          (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i))))])]
+          (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i))))])]
     [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
     ['0 #f]
-    ['1 (layout 4 4 '())]
+    ['1 (layout 0 4 '())]
     [(? exact-nonnegative-integer?) (layout 4 4 '(0))]
     [`(⊗ ,_ ...)
      (and (stack-type? type names)
           (let ([slots (type-slots type names)])
-            (layout (max 4 (* 4 slots)) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
+            (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
     [`(⊕ ,_ ...)
      (and (stack-type? type names)
           (let ([slots (type-slots type names)])
             (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
     [_ (and (word-type? type names) (layout 4 4 '()))]))
+
+(define (zero-slot-object? type [names '()])
+  (match (type-layout type names)
+    [(layout 0 _ _) #t]
+    [_ #f]))
 
 (define (fixed-slot-layout? type)
   (match (type-layout type)

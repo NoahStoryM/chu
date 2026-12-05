@@ -9,13 +9,13 @@
          copy-operations copy-kind-program structure-program struct-match-program)
 
 (define (compile-datums forms)
-  (compile-chu (map (λ (form) (datum->syntax #f form)) forms)))
+  (compile-preracket (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define (compile-datums-wasm forms)
-  (compile-chu-wasm (map (λ (form) (datum->syntax #f form)) forms)))
+  (compile-preracket-wasm (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define (compile-datums-checked forms)
-  (compile-chu-checked (map (λ (form) (datum->syntax #f form)) forms)))
+  (compile-preracket-checked (map (λ (form) (datum->syntax #f form)) forms)))
 
 (define-runtime-path demo "../examples/demo.rkt")
 
@@ -29,31 +29,31 @@
 ;; Read the fixture independently of collection installation. Running the file
 ;; with Racket exercises the #lang entry point as well.
 (define (demo-wat)
-  (compile-chu (read-demo-forms)))
+  (compile-preracket (read-demo-forms)))
 
 (define (demo-wasm)
-  (compile-chu-wasm (read-demo-forms)))
+  (compile-preracket-wasm (read-demo-forms)))
 
 (define (demo-checked)
-  (compile-chu-checked (read-demo-forms)))
+  (compile-preracket-checked (read-demo-forms)))
 
 (define polymorphic-program
-  '((: box (∀ (t) (⊸ t (Box t))))
+  '((: box (∀ (t) (→ t (Box t))))
     (define (box v) (put (ebox) v))
 
-    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (: unbox (∀ (t) (→ (Box t) t)))
     (define (unbox b)
       (let*-values ([(eb v) (take b)])
         (debox eb)
         v))
 
-    (: flip (∀ (a b) (⊸ a b (⊗ b a))))
+    (: flip (∀ (a b) (→ a b (⊗ b a))))
     (define (flip a b) (values b a))
 
-    (: new-slot (∀ ([t : Type]) (⊸ 1 (EBox t))))
+    (: new-slot (∀ ([t : Type]) (→ 1 (EBox t))))
     (define (new-slot) (ann (ebox) (EBox t)))
 
-    (: polymorphic-demo (⊸ 1 (⊗ i32 i32 i32)))
+    (: polymorphic-demo (→ 1 (⊗ i32 i32 i32)))
     (define (polymorphic-demo)
       (let*-values ([(slot) (unbox (box (new-slot)))]
                     [(inner n) (flip (unbox (put slot 17)) (box 31))])
@@ -61,49 +61,49 @@
 
 ;; Polymorphic recursion fixture from the review in issue #3.
 (define climb-program
-  '((: box (∀ (t) (⊸ t (Box t))))
+  '((: box (∀ (t) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (: unbox (∀ (t) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
-    (: climb (∀ (t) (⊸ i32 t t)))
+    (: climb (∀ (t) (→ i32 t t)))
     (define (climb n x)
       (if (i32!= n 0) (unbox (climb (i32- n 1) (box x))) (ann x t)))
 
-    (: probe (⊸ (⊗ i32 i32)))
+    (: probe (→ (⊗ i32 i32)))
     (define (probe)
       (let* ([eb (ann (ebox) (EBox i32))]
              [b (put (climb 3 eb) 37)])
         (values (climb 4 11) (unbox b))))))
 
 (define copy-operations
-  '((: set-box (∀ ([t : Copy]) (⊸ (Box t) t (Box t))))
+  '((: set-box (∀ ([t : Copy]) (→ (Box t) t (Box t))))
     (define (set-box b v)
       (let-values ([(b2 _old) (swap b v)]) b2))
 
-    (: dup (∀ ([t : Copy]) (⊸ t (⊗ t t))))
+    (: dup (∀ ([t : Copy]) (→ t (⊗ t t))))
     (define (dup x) (values x x))
 
-    (: drop (∀ ([t : Copy]) (⊸ t 1)))
+    (: drop (∀ ([t : Copy]) (→ t 1)))
     (define (drop x) (values))))
 
 (define copy-kind-program
   (append
    copy-operations
-   '((: box (∀ (t) (⊸ t (Box t))))
+   '((: box (∀ (t) (→ t (Box t))))
      (define (box v) (put (ebox) v))
-     (: unbox (∀ (t) (⊸ (Box t) t)))
+     (: unbox (∀ (t) (→ (Box t) t)))
      (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
-     (: word-id (∀ ([t : Word]) (⊸ t t)))
+     (: word-id (∀ ([t : Word]) (→ t t)))
      (define (word-id x) x)
-     (: copy-round-trip (∀ ([t : Copy]) (⊸ t t)))
+     (: copy-round-trip (∀ ([t : Copy]) (→ t t)))
      (define (copy-round-trip x) (word-id (unbox (box x))))
 
-     (: read-box (∀ ([t : Copy]) (⊸ (Box t) (⊗ (Box t) t))))
+     (: read-box (∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
      (define (read-box b) (peek b))
 
-     (: copy-probe (⊸ (⊗ i32 i32 i32)))
+     (: copy-probe (→ (⊗ i32 i32 i32)))
      (define (copy-probe)
        (let*-values ([(x y) (dup (copy-round-trip 7))]
                      [(b before) (read-box (box x))]
@@ -117,14 +117,14 @@
     (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
     (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
-    (: box (∀ (t) (⊸ t (Box t))))
+    (: box (∀ (t) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (: unbox (∀ (t) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     ;; Run first so the small block and guard start next to each other. Reusing
     ;; the small block for a Point would overwrite the guard's word.
-    (: bucket-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (: bucket-probe (→ (⊗ i32 i32 i32 i32)))
     (define (bucket-probe)
       (let*-values ([(small) (box 5)]
                     [(guard) (box 41)]
@@ -138,7 +138,7 @@
         (churn-points 700)
         (values (unbox guard) (unbox small) x y)))
 
-    (: point-probe (⊸ (⊗ i32 i32 i32 i32 i32)))
+    (: point-probe (→ (⊗ i32 i32 i32 i32 i32)))
     (define (point-probe)
       (let*-values ([(eb) (ann (ebox) (EBox Point))]
                     [(p) (point-put eb 10 20)]
@@ -152,7 +152,7 @@
         (debox eb)
         (values before swapped x sum previous)))
 
-    (: pair-probe (⊸ (⊗ i32 i32 i32)))
+    (: pair-probe (→ (⊗ i32 i32 i32)))
     (define (pair-probe)
       (let*-values ([(p) (put (ebox) (pair 7 (box 31)))]
                     [(p fst) (pair-fst p)]
@@ -161,7 +161,7 @@
         (debox eb)
         (values fst (unbox old) (unbox new))))
 
-    (: node-probe (⊸ i32))
+    (: node-probe (→ i32))
     (define (node-probe)
       (let*-values ([(node) (node-put (ebox) 77 (ebox))]
                     [(eb v tail) (node-take node)])
@@ -169,14 +169,14 @@
         (debox eb)
         v))
 
-    (: recycle-point (⊸ 1))
+    (: recycle-point (→ 1))
     (define (recycle-point)
       (let-values ([(eb x y) (point-take (point-put (ebox) 1 2))])
         (debox eb)))
 
     ;; The probe recycles 8,400 points, too many to fit on one page with bump
     ;; allocation alone.
-    (: churn-points (⊸ i32 1))
+    (: churn-points (→ i32 1))
     (define (churn-points n)
       (if (i32!= n 0)
           (begin ,@(make-list 12 '(recycle-point)) (churn-points (i32- n 1)))
@@ -187,12 +187,12 @@
     (struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
     (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
-    (: box (∀ (t) (⊸ t (Box t))))
+    (: box (∀ (t) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ (t) (⊸ (Box t) t)))
+    (: unbox (∀ (t) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
-    (: point-match-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (: point-match-probe (→ (⊗ i32 i32 i32 i32)))
     (define (point-match-probe)
       (match/enum [eb (put (ebox) (point 10 20))]
         [(point x y)
@@ -201,11 +201,11 @@
             (debox eb)
             (values x y new-x new-y)])]))
 
-    (: flip-fields (∀ (a b) (⊸ (Box (Pair a b)) (⊗ (EBox (Pair a b)) b a))))
+    (: flip-fields (∀ (a b) (→ (Box (Pair a b)) (⊗ (EBox (Pair a b)) b a))))
     (define (flip-fields p)
       (match/enum [eb p] [(pair x y) (values eb y x)]))
 
-    (: pair-match-probe (⊸ (⊗ i32 i32 i32 i32)))
+    (: pair-match-probe (→ (⊗ i32 i32 i32 i32)))
     (define (pair-match-probe)
       (match/enum [eb (put (ebox) (pair 7 (box 31)))]
         [(pair n old)
@@ -214,7 +214,7 @@
            (debox eb)
            (values n (unbox old) new-n (unbox new)))]))
 
-    (: node-match-probe (⊸ i32))
+    (: node-match-probe (→ i32))
     (define (node-match-probe)
       (match/enum [eb (put (ebox) (node 77 (ebox)))]
         [(node value next)

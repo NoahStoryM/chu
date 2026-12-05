@@ -12,12 +12,12 @@
 (: inc-box (⊸ (Box i32) (Box i32)))
 (define (inc-box b)
   (let-values ([(eb v) (take b)])
-    (put eb (+ v 1))))
+    (put eb (i32+ v 1))))
 
 (: put-abs (⊸ (EBox i32) i32 (Box i32)))
 (define (put-abs eb x)
-  (if (< x 0)
-      (put eb (- 0 x))
+  (if (s32< x 0)
+      (put eb (i32- 0 x))
       (put eb x)))
 
 (: replace-inner (⊸ (Box (Box i32)) (Box i32) (Box (Box i32))))

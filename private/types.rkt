@@ -44,12 +44,15 @@
 (define current-chu-tier (make-parameter 'main))
 
 (define reserved-forms
-  '(let let* let-values let*-values values begin if ann ⊗ ⊕ : define define-syntax syntax-rules
+  '(let let* let-values let*-values values begin if cond ann ⊗ ⊕ : define define-syntax syntax-rules
         define-type struct enum match match/box match/enum match-let* match-let*-values values-at match/values match/values-at absurd inst-at))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Box EBox Struct ⊸ ∀ Type Word Copy ebox debox put take swap peek + - <))))
+      (memq name '(i32 Boolean Box EBox Struct ⊸ ∀ Type Word Copy ebox debox put take swap peek
+                   i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
+                   s32shr s32< s32<= s32> s32>=
+                   u32shr u32< u32<= u32> u32>=))))
 
 (define (kind? kind)
   (memq kind '(Type Word Copy)))
@@ -60,7 +63,7 @@
 ;; Additive zero 0, finite sums, and multi-branch sums (⊕ ...) are not Word types.
 (define (word-type? type [names '()] [seen '()])
   (match type
-    [(or 'i32 `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
+    [(or 'i32 'Boolean `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -108,7 +111,7 @@
 ;; A nominal struct is copyable iff all of its instantiated fields are copyable.
 (define (copyable-type? type [seen '()])
   (match type
-    [(or 'i32 (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [(or 'i32 'Boolean (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(⊗ ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (copyable-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -366,6 +369,7 @@
     (cons head args))
   (match datum
     ['i32 'i32]
+    ['Boolean 'Boolean]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (hash-ref type-env name)]
     [(? symbol? name) #:when (hash-has-key? aliases name)
@@ -386,7 +390,7 @@
      (when (null? (nominal-bindings head))
        (raise-syntax-error 'chu (format "write the monomorphic type ~a without parentheses" name) source))
      (nominal-instance head (map normalize args))]
-    [_ (raise-syntax-error 'chu "expected i32, (Box T), (EBox T), a declared structure type, or a bound type variable"
+    [_ (raise-syntax-error 'chu "expected i32, Boolean, (Box T), (EBox T), a declared structure type, or a bound type variable"
                            source)]))
 
 (define (normalize-word-type datum type-env kind-env nominals aliases source [active '()])
@@ -560,7 +564,7 @@
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
-      [(or 'i32 (? exact-nonnegative-integer?) (? unknown?) (? rigid?)) type]
+      [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? rigid?)) type]
       [(? symbol? name)
        (hash-ref substitutions name
                  (λ ()

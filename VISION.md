@@ -6,7 +6,7 @@ This document describes the long-term research vision of PreRacket. It is not a 
 
 PreRacket explores a model of computing in which computation is expressed as transformations of explicitly managed linear resources, without requiring a garbage collector in the core language.
 
-Purity need not imply physical immutability. An exclusively owned resource can be consumed and replaced by a new logical value while its physical storage is updated in place. The existing distinction between `Box T` and `EBox T`, together with `put`, `take`, `swap`, and scoped read-only views, provides a concrete starting point for this idea. Destination-passing style makes storage reuse explicit.
+Purity need not imply physical immutability. An exclusively owned resource can be consumed and replaced by a new logical value while its physical storage is updated in place. The existing distinction between `Box T` and `EBox T`, together with `put`, `take`, and `swap` (alongside ongoing work on scoped read-only views), provides a concrete starting point for this idea. Destination-passing style makes storage reuse explicit.
 
 The long-term goal is to preserve compositional reasoning and predictable resource use while retaining the control necessary to implement low-level systems. Allocation failure, resource identity, divergence, and interaction with the outside world must have explicit semantics; linearity alone does not establish referential transparency.
 
@@ -39,13 +39,19 @@ Resources
   └── Resources B -> Machine B
 ```
 
-A machine could itself be an owned resource. A parent could delegate a subset of its resources to a child, communicate through explicitly provided channels, and recover resources when the child is safely terminated.
+A machine could itself be an owned resource. A parent could delegate a subset of its resources to a child, communicate through explicitly provided channels, and recover resources either cooperatively on exit or via forced reclamation after a fault or budget exhaustion. Schematically (not current PreRacket APIs):
+
+```text
+spawn   : Program ⊗ Resources -> Machine
+step    : Machine ⊗ Budget    -> Paused Machine ⊕ Done Resources ⊕ Faulted Resources
+reclaim : Machine             -> Resources
+```
 
 This suggests a recursive model of computing environments in which some distinctions between functions, processes, sandboxes, and virtual machines become differences in resource scope, lifetime, scheduling, and isolation rather than fundamentally different abstractions.
 
-The research question is whether isolation and virtualization can emerge from resource composition without unnecessary machine-emulation overhead. This requires more than linear types: resource capabilities must be unforgeable, boundaries enforced, execution bounded where necessary, and reclamation safe even after failure or forced termination.
+The research question is whether isolation and virtualization can emerge from resource composition without unnecessary machine-emulation overhead. This requires more than linear types: resource capabilities must be unforgeable, boundaries enforced, execution bounded where necessary, and reclamation safe even after failure or forced termination. In particular, revoking a delegated capability mid-flight is in tension with strict linear transfer and likely requires indirection (such as revocable caretakers, generation-checked handles, or parent-owned resource arenas).
 
-In the longer term, this model also points toward decoupling a user's persistent personal computing environment from any particular physical device. Rather than binding everyday workflows and state to a single phone or laptop—or emulating an entire conventional OS image in a heavyweight cloud PC—a personal virtual computer could be represented as an explicit, portable graph of typed resources hosted in the cloud, on a personal server, or migrated across hosts, while physical devices act primarily as interchangeable I/O terminals supplying display, input, and network capabilities. Realizing such portability would additionally require explicit serialization boundaries, durable storage protocols, latency-tolerant host interfaces, and strong authentication and transport security.
+In the longer term, this model also points toward decoupling a user's persistent personal computing environment from any particular physical device. Rather than binding everyday workflows and state to a single phone or laptop—or emulating an entire conventional OS image in a heavyweight cloud PC—a personal virtual computer could be represented as an explicit, portable graph of typed resources hosted in the cloud, on a personal server, or migrated across hosts, while physical devices act primarily as interchangeable I/O terminals supplying display, input, and network capabilities. Realizing such portability requires separating durable, serializable resource state (checkpointed at quiescent boundaries or via serializable continuations) from ephemeral, detachable device capabilities, alongside durable storage protocols, latency-tolerant host interfaces, and strong authentication and transport security.
 
 ## 4. Interactive linear computing
 
@@ -55,7 +61,7 @@ A listener could maintain a persistent definition environment and a linear resou
 
 Incremental compilation, dynamic loading, and interpretation are alternative implementation strategies. A self-hosted interpreter is not a prerequisite. Preserving ownership across evaluation boundaries, supporting safe code replacement, and defining recovery from interrupted or trapped computations are open design problems.
 
-Such an environment could also support simulation and deterministic replay of computations whose external inputs and nondeterministic choices are captured. Irreversible external actions are not automatically reversible.
+Such an environment could also support simulation and deterministic replay of computations whose external inputs and nondeterministic choices are captured. Deterministic replay and branching require all nondeterminism (clocks, scheduling, I/O) to cross explicit capability boundaries and require separating duplicable recorded transcripts from live linear external handles; irreversible external actions are not automatically reversible.
 
 ## 5. WebAssembly as a first machine model
 
@@ -73,7 +79,7 @@ PreRacket and Racket need not compete to be complete general-purpose languages a
 
 Racket can provide the high-level environment for compiler construction, macro expansion, optimization, and experimentation. PreRacket can explore the complementary role of implementing storage management, garbage collectors, language runtimes, and other low-level components.
 
-One possible long-term experiment is to replace parts of the C runtime of Chez Scheme with PreRacket, eventually supporting a Racket environment capable of building the PreRacket toolchain itself. This would be a form of system-level bootstrapping, not necessarily a compiler written in its own source language. Achieving it would require suitable backend, ABI, runtime, and platform support.
+One possible long-term experiment is to replace parts of the C runtime of Chez Scheme with PreRacket, eventually supporting a Racket environment capable of building the PreRacket toolchain itself. This would be a form of system-level bootstrapping, not necessarily a compiler written in its own source language. Achieving it would require suitable backend, ABI, runtime, and platform support, as well as a clear bridge between linear ownership and a cyclic, garbage-collected heap (such as modeling the heap as an owned linear region or confining raw aliasing behind a minimal, explicit unsafe boundary).
 
 ## 7. Security and human–AI interaction
 
@@ -81,9 +87,9 @@ A system built around explicit resources could aim for no ambient authority: pro
 
 This may be particularly useful for untrusted extensions, dynamically generated programs, isolated computation, and interactive system administration. Static resource checking could reject some invalid actions before execution, while explicit interfaces could reduce the amount of implicit system state that users and agents must understand.
 
-Taken further, a long-lived AI agent could itself be embodied as such a typed virtual machine—an owned, portable resource graph holding its persistent memory, activity log, granted capabilities, and execution budget. Each interaction would advance that machine state along an explicit, inspectable history rather than scattering state across ad-hoc host services, while humans could observe it through read-only views and grant or revoke capabilities at clear boundaries.
+Taken further, a long-lived AI agent could itself be embodied as such a typed virtual machine—an owned, portable resource graph serving as the deterministic, inspectable harness for its persistent memory, activity log, granted capabilities, and execution budget, while external model inference acts as an untrusted, effectful planner. Each interaction would advance that machine state along an explicit history rather than scattering state across ad-hoc host services, while humans could observe it through read-only views and grant bounded or single-use capabilities at clear boundaries.
 
-These are hypotheses, not demonstrated security or performance advantages. Linearity cannot by itself prevent denial of service, information leakage, side channels, malicious use of granted authority, or compiler defects. A credible system would need a defined threat model, a trusted computing base, capability enforcement, resource budgets, fault isolation, and validation of its compiler and runtime.
+These are hypotheses, not demonstrated security or performance advantages. Linearity cannot by itself prevent denial of service, information leakage, side channels, malicious or prompt-injected misuse of granted authority, or compiler defects. A credible system would need a defined threat model, capability enforcement, resource budgets, fault isolation, and a minimal, audited trusted computing base (encompassing the type and linearity checker, backend or verifier, host capability bridge, and any low-level unsafe primitives).
 
 ## 8. Research principles and open questions
 
@@ -96,8 +102,24 @@ The guiding principles are:
 - Prefer testable, independently useful experiments over premature architectural commitments.
 - Distinguish proven guarantees from design intentions and empirical observations.
 
-Open questions include region splitting and merging, allocator bootstrapping, concurrency and shared resources, capability delegation and revocation, resource budgets, external effects, fault recovery, formal soundness, and the costs of composable isolation.
+Key open questions include:
+
+- **Revocation vs. linearity**: how to revoke delegated capabilities or reclaim resources from a faulted or preempted child without violating linear conservation.
+- **Migration and quiescence**: how to separate serializable linear state from host-bound device capabilities, and whether live migration relies on quiescent checkpoints or serializable continuations.
+- **Replay and branching**: how duplicable snapshots and recorded capability transcripts coexist with unique linear external handles.
+- **Linearity and low-level runtimes**: what region abstractions or minimal unsafe boundaries are needed for allocator bootstrapping, region splitting/merging, concurrency, and cyclic garbage collectors.
+- **Minimal TCB and threat model**: what must be trusted across the compiler, runtime, and host interface, and what structural guarantees linear capabilities actually provide against untrusted code or prompt-injected agents.
+- **Formal soundness and isolation cost**: what runtime overhead composable isolation and execution budgets incur compared to conventional sandboxes.
 
 The immediate priority remains developing and validating the linear language core and its Wasm implementation. A browser-based interactive environment, runtime experiments, and eventually native execution are possible extensions, not requirements for the current release.
 
 The central question is whether a pure, linear resource calculus can serve as the foundation of an interactive computing system in which resource management, isolation, and virtual machines are composable aspects of computation itself.
+
+## Scenario sketches
+
+Exploratory, non-normative scenario notes elaborating specific long-term applications and their technical tensions live under `docs/vision/`:
+
+- [Portable personal virtual computers & long-term archiving](docs/vision/portable-personal-vm.md)
+- [Embodied AI agents & multi-party capability delegation](docs/vision/embodied-ai-agents.md)
+- [Live computational media & untrusted-by-default documents](docs/vision/live-computational-media.md)
+- [Deterministic simulation, zero-copy pipelines & GC-free runtimes](docs/vision/deterministic-systems-and-pipelines.md)

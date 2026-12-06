@@ -20,10 +20,13 @@ detach   : LiveVM                -> PortableVM ⊗ DeviceIO
 snapshot : PortableVM            -> Snapshot ⊗ PortableVM
 ```
 
-When a user switches devices or migrates hosts, the current terminal detaches its `DeviceIO` capabilities, leaving a self-contained `PortableVM` that can be serialized, archived, or reattached to another terminal's display and input handles.
+In practice, this covers three distinct operations with different preconditions:
+- **Switching I/O terminals**: detaching `DeviceIO` on one terminal and attaching another while the VM remains on the same host.
+- **Migrating execution location**: detaching at a quiescent boundary, serializing `PortableVM`, and resuming it on a different host.
+- **Replaying from an archive**: restoring a `Snapshot` for offline inspection or simulation. Because snapshots can be copied, multiple offline restorations may coexist, whereas reconnecting a restored VM to the same *real external identity* requires separate authorization outside the snapshot.
 
 ## Key tensions
 
-- **Quiescent checkpoints vs. live execution state**: Serializing a linear data graph is relatively direct, whereas migrating a mid-flight computation requires either pausing at explicit quiescent step/event boundaries or supporting serializable continuations and content-addressed code identities.
+- **Quiescent checkpoints vs. live execution state**: Serializing a linear data graph at a quiescent boundary is the natural first step, whereas migrating a mid-flight computation requires serializable continuations and content-addressed code identities.
 - **Non-portable external handles**: Open network sockets, local hardware keys, and GPU surfaces cannot be serialized across machines. The resource discipline must define clean detach, lease-expiry, or reconnect semantics without breaking linear conservation.
-- **Systems and security boundaries**: Practical device independence still demands durable storage protocols, latency-tolerant host UI interfaces, strong authentication, and encrypted transport—none of which follow automatically from linear types alone.
+- **Archival versioning and security boundaries**: Long-term archival reproduction requires versioning not only state snapshots, but also code representations, resource schemas, and host capability protocols. Practical device independence likewise depends on durable storage protocols, latency-tolerant host UI interfaces, strong authentication, and encrypted transport—none of which follow automatically from linear types alone.

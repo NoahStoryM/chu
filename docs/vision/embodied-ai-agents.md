@@ -19,10 +19,12 @@ delegate : Workspace ⊗ Quota                  -> WorkspaceRest ⊗ SharedSlice
 reclaim  : WorkspaceRest ⊗ SharedSlice        -> Workspace
 ```
 
-Unlike copyable bearer tokens, a linear `CapOnce` capability is structurally consumed on use: even if an agent's reasoning is compromised, it cannot replay the capability or silently retain it across turns.
+Two structural invariants must hold beyond raw linearity:
+- **`CapOnce` scope and single-history bound**: Plain linear transfer does not prevent an agent from storing `CapOnce` inside `AgentVM` to use in a later turn; enforcing single-turn scope requires making `CapOnce` a non-storable turn capability (or having the host invalidate it when the turn ends). Moreover, linearity prevents replay only within a *single checked execution history*—restoring twice from a pre-action snapshot would let both branches consume `CapOnce`, so cross-recovery at-most-once execution requires the external authority or host to record consumption outside rollbackable state (alongside idempotency or failure semantics for remote services).
+- **Generative delegation pairing**: `WorkspaceRest` and `SharedSlice` must remain bound to the same delegation (for example via a generative token or region index) so two equal-sized splits cannot be cross-recombined, and cooperative return must be distinguished from forced reclamation on lease or budget expiry.
 
 ## Key tensions
 
-- **Structural containment vs. semantic misuse**: Linear capabilities can enforce quantitative and lifecycle bounds (single-use, budgeted, scoped to a specific resource), but cannot judge whether the *content* of an authorized action is benign (for instance, prompt injection misusing a legitimately granted message capability).
+- **Structural containment vs. semantic misuse**: Linear capabilities can enforce quantitative and lifecycle bounds (single-use within a checked history, budgeted, scoped to a specific resource), but cannot judge whether the *content* of an authorized action is benign (for instance, prompt injection misusing a legitimately granted message capability).
 - **Mid-flight revocation vs. strict linearity**: Once a linear capability is transferred to a running agent or external collaborator, revoking it before cooperative return requires an indirection layer (such as a revocable caretaker/membrane, generation-checked handle, or parent-owned arena boundary).
 - **External inference boundary**: Calling an external LLM introduces latency, monetary cost, and nondeterminism; auditing an agent requires logging both model proposals and the VM's typed state transitions across an explicit effect boundary.

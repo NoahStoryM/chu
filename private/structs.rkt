@@ -3,27 +3,10 @@
 (require racket/list racket/match "types.rkt")
 
 (provide nominal-declaration? parse-nominals (struct-out nominal-operation)
-         (struct-out variant) variant-ref variant-field-types variant-field-offsets
          struct-field-slot-offsets)
 
-(struct nominal-operation (scheme action layout offset tag field-index variant-name field-slots) #:transparent)
-;; A struct or single-variant enum is a single alternative with no tag word.
-(struct variant (name tag fields) #:transparent)
+(struct nominal-operation (scheme action layout offset field-index variant-name field-slots) #:transparent)
 (struct declaration (ctor head members source))
-
-(define (variant-ref variants name)
-  (findf (λ (variant) (eq? (variant-name variant) name)) variants))
-
-(define (variant-field-types object alternative)
-  (define substitutions
-    (for/hasheq ([binder (in-list (nominal-bindings (car object)))] [type (in-list (cdr object))])
-      (values (car binder) type)))
-  (map (λ (field) (substitute-type field substitutions)) (variant-fields alternative)))
-
-(define (variant-field-offsets arity [tagged? #t])
-  (if tagged?
-      (for/list ([index (in-range 1 (add1 arity))]) (* 4 index))
-      (for/list ([index (in-range arity)]) (* 4 index))))
 
 ;; Prefix-sum byte offsets for each field of a struct (a list of slot-offset lists).
 (define (struct-field-slot-offsets field-types [names '()])
@@ -37,7 +20,7 @@
 
 (define (nominal-declaration? source)
   (match (syntax-e source)
-    [(cons head _) (memq (syntax-e head) '(struct enum))]
+    [(cons head _) (eq? (syntax-e head) 'struct)]
     [_ #f]))
 
 (define (declaration-name source)
@@ -45,45 +28,20 @@
     (raise-syntax-error 'pre-racket "expected a nominal declaration identifier" source))
   (define name (syntax-e source))
   (when (reserved-name? name)
-    (raise-syntax-error 'pre-racket "reserved structure or enum identifier" source))
+    (raise-syntax-error 'pre-racket "reserved structure identifier" source))
   name)
 
 (define (parse-header source)
   (define form (syntax->list source))
   (define (invalid)
-    (raise-syntax-error 'pre-racket "expected a struct or enum declaration with a name"
+    (raise-syntax-error 'pre-racket "expected a struct declaration with a name"
                         source))
   (define-values (bindings tail)
     (match form
       [(cons _ (and tail (cons (? identifier?) _))) (values '() tail)]
       [(list* _ parameters rest) (values (normalize-binders parameters) rest)]
       [_ (invalid)]))
-  (if (eq? (syntax-e (car form)) 'enum)
-      (parse-enum-header source bindings tail)
-      (parse-struct-header source bindings tail)))
-
-(define (parse-enum-header source bindings tail)
-  (unless (eq? (current-pre-racket-tier) 'main)
-    (raise-syntax-error 'pre-racket
-                        (format "enum is not available in pre-racket/~a; use #lang pre-racket" (current-pre-racket-tier))
-                        source))
-  (match tail
-    [(cons name raw-variants)
-     (when (null? raw-variants)
-       (raise-syntax-error 'pre-racket "expected an enum with at least one variant" source))
-     (define variants
-       (for/list ([raw (in-list raw-variants)])
-         (match (syntax->list raw)
-           [(cons ctor fields) (cons (declaration-name ctor) fields)]
-           [_ (raise-syntax-error 'pre-racket "expected (variant Type ...)" raw)])))
-     (define tagged? (>= (length variants) 2))
-     (define arity (apply max (map (λ (v) (length (cdr v))) variants)))
-     (define storage
-       (if tagged?
-           (layout (* 4 (add1 arity)) 4 (cons 0 (variant-field-offsets arity #t)))
-           (layout (* 4 arity) 4 (variant-field-offsets arity #f))))
-     (declaration #f (nominal (declaration-name name) bindings storage 'enum #f) variants source)]
-    [_ (raise-syntax-error 'pre-racket "expected (enum [parameters] Name (variant Type ...) ...)" source)]))
+  (parse-struct-header source bindings tail))
 
 (define (parse-struct-header source bindings tail)
   (define-values (ctor raw-fields type-name)
@@ -135,7 +93,7 @@
 
 (define (parse-nominals forms [aliases (hasheq)] #:tier [tier (current-pre-racket-tier)])
   (parameterize ([current-pre-racket-tier tier])
-  ;; Pass 1: Register all nominal struct/enum headers before expanding any fields.
+  ;; Pass 1: Register all nominal struct headers before expanding any fields.
   (define declarations
     (for/list ([form (in-list forms)] #:when (nominal-declaration? form))
       (parse-header form)))
@@ -150,7 +108,7 @@
   ;; Pass 2a: Parse and normalize struct fields (0+ single-value stack-passable fields)
   ;; with deferred inhabitedness and nominal kind checks until all struct fields are
   ;; populated and proven acyclic.
-  (define struct-decls (filter declaration-ctor declarations))
+  (define struct-decls declarations)
   (define struct-parsed-fields (make-hasheq))
   (define struct-field-sources (make-hasheq))
   (for ([decl (in-list struct-decls)])
@@ -206,18 +164,17 @@
   ;; Validate define-type aliases now that all struct fields and layouts are known.
   (validate-type-aliases aliases nominals)
 
-  ;; Pass 3: Register generated nominal operations and match variants.
+  ;; Pass 3: Register generated nominal struct operations.
   (define operations (make-hasheq))
-  (define match-variants (make-hasheq))
   (for ([decl (in-list declarations)])
-    (match-define (declaration ctor head members source) decl)
+    (match-define (declaration ctor head _members source) decl)
     (define bindings (nominal-bindings head))
     (define storage (nominal-layout head))
     (define object (cons head (map car bindings)))
     (define box `(Box ,object))
     (define ebox `(EBox ,object))
     (define (register! name action inputs outputs #:offset [offset #f]
-                       #:bindings [parameters bindings] #:tag [tag #f]
+                       #:bindings [parameters bindings]
                        #:field-index [field-index #f] #:variant-name [variant-name #f]
                        #:field-slots [field-slots #f])
       (when (or (reserved-name? name) (hash-has-key? operations name)
@@ -227,22 +184,10 @@
         (raise-syntax-error 'pre-racket (format "conflicting nominal operation name: ~a" name) source))
       (define scheme `(∀ ,parameters (→ (⊕ (⊗ ,@inputs)) (⊕ (⊗ ,@outputs)))))
       (hash-set! operations name
-                 (nominal-operation scheme action storage offset tag field-index variant-name field-slots)))
-    (define tagged? (>= (length members) 2))
-    (define alternatives
-      (if ctor
-          (list (register-structure! decl (hash-ref struct-parsed-fields head)
-                                     object box ebox register!))
-          (for/list ([member (in-list members)] [index (in-naturals)])
-            (define tag (and tagged? index))
-            (define name (car member))
-            (define fields (map (λ (field) (normalize-type field bindings nominals aliases)) (cdr member)))
-            (register! name 'construct fields (list box) #:tag tag #:variant-name name)
-            (register! (suffix-name name "put") 'put (cons ebox fields) (list box)
-                       #:tag tag #:variant-name name)
-            (variant name tag fields))))
-    (hash-set! match-variants head alternatives))
-  (values nominals operations match-variants)))
+                 (nominal-operation scheme action storage offset field-index variant-name field-slots)))
+    (register-structure! decl (hash-ref struct-parsed-fields head)
+                         object box ebox register!))
+  (values nominals operations)))
 
 (define (suffix-name name suffix)
   (string->symbol (format "~a-~a" name suffix)))
@@ -285,4 +230,4 @@
                   #:offset start-offset #:field-index idx #:field-slots fslots)
        (register! (operation-name (format "set-~a" field-name)) 'set (list box type) (list box)
                   #:offset start-offset #:field-index idx #:field-slots fslots)]))
-  (variant ctor #f field-types))
+  (void))

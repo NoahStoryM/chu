@@ -16,7 +16,7 @@
 (provide (rename-out [pre-racket-module-begin #%module-begin])
          kernel-module-begin
          base-module-begin
-         begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
+         begin let let* let*-values absurd match match-let* match-let*-values cond else and or
          (for-syntax ... _))
 
 (define-syntax begin
@@ -60,13 +60,6 @@
    (syntax-rules ()
      [(_ expr [pat body1 body ...] ...)
       (match/values expr [(pat) body1 body ...] ...)])))
-
-(define-syntax match/box
-  (pre-racket-rule
-   (syntax-rules ()
-     [(_ [eb expr] [pat body1 body ...] ...)
-      (let-values ([(eb val) (take expr)])
-        (match val [pat body1 body ...] ...))])))
 
 (define-syntax match-let*
   (pre-racket-rule
@@ -237,10 +230,10 @@
 
 (module+ expand-base-lang
   (provide (rename-out [base-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
+           begin let let* let*-values absurd match match-let* match-let*-values cond else and or
            (for-syntax ... _)))
 
 (module+ expand-lang
   (provide (rename-out [pre-racket-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd match match/box match-let* match-let*-values cond else and or
+           begin let let* let*-values absurd match match-let* match-let*-values cond else and or
            (for-syntax ... _)))

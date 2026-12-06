@@ -1,0 +1,458 @@
+#lang racket/base
+
+(require rackunit
+         "../main.rkt"
+         "../eval.rkt"
+         "../private/ast.rkt"
+         "../private/check.rkt"
+         "../private/lower.rkt"
+         "../private/wasm-ir.rkt"
+         "support.rkt")
+
+(define (compile-kernel forms)
+  (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms) #:tier 'kernel))
+
+(define (compile-base forms)
+  (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms) #:tier 'base))
+
+(define (check-rejected forms [pattern #rx""] #:tier [tier 'main])
+  (check-exn
+   (λ (e) (and (exn:fail:syntax? e) (regexp-match? pattern (exn-message e))))
+   (λ () (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms) #:tier tier))))
+
+(define list-defs
+  '((struct nil () #:type-name Nil)
+    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+    (: mk-nil (∀ (a) (→ (Listof a))))
+    (define (mk-nil)
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 0 (nil))))
+
+    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (define (mk-cons h t)
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 1 (cons h t))))
+
+    (: free-list (→ (Listof i32) i32))
+    (define (free-list xs)
+      (match/box [eb xs]
+        [(nil) (debox eb) 0]
+        [(cons h t) (debox eb) (i32+ h (free-list t))]))
+
+    (: sum-list (→ (View (Listof i32)) i32))
+    (define (sum-list xs)
+      (match (box-ref xs)
+        [(nil) 0]
+        [(cons h t) (i32+ h (sum-list t))]))
+
+    (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
+    (define (get-tail xs)
+      (match (box-ref xs)
+        [(nil) xs]
+        [(cons _ t) t]))))
+
+(module+ test
+  ;; --- 1. Positive tests (Path A + lowering + kernel/base/main tiers) ---
+
+  (test-case "View, view, and box-ref are available in pre-racket/kernel"
+    (define checked
+      (compile-kernel
+       '((: read-twice (→ (View (Box i32)) i32))
+         (define (read-twice vb)
+           (i32+ (box-ref vb) (box-ref vb)))
+         (: probe (→ i32))
+         (define (probe)
+           (let-values ([(b) (put (ann (ebox) (EBox i32)) 21)])
+             (let-values ([(s) (view (b) (read-twice b))])
+               (let-values ([(eb v) (take b)])
+                 (let-values ([() (debox eb)])
+                   (i32+ s v)))))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(63)))
+    (check-true (wasm-module? (lower-to-wasm checked))))
+
+  (test-case "sum-list called twice inside view, then original list consumed and freed with zero leaks"
+    (define checked
+      (compile-datums-checked
+       (append list-defs
+               '((: probe (→ (⊗ i32 i32 i32)))
+                 (define (probe)
+                   (let*-values ([(xs) (mk-cons 10 (mk-cons 20 (mk-cons 30 (mk-nil))))]
+                                 [(s1 s2) (view (xs) (values (sum-list xs) (sum-list xs)))]
+                                 [(s3) (free-list xs)])
+                     (values s1 s2 s3)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(60 60 60))))
+
+  (test-case "get-tail returns live View on both cons and nil arms; caller reads twice then frees"
+    (define checked
+      (compile-datums-checked
+       (append list-defs
+               '((: probe (→ (⊗ i32 i32 i32 i32)))
+                 (define (probe)
+                   (let*-values ([(xs) (mk-cons 7 (mk-cons 11 (mk-cons 23 (mk-nil))))]
+                                 [(empty) (mk-nil)]
+                                 [(t1 t2)
+                                  (view (xs empty)
+                                    (let* ([tail1 (get-tail xs)]
+                                           [tail2 (get-tail empty)])
+                                      (values (sum-list tail1) (sum-list tail2))))]
+                                 [(orig) (free-list xs)]
+                                 [(z) (free-list empty)])
+                     (values t1 t2 orig z)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(34 0 41 0))))
+
+  (test-case "2-input pick across two roots works for both outcomes when projected before exiting inner view"
+    (define checked
+      (compile-datums-checked
+       (append list-defs
+               '((: pick (→ Boolean (View (Listof i32)) (View (Listof i32)) (View (Listof i32))))
+                 (define (pick flag a b) (if flag a b))
+                 (: probe (→ (⊗ i32 i32 i32 i32)))
+                 (define (probe)
+                   (let*-values ([(xs) (mk-cons 1 (mk-cons 2 (mk-nil)))]
+                                 [(ys) (mk-cons 10 (mk-cons 20 (mk-nil)))]
+                                 [(r1 r2)
+                                  (view (xs)
+                                    (view (ys)
+                                      (values (sum-list (pick #t xs ys))
+                                              (sum-list (pick #f xs ys)))))]
+                                 [(fx) (free-list xs)]
+                                 [(fy) (free-list ys)])
+                     (values r1 r2 fx fy)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(3 30 3 30))))
+
+  (test-case "Same view passed as two arguments (f xs xs)"
+    (define checked
+      (compile-datums-checked
+       (append list-defs
+               '((: sum-pair (→ (View (Listof i32)) (View (Listof i32)) i32))
+                 (define (sum-pair a b) (i32+ (sum-list a) (sum-list b)))
+                 (: probe (→ (⊗ i32 i32)))
+                 (define (probe)
+                   (let* ([xs (mk-cons 4 (mk-cons 5 (mk-nil)))]
+                          [doubled (view (xs) (sum-pair xs xs))]
+                          [orig (free-list xs)])
+                     (values doubled orig)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(18 9))))
+
+  (test-case "view body can consume an unrelated owned Box while restoring only the frozen binding"
+    (define checked
+      (compile-datums-checked
+       '((: probe (→ (⊗ i32 i32)))
+         (define (probe)
+           (let* ([kept (put (ann (ebox) (Empty-Boxof i32)) 10)]
+                  [gone (put (ann (ebox) (Empty-Boxof i32)) 32)]
+                  [total
+                   (view (kept)
+                     (let*-values ([(eb v) (take gone)])
+                       (debox eb)
+                       (i32+ (box-ref kept) v)))])
+             (let*-values ([(eb k) (take kept)])
+               (debox eb)
+               (values total k)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(42 10))))
+
+  (test-case "Nominal struct with ZST, EBox, and Box fields projects read-only via match and <ctor>->values"
+    (define checked
+      (compile-datums-checked
+       '((struct unit () #:type-name Unit)
+         (struct bundle ([u : Unit] [eb : (Empty-Boxof i32)] [b : (Box i32)]) #:type-name Bundle)
+         (: read-bundle-match (→ (View Bundle) i32))
+         (define (read-bundle-match bnd)
+           (match bnd
+             [(bundle _u _eb vb) (box-ref vb)]))
+         (: read-bundle-unpack (→ (View Bundle) i32))
+         (define (read-bundle-unpack bnd)
+           (let-values ([(_u _eb vb) (bundle->values bnd)])
+             (box-ref vb)))
+         (: probe (→ (⊗ i32 i32 i32)))
+         (define (probe)
+           (let*-values ([(bnd) (bundle (unit) (ann (ebox) (Empty-Boxof i32)) (put (ann (ebox) (Empty-Boxof i32)) 77))]
+                         [(v1 v2) (view (bnd) (values (read-bundle-match bnd) (read-bundle-unpack bnd)))])
+             (match bnd
+               [(bundle _u eb b)
+                (debox eb)
+                (let*-values ([(eb2 v3) (take b)])
+                  (debox eb2)
+                  (values v1 v2 v3))]))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(77 77 77))))
+
+  (test-case "ZST boxes maintain distinct source root identities in Path A"
+    (define checked
+      (compile-datums-checked
+       '((struct unit () #:type-name Unit)
+         (: probe (→ i32))
+         (define (probe)
+           (let* ([z1 (put (ann (ebox) (Empty-Boxof Unit)) (unit))]
+                  [z2 (put (ann (ebox) (Empty-Boxof Unit)) (unit))]
+                  [r (view (z1)
+                       (let ([_ (box-ref z1)])
+                         (let*-values ([(eb2 _u2) (take z2)])
+                           (debox eb2)
+                           ;; z1 must still be valid even though z2 (another ZST box) was freed!
+                           (let ([_ (box-ref z1)]) 55))))])
+             (let*-values ([(eb1 _u1) (take z1)])
+               (debox eb1)
+               r))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(55))))
+
+  (test-case "Polymorphic (View a) for a : Word is duplicable/droppable/passable and (View a) ≡ a for a : Copy"
+    (define checked
+      (compile-datums-checked
+       '((: ignore-view (∀ ([a : Word]) (→ (View a) i32)))
+         (define (ignore-view _x) 11)
+         (: dup-view (∀ ([a : Word]) (→ (View a) (⊗ (View a) (View a)))))
+         (define (dup-view x) (values x x))
+         (: copy-view (∀ ([a : Copy]) (→ (View a) a)))
+         (define (copy-view x) x)
+         (: probe (→ (⊗ i32 i32)))
+         (define (probe)
+           (let* ([b (put (ann (ebox) (Empty-Boxof i32)) 9)]
+                  [r (view (b)
+                       (let-values ([(v1 v2) (dup-view b)])
+                         (i32+ (ignore-view v1) (box-ref v2))))])
+             (let*-values ([(eb n) (take b)])
+               (debox eb)
+               (values r (copy-view n))))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(20 9))))
+
+  ;; --- 2. Static Negative Tests (Astra's Merge Gate) ---
+
+  (test-case "Rejects returning a View from view directly, via alias, via ⊕, and via Values/⊗"
+    ;; Direct
+    (check-rejected
+     (append list-defs
+             '((: bad (→ (Listof i32) (View (Listof i32))))
+               (define (bad xs) (view (xs) (get-tail xs)))))
+     #rx"view: result type cannot contain View")
+    ;; Via type alias
+    (check-rejected
+     (append list-defs
+             '((define-type LV (View (Listof i32)))
+               (: bad (→ (Listof i32) LV))
+               (define (bad xs) (view (xs) (ann xs LV)))))
+     #rx"view: result type cannot contain View")
+    ;; Via ⊕
+    (check-rejected
+     (append list-defs
+             '((: bad (→ (Listof i32) (⊕ i32 (View (Listof i32)))))
+               (define (bad xs)
+                 (view (xs) (ann (values-at 0 1) (⊕ i32 (View (Listof i32))))))))
+     #rx"view: result type cannot contain View")
+    ;; Via Values / ⊗
+    (check-rejected
+     (append list-defs
+             '((: bad (→ (Listof i32) (Values i32 (View (Listof i32)))))
+               (define (bad xs) (view (xs) (values 1 (get-tail xs))))))
+     #rx"view: result type cannot contain View"))
+
+  (test-case "Rejects coercing a read-only View tail back to owned via ann"
+    (check-rejected
+     (append list-defs
+             '((: bad (→ (View (Listof i32)) (Listof i32)))
+               (define (bad xs) (ann (get-tail xs) (Listof i32)))))
+     #rx"ann: expected"))
+
+  (test-case "Rejects returning pick's view out of inner nested view even when runtime picks outer root"
+    (check-rejected
+     (append list-defs
+             '((: pick (→ Boolean (View (Listof i32)) (View (Listof i32)) (View (Listof i32))))
+               (define (pick flag a b) (if flag a b))
+               (: bad (→ i32))
+               (define (bad)
+                 (let* ([xs (mk-cons 1 (mk-nil))]
+                        [ys (mk-cons 2 (mk-nil))]
+                        [s (view (xs)
+                             (let ([escaped (view (ys) (pick #t xs ys))])
+                               (sum-list escaped)))])
+                   (i32+ (i32+ s (free-list xs)) (free-list ys))))))
+     #rx"view: result type cannot contain View"))
+
+  (test-case "Rejects writing a View into an unrelated owned box via put, swap, or struct setter"
+    ;; put into Box (View ...)
+    (check-rejected
+     '((: bad (→ i32))
+       (define (bad)
+         (let* ([b (put (ann (ebox) (Empty-Boxof i32)) 1)]
+                [eb (ann (ebox) (Empty-Boxof (View (Box i32))))])
+           (view (b)
+             (let ([_ (put eb b)]) (void)))
+           0)))
+     #rx"cannot contain View")
+    ;; put into inferred ebox
+    (check-rejected
+     '((: bad (→ (Box i32) (Empty-Boxof i32) i32))
+       (define (bad b eb)
+         (view (b)
+           (let ([c (put (ebox) b)])
+             (let-values ([(eb2 _) (take c)]) (debox eb2))))
+         (debox eb)
+         (let*-values ([(eb3 v) (take b)]) (debox eb3) v)))
+     #rx"cannot store View|cannot contain View|requires a")
+    ;; swap
+    (check-rejected
+     '((: bad (→ (Box i32) (Box (Box i32)) i32))
+       (define (bad b outer)
+         (let ([outer2 (view (b)
+                         (let-values ([(o2 old) (swap outer b)])
+                           (let*-values ([(eb v) (take old)]) (debox eb) o2)))])
+           0)))
+     #rx"swap argument 2: expected")
+    ;; struct field setter
+    (check-rejected
+     '((struct cell ([v : (Box i32)]) #:type-name Cell)
+       (: bad (→ (Box i32) (Box Cell) i32))
+       (define (bad b c)
+         (let ([c2 (view (b)
+                     (let-values ([(c2 old) (cell-swap-v c b)])
+                       (let*-values ([(eb _) (take old)]) (debox eb) c2)))])
+           0)))
+     #rx"cell-swap-v argument 2: expected"))
+
+  (test-case "Rejects hiding a View via ∀ (Type/Word/Copy) or owned nominal struct constructor"
+    ;; ∀ (Type)
+    (check-rejected
+     '((: poly-id (∀ (t) (→ t t)))
+       (define (poly-id x) x)
+       (: bad (→ (View (Box i32)) i32))
+       (define (bad v) (let ([_ (poly-id v)]) 0)))
+     #rx"requires a Word")
+    ;; ∀ ([t : Word]) via inst-at
+    (check-rejected
+     '((: word-id (∀ ([t : Word]) (→ t t)))
+       (define (word-id x) x)
+       (: bad (→ (View (Box i32)) i32))
+       (define (bad v) (let ([_ ((inst-at word-id 0 (View (Box i32))) v)]) 0)))
+     #rx"requires a Word")
+    ;; ∀ ([t : Copy])
+    (check-rejected
+     '((: copy-id (∀ ([t : Copy]) (→ t t)))
+       (define (copy-id x) x)
+       (: bad (→ (View (Box i32)) i32))
+       (define (bad v) (let ([_ (copy-id v)]) 0)))
+     #rx"requires a Copy")
+    ;; Owned nominal struct constructor
+    (check-rejected
+     '((struct (a) wrap ([x : a]) #:type-name Wrap)
+       (: bad (→ (View (Box i32)) i32))
+       (define (bad v) (let ([_ (wrap v)]) 0)))
+     #rx"requires a Word")
+    ;; Struct field declared with View
+    (check-rejected
+     '((struct bad-s ([x : (View (Box i32))]) #:type-name BadS)
+       (: f (→ i32))
+       (define (f) 0))
+     #rx"struct field cannot contain View"))
+
+  (test-case "Rejects nominal struct mismatch when pattern matching or unpacking a View"
+    (check-rejected
+     '((struct a-box ([b : (Box i32)]) #:type-name ABox)
+       (struct b-box ([b : (Box i32)]) #:type-name BBox)
+       (: bad (→ (View ABox) i32))
+       (define (bad x) (match x [(b-box vb) (box-ref vb)])))
+     #rx"expected BBox, got ABox")
+    (check-rejected
+     '((struct a-box ([b : (Box i32)]) #:type-name ABox)
+       (struct b-box ([b : (Box i32)]) #:type-name BBox)
+       (: bad (→ (View ABox) i32))
+       (define (bad x) (let-values ([(vb) (b-box->values x)]) (box-ref vb))))
+     #rx"expected BBox, got ABox"))
+
+  (test-case "Rejects duplicate bindings in view and re-viewing an already-View variable"
+    (check-rejected
+     '((: bad (→ (Box i32) i32))
+       (define (bad b)
+         (let ([r (view (b b) (box-ref b))])
+           (let*-values ([(eb v) (take b)]) (debox eb) (i32+ r v)))))
+     #rx"duplicate binding in view")
+    (check-rejected
+     '((: bad (→ (View (Box i32)) i32))
+       (define (bad v)
+         (view (v) (box-ref v))))
+     #rx"cannot re-view binding"))
+
+  (test-case "Rejects accessing frozen outer binding identity inside view (macro hygiene)"
+    ;; Hygienic macro trying to take x inside (view (x) ...)
+    (check-rejected
+     '((define-syntax-rule (steal b)
+         (let*-values ([(eb v) (take b)]) (debox eb) v))
+       (: bad (→ (Box i32) i32))
+       (define (bad x)
+         (let ([r (view (x) (steal x))])
+           (let*-values ([(eb v) (take x)]) (debox eb) (i32+ r v)))))
+     #rx"take argument 1: expected")
+    ;; Direct outer binding identity retained inside expanded (view ([x.1 x]) ...)
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e)
+                 (regexp-match? #rx"cannot access frozen binding inside view" (exn-message e))))
+     (λ ()
+       (check-module
+        (parse-module
+         (map (λ (f) (datum->syntax #f f))
+              '((: bad (→ (Box i32) i32))
+                (define (bad x)
+                  (let-values ([(r) (view ([x.1 x])
+                                      (let-values ([(eb v) (take x)])
+                                        (let-values ([() (debox eb)]) v)))])
+                    (let-values ([(eb v) (take x)])
+                      (let-values ([() (debox eb)]) (i32+ r v))))))))))))
+
+  (test-case "Rejects box-ref on owned Box, EBox, (View (EBox U)), and legacy enum box"
+    (check-rejected
+     '((: bad (→ (Box i32) i32))
+       (define (bad b) (box-ref b)))
+     #rx"box-ref argument 1: expected")
+    (check-rejected
+     '((: bad (→ (Empty-Boxof i32) i32))
+       (define (bad eb) (let* ([_ (box-ref eb)]) (debox eb) 0)))
+     #rx"box-ref argument 1: expected")
+    (check-rejected
+     '((: bad (→ (View (Empty-Boxof i32)) i32))
+       (define (bad veb) (box-ref veb)))
+     #rx"cannot dereference View of Empty-Boxof")
+    (check-rejected
+     '((enum color (red) (blue))
+       (: bad (→ (View (Box color)) i32))
+       (define (bad vc) (let ([_ (box-ref vc)]) 0)))
+     #rx"legacy enum boxes are not supported"))
+
+  (test-case "Rejects using abstract (View a) (a : Word) as owned a"
+    (check-rejected
+     '((: bad (∀ ([a : Word]) (→ (View a) a)))
+       (define (bad x) x))
+     #rx"bad return: expected a, got \\(View a\\)"))
+
+  (test-case "Rejects reusing an unrelated Box that was consumed inside view"
+    (check-rejected
+     '((: bad (→ i32))
+       (define (bad)
+         (let* ([kept (put (ann (ebox) (Empty-Boxof i32)) 1)]
+                [gone (put (ann (ebox) (Empty-Boxof i32)) 2)]
+                [r (view (kept)
+                     (let*-values ([(eb v) (take gone)])
+                       (debox eb)
+                       (i32+ (box-ref kept) v)))])
+           (let*-values ([(eb1 v1) (take kept)]
+                         [(eb2 v2) (take gone)])
+             (debox eb1)
+             (debox eb2)
+             (i32+ r (i32+ v1 v2))))))
+     #rx"linear binding already consumed: gone"))
+
+  (test-case "Host API rejects functions taking or returning View"
+    (define checked
+      (compile-datums-checked
+       (append list-defs
+               '((: take-view (→ (View (Box i32)) i32))
+                 (define (take-view v) (box-ref v))
+                 (: ret-view (→ (View (Box i32)) (View (Box i32))))
+                 (define (ret-view v) v)
+                 (: ok (→ i32))
+                 (define (ok) 1)))))
+    (check-exn exn:fail:contract? (λ () (eval-pre-racket-export checked 'take-view '(0))))
+    (check-exn exn:fail:contract? (λ () (eval-pre-racket-export checked 'ret-view '(0))))
+    (check-exn exn:fail:contract? (λ () (eval-pre-racket-export checked 'sum-list '(0))))
+    (check-exn exn:fail:contract? (λ () (eval-pre-racket-export checked 'get-tail '(0))))
+    ;; Only scalar export `ok` appears in eval-pre-racket-exports and Wasm exports.
+    (check-equal? (eval-pre-racket-exports checked) `(("ok" . ,(eval-ok '(1)))))
+    (check-equal? (wasm-module-exports (lower-to-wasm checked))
+                  (list (wasm-export "ok" 'func '$f7)))))

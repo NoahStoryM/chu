@@ -2,7 +2,8 @@
 
 (require racket/list
          racket/match
-         racket/set)
+         racket/set
+         (only-in "types.rkt" refine-self? refine-var? refine-var-key))
 
 (provide S32-MIN S32-MAX s32-decode
          (struct-out lin-expr)
@@ -145,7 +146,9 @@
   (define (conv-term t)
     (match t
       [(? exact-integer? n) (lin-const n)]
-      [(? symbol? s) #:when (eq? s self-binder) self-lin]
+      [(? refine-self?) self-lin]
+      [(? symbol? s) #:when (and self-binder (eq? s self-binder)) self-lin]
+      [(? refine-var? rv) (lin-var (refine-var-key rv))]
       [`(+ ,e1 ,e2) (lin-add (conv-term e1) (conv-term e2))]
       [`(- ,e) (lin-neg (conv-term e))]
       [`(- ,e1 ,e2) (lin-sub (conv-term e1) (conv-term e2))]

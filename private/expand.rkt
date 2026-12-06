@@ -111,27 +111,26 @@
        (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
        (datum->syntax form (list #'inst-at callee* k* #'type) site)]
       [_ (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
-  ;; Hygienically resolve local variable references inside (Refine [x : i32] P)
-  ;; appearing in (ann expr T), while leaving the refined binder x and operators intact.
+  ;; Hygienically introduce the Refine binder in a child definition context and
+  ;; resolve value-position identifiers by syntax identity, keeping operator heads intact.
   (define (rewrite-refine-type type-stx ctx [call #f])
     (define site (or (syntax-property type-stx source-key) call type-stx))
-    (define (rewrite-pred p-stx self-sym)
+    (define (rewrite-pred p-stx pred-ctx)
       (define psite (or (syntax-property p-stx source-key) call p-stx))
       (cond
         [(identifier? p-stx)
-         (define sym (syntax-e p-stx))
-         (cond
-           [(or (eq? sym self-sym)
-                (memq sym '(+ - * = != < <= > >= and or not)))
-            p-stx]
-           [else
-            (define renamed (binding p-stx ctx))
-            (if (symbol? renamed)
-                (datum->syntax p-stx renamed psite)
-                p-stx)])]
+         (define renamed (binding p-stx pred-ctx))
+         (if (symbol? renamed)
+             (datum->syntax p-stx renamed psite)
+             p-stx)]
         [(syntax->list p-stx)
          => (λ (parts)
-              (datum->syntax p-stx (map (λ (sub) (rewrite-pred sub self-sym)) parts) psite))]
+              (match parts
+                [(cons head args)
+                 (datum->syntax p-stx
+                                (cons head (map (λ (sub) (rewrite-pred sub pred-ctx)) args))
+                                psite)]
+                ['() p-stx]))]
         [else p-stx]))
     (cond
       [(syntax->list type-stx)
@@ -139,13 +138,21 @@
             (match parts
               [(list (? identifier? kw) bspec pred)
                #:when (eq? (syntax-e kw) 'Refine)
-               (define self-sym
-                 (match (and (syntax->list bspec) (syntax->list bspec))
-                   [(list (? identifier? x) _ _) (syntax-e x)]
-                   [_ #f]))
-               (if self-sym
-                   (datum->syntax type-stx (list kw bspec (rewrite-pred pred self-sym)) site)
-                   type-stx)]
+               (match (syntax->list bspec)
+                 [(list (? identifier? x-stx) colon ty)
+                  #:when (not (reserved-name? (syntax-e x-stx)))
+                  (define refine-ctx (syntax-local-make-definition-context ctx))
+                  (define x-in (internal-definition-context-add-scopes refine-ctx x-stx))
+                  (define pred-in (internal-definition-context-add-scopes refine-ctx pred))
+                  (define x-renamed (car (bind-group! (list x-in) refine-ctx call)))
+                  (define bspec*
+                    (datum->syntax bspec
+                                   (list x-renamed colon ty)
+                                   (or (syntax-property bspec source-key) call bspec)))
+                  (datum->syntax type-stx
+                                 (list kw bspec* (rewrite-pred pred-in refine-ctx))
+                                 site)]
+                 [_ type-stx])]
               [_
                (datum->syntax type-stx
                               (map (λ (sub) (rewrite-refine-type sub ctx call)) parts)
@@ -218,7 +225,7 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
-                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
+                              begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)

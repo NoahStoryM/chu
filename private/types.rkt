@@ -9,7 +9,7 @@
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          current-pre-racket-tier current-refine-var-scope reserved-forms reserved-name?
-         (struct-out refine-var) refine-type? refine-alpha-equal? refine-pred-bindings
+         (struct-out refine-self) (struct-out refine-var) refine-type? refine-alpha-equal? refine-pred-bindings
          word-type? stack-type? zero-factor? uninhabited-type? single-inhabited-sum-arm copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
          type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
@@ -47,6 +47,7 @@
 
 ;; Reference to an immutable in-scope local variable inside a Refine predicate.
 ;; key is the AST binding struct (compared by eq?/equal?); name is for printing.
+(struct refine-self () #:transparent)
 (struct refine-var (name key) #:transparent)
 
 (define (refine-type? type)
@@ -61,16 +62,12 @@
       [(cons a d) (loop d (loop a acc))]
       [_ acc])))
 
+;; Value-position references to the refined binder are canonicalized to (refine-self)
+;; during normalization, keeping operator symbols intact for alpha-equivalence.
 (define (refine-alpha-equal? t1 t2)
   (match* (t1 t2)
-    [(`(Refine ,x1 ,p1) `(Refine ,x2 ,p2))
-     (define sentinel (gensym 'self))
-     (define (ren p x)
-       (match p
-         [(? symbol? s) (if (eq? s x) sentinel s)]
-         [(cons a d) (cons (ren a x) (ren d x))]
-         [_ p]))
-     (equal? (ren p1 x1) (ren p2 x2))]
+    [(`(Refine ,_ ,p1) `(Refine ,_ ,p2))
+     (equal? p1 p2)]
     [(_ _) #f]))
 
 (define reserved-forms
@@ -273,15 +270,16 @@
            (and (word-type? type) (copyable-type? type))
            (word-type? type))))
 
-(define (refine-pred->datum pred)
+(define (refine-pred->datum pred binder)
   (match pred
+    [(refine-self) binder]
     [(refine-var name _) name]
-    [(cons a d) (cons (refine-pred->datum a) (refine-pred->datum d))]
+    [(cons a d) (cons (refine-pred->datum a binder) (refine-pred->datum d binder))]
     [_ pred]))
 
 (define (type-datum type)
   (match type
-    [`(Refine ,x ,pred) `(Refine [,x : i32] ,(refine-pred->datum pred))]
+    [`(Refine ,x ,pred) `(Refine [,x : i32] ,(refine-pred->datum pred x))]
     [(rigid name _) name]
     [(? unknown?) '?]
     [`(,(? nominal? head)) (nominal-name head)]
@@ -530,7 +528,7 @@
       [(? exact-integer? n) n]
       [(? symbol? s)
        (cond
-         [(eq? s x) x]
+         [(eq? s x) (refine-self)]
          [(and var-scope (hash-has-key? var-scope s))
           (refine-var s (hash-ref var-scope s))]
          [else

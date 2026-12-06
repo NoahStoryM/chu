@@ -229,7 +229,7 @@
           (for/list ([want (in-list expected)] [got (in-list actual)])
             (define w (walk-norm want))
             (define g (walk-norm got))
-            (if (and (or (refine-type? w) (eq? w 'i32))
+            (if (and (refine-type? w)
                      (or (refine-type? g) (eq? g 'i32)))
                 (begin
                   (check-subtype! want got single-expr gamma reachable? source context)
@@ -796,7 +796,7 @@
              (define got (infer-single arg "values component" want comp-live? gamma))
              (define final-got
                (if (and want (not (eq? got 'dead))
-                        (or (refine-type? (walk-norm want)) (eq? (walk-norm want) 'i32))
+                        (refine-type? (walk-norm want))
                         (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
                    (begin
                      (check-subtype! want got arg gamma comp-live? (expression-source arg) "values component")

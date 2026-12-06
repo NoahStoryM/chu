@@ -361,7 +361,24 @@
        (define (probe)
          (let ([x 7])
            (same-as 1 x))))
-     #rx"refinement failed \\(refuted\\)"))
+     #rx"refinement failed \\(refuted\\)")
+    ;; Unbound use-site identifier sharing the binder's spelling must be rejected as unbound:
+    (check-rejected
+     '((define-syntax-rule (same-as v outer)
+         (ann v (Refine [x : i32] (= x outer))))
+       (: probe (→ i32))
+       (define (probe)
+         (same-as 1 x)))
+     #rx"unbound variable")
+    ;; Unbound macro-template identifier sharing a caller local's spelling must be rejected as unbound:
+    (check-rejected
+     '((define-syntax-rule (other-as v)
+         (ann v (Refine [w : i32] (= w x))))
+       (: probe (→ i32))
+       (define (probe)
+         (let ([x 7])
+           (other-as 7))))
+     #rx"unbound variable"))
 
   (test-case "Inferred branch types widen to i32 across if and match without imposing a sibling refinement"
     (define checked
@@ -417,4 +434,35 @@
          (match/values-at tag
            [(0) (ann 1 Positive)]
            [(1) 0])))
-     #rx"refinement failed \\(refuted\\)")))
+     #rx"refinement failed \\(refuted\\)"))
+
+  (test-case "Identical refinements returned by both arms through values and let are preserved"
+    (define checked
+      (compile-datums-checked
+       '((define-type Positive (Refine [v : i32] (> v 0)))
+         (: f-values (→ Boolean i32))
+         (define (f-values b)
+           (let-values ([(x y) (if b
+                                   (values (ann 1 Positive) 12)
+                                   (values (ann 2 Positive) 12))])
+             (ann x Positive)))
+         (: f-let (→ Boolean i32))
+         (define (f-let b)
+           (let ([x (if b
+                        (ann 1 Positive)
+                        (let ([z (ann 2 Positive)]) z))])
+             (ann x Positive)))
+         (: f-match-values (→ 2 i32))
+         (define (f-match-values tag)
+           (let-values ([(x y) (match/values-at tag
+                                 [(0) (values (ann 3 Positive) 10)]
+                                 [(1) (values (ann 4 Positive) 20)])])
+             (ann x Positive)))
+         (: probe (→ (Values i32 i32 i32 i32 i32 i32)))
+         (define (probe)
+           (values (f-values #t) (f-values #f)
+                   (f-let #t) (f-let #f)
+                   (f-match-values (values-at 0))
+                   (f-match-values (values-at 1)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe)
+                  (eval-ok '(1 2 1 2 3 4)))))

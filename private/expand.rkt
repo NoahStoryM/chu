@@ -120,9 +120,11 @@
       (cond
         [(identifier? p-stx)
          (define renamed (binding p-stx pred-ctx))
-         (if (symbol? renamed)
-             (datum->syntax p-stx renamed psite)
-             p-stx)]
+         (unless (symbol? renamed)
+           (raise-syntax-error 'pre-racket
+                               (format "Refine predicate: unbound variable ~a" (syntax-e p-stx))
+                               psite))
+         (datum->syntax p-stx renamed psite)]
         [(syntax->list p-stx)
          => (λ (parts)
               (match parts

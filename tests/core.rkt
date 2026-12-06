@@ -549,7 +549,9 @@
     (check-equal? (type-slots '(⊕ i32 i32)) 2)
     (check-equal? (type-slots '(⊕ 1 (⊗ i32 i32))) 3)
     (check-equal? (type-slots '(⊕ (⊕ i32 1) i32)) 3)
-    (check-equal? (type-slots '(⊕ 0 i32)) 2))
+    (check-equal? (type-slots '(⊕ 0 i32)) 1)
+    (check-equal? (type-slots '(⊕ 0 1)) 0)
+    (check-equal? (type-slots '(⊕ 0 (⊗ i32 i32) 0)) 2))
 
   (test-case "Concrete copyability is distinct from Word-sized [t : Copy]"
     (check-true (copyable-type? '0))
@@ -799,7 +801,9 @@
     (check-equal? (type-layout '1) (layout 0 4 '()))
     (check-equal? (type-layout '(⊗ i32 i32)) (layout 8 4 '(0 4)))
     (check-equal? (type-layout '(⊕ 1 1)) (layout 4 4 '(0)))
-    (check-equal? (type-layout '(⊕ 0 i32)) (layout 8 4 '(0 4)))
+    (check-equal? (type-layout '(⊕ 0 i32)) (layout 4 4 '(0)))
+    (check-equal? (type-layout '(⊕ 0 1)) (layout 0 4 '()))
+    (check-true (zero-slot-object? '(⊕ 0 1)))
     (check-equal? (type-layout '(⊕ 1 (⊗ i32 i32) i32)) (layout 12 4 '(0 4 8)))
     (check-equal? (type-layout '(⊕ (⊕ i32 1) i32)) (layout 12 4 '(0 4 8)))
     (check-false (type-layout '0))
@@ -928,7 +932,7 @@
     (check-regexp-match #rx"\\(func \\$f0 \\(result i32\\) \\(call \\$alloc-8\\) \\(unreachable\\)\\)" dead-wat))
 
   (test-case "Sum with zero-factor product arm has consistent normalization and layout"
-    (check-equal? (type-layout '(⊕ (⊗ 0 i32) i32)) (layout 8 4 '(0 4)))
+    (check-equal? (type-layout '(⊕ (⊗ 0 i32) i32)) (layout 4 4 '(0)))
     (define wat
       (compile-datums
        '((: drop-sum (→ (EBox (⊕ (⊗ 0 i32) i32)) 1))
@@ -941,8 +945,8 @@
              (match/values-at s
                [(0 z _n) (absurd z)]
                [(1 n) n]))))))
-    (check-regexp-match #rx"call \\$alloc-8" wat)
-    (check-regexp-match #rx"call \\$free-8" wat))
+    (check-regexp-match #rx"call \\$alloc-4" wat)
+    (check-regexp-match #rx"call \\$free-4" wat))
 
   (test-case "Dead put layout fallback defers to live constraints regardless of branch order"
     (check-not-exn
@@ -1313,4 +1317,67 @@
   (reject "Finite type literal rejects values above 2^32 (4294967297)"
           #rx"finite type literal exceeds 32-bit tag limit"
           '((: impossible (→ 4294967297))
-            (define (impossible) (values-at 4294967296)))))
+            (define (impossible) (values-at 4294967296))))
+
+  ;; --- v0.2 Step 2: Single-inhabited-arm sum niche layout & preserved static invariants ---
+
+  (test-case "single-inhabited-sum-arm identifies exactly-one-inhabited sums and leaves multi-arm/all-dead sums tagged"
+    (define-values (nominals _ops)
+      (parse-nominals (list #'(struct point ([x : i32] [y : i32]) #:type-name Point)
+                            #'(struct unit () #:type-name Unit))))
+    (define Point (list (hash-ref nominals 'Point)))
+    (define Unit (list (hash-ref nominals 'Unit)))
+    (check-equal? (single-inhabited-sum-arm '(⊕ 0 i32)) '(1 . i32))
+    (check-equal? (single-inhabited-sum-arm '(⊕ 0 1)) '(1 . 1))
+    (check-equal? (single-inhabited-sum-arm `(⊕ 0 ,Unit)) `(1 . ,Unit))
+    (check-equal? (single-inhabited-sum-arm `(⊕ 0 ,Point 0)) `(1 . ,Point))
+    (check-equal? (single-inhabited-sum-arm '(⊕ (⊗ 0 i32) (Box i32))) '(1 . (Box i32)))
+    (check-false (single-inhabited-sum-arm '(⊕ 0 0)))
+    (check-false (single-inhabited-sum-arm '(⊕ i32 1)))
+    (check-false (single-inhabited-sum-arm 2))
+    (check-equal? (type-slots `(⊕ 0 ,Point 0)) 2)
+    (check-equal? (type-slots `(⊕ 0 ,Unit)) 0)
+    (check-equal? (type-layout `(⊕ 0 ,Unit)) (layout 0 4 '()))
+    (check-true (zero-slot-object? `(⊕ 0 ,Unit)))
+    ;; Nested sums: (⊕ (⊕ 0 i32) (Box i32)) has 1 tag + max(1, 1) = 2 slots.
+    (check-equal? (type-slots '(⊕ (⊕ 0 i32) (Box i32))) 2))
+
+  (test-case "Single-inhabited sum (⊕ 0 i32) preserves source tag 1, non-Word/non-Copy-quantifier, and non-exportability"
+    (check-false (word-type? '(⊕ 0 i32)))
+    (check-false (kind-allows? 'Word '(⊕ 0 i32)))
+    (check-false (kind-allows? 'Copy '(⊕ 0 i32)))
+    (check-false (scalar-export-scheme? '(∀ () (→ (⊕ (⊗)) (⊕ (⊗ (⊕ 0 i32)))))))
+    (check-false (scalar-export-scheme? '(∀ () (→ (⊕ (⊗ (⊕ 0 i32))) (⊕ (⊗ i32))))))
+    (define mod
+      (compile-datums-wasm
+       '((: mk (→ (⊕ 0 i32)))
+         (define (mk) (values-at 1 42))
+         (: rd (→ (⊕ 0 i32) i32))
+         (define (rd s) (match/values-at s [(1 x) x]))
+         (: probe (→ i32))
+         (define (probe) (rd (mk))))))
+    (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("probe")))
+
+  (reject "Single-inhabited sum (⊕ 0 i32) still rejects wrong source tag 0 on values-at"
+          #rx"values-at 0 payload 1: expected 0, got i32"
+          '((: bad (→ (⊕ 0 i32)))
+            (define (bad) (values-at 0 42))))
+
+  (reject "Single-inhabited sum (⊕ 0 i32) still rejects wrong source tag 0 in match/values-at"
+          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          '((: bad (→ (⊕ 0 i32) i32))
+            (define (bad s) (match/values-at s [(0 x) (absurd x)]))))
+
+  (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Word])"
+          #rx"id-word: type parameter requires a Word, got [(]⊕ 0 i32[)]"
+          '((: id-word (∀ ([t : Word]) (→ t t)))
+            (define (id-word x) x)
+            (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))
+            (define (bad s) (id-word s))))
+
+  (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Copy])"
+          #rx"id-copy: type parameter requires a Copy type, got [(]⊕ 0 i32[)]"
+          '((: id-copy (∀ ([t : Copy]) (→ t t)))
+            (define (id-copy x) x)
+            (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))
+            (define (bad s) (id-copy s)))))

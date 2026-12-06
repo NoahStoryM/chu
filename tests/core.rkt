@@ -1380,4 +1380,16 @@
           '((: id-copy (∀ ([t : Copy]) (→ t t)))
             (define (id-copy x) x)
             (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))
-            (define (bad s) (id-copy s)))))
+            (define (bad s) (id-copy s))))
+
+  (test-case "Deeply nested single-inhabited sums compute slots in linear time and preserve all-dead sum semantics"
+    (define deep-i32 (for/fold ([t 'i32]) ([_ (in-range 4000)]) `(⊕ 0 ,t)))
+    (define deep-unit (for/fold ([t '1]) ([_ (in-range 4000)]) `(⊕ 0 ,t)))
+    (check-equal? (type-slots deep-i32) 1)
+    (check-equal? (type-layout deep-i32) (layout 4 4 '(0)))
+    (check-equal? (type-slots deep-unit) 0)
+    (check-true (zero-slot-object? deep-unit))
+    ;; All-dead sums retain 1 tag slot, and remain uninhabited when nested inside an outer sum.
+    (check-equal? (type-slots '(⊕ 0 0)) 1)
+    (check-equal? (type-slots '(⊕ (⊕ 0 0) i32)) 1)
+    (check-equal? (type-slots '(⊕ (⊕ 0 0) (⊕ 0 0))) 2)))

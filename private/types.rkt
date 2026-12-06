@@ -19,7 +19,7 @@
 (struct layout (size align offsets) #:transparent)
 
 ;; A nominal application is a list headed by its module-local descriptor.
-;; kind is 'struct (stack-passable nominal product) or 'enum (heap-only nominal sum).
+;; kind is 'struct (stack-passable nominal product).
 ;; layout and fields are populated during Pass 2 of parse-nominals so recursive
 ;; nominal types remain finite terms and type equality compares heads by eq?.
 (struct nominal (name bindings [layout #:mutable] kind [fields #:mutable]))
@@ -46,7 +46,7 @@
 (define reserved-forms
   '(let let* let-values let*-values values begin if cond and or ann ⊗ ⊕ :
         define define-syntax define-syntax-rule syntax-rules
-        define-type struct enum match match/box match/enum match-let* match-let*-values
+        define-type struct match match-let* match-let*-values
         values-at match/values match/values-at absurd inst-at view))
 
 (define (reserved-name? name)
@@ -74,7 +74,7 @@
             (and (= (length fields) 1) (word-type? (car fields) names (cons type seen)))))]
     [_ #f]))
 
-;; Valid stack channel types (Word, 0, 1, ⊗, ⊕, and nominal structs; excludes nominal enums).
+;; Valid stack channel types (Word, 0, 1, ⊗, ⊕, and nominal structs).
 (define (channel-type? type [names '()])
   (match type
     [(? exact-nonnegative-integer?) #t]
@@ -128,12 +128,10 @@
                   (hash-set! visited head #t)
                   (let ([fields (nominal-fields head)])
                     (and fields (ormap loop fields))))))]
-      [`(,(? nominal? _) ,args ...)
-       (ormap loop args)]
       [_ #f])))
 
 ;; Stack-passable owned types valid for generalized Box/EBox payloads
-;; (excludes 0, 0-factor products/structs, nominal enums, and any View-containing type).
+;; (excludes 0, 0-factor products/structs, and any View-containing type).
 (define (stack-type? type [names '()])
   (and (channel-type? type names)
        (not (zero-factor? type))
@@ -247,7 +245,6 @@
        [else
         (let ([slots (type-slots type names)])
           (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i))))])]
-    [`(,(? nominal? head) ,_ ...) (nominal-layout head)]
     ['0 #f]
     ['1 (layout 0 4 '())]
     [(? exact-nonnegative-integer?) (layout 4 4 '(0))]

@@ -10,7 +10,6 @@
          (struct-out program)
          (struct-out definition)
          (struct-out binding)
-         (struct-out match-arm)
          (struct-out variant-arm)
          (struct-out struct-pattern)
          pattern-binders
@@ -20,8 +19,7 @@
 (struct binding (name source) #:transparent)
 (struct expression (form source) #:transparent)
 
-(struct program (definitions operations match-variants) #:transparent)
-(struct match-arm (name binders body source) #:transparent)
+(struct program (definitions operations) #:transparent)
 (struct variant-arm (tag binders body source) #:transparent)
 (struct struct-pattern (ctor patterns source) #:transparent)
 
@@ -68,19 +66,6 @@
                               ,(parse-body (extend-scope scope bindings)))
                  clause)]
     [_ (raise-syntax-error 'pre-racket "expected [(id ...) expression]" clause)]))
-
-(define (parse-match-arm source ebox-binder scope type-bindings nominals aliases)
-  (match (syntax->list source)
-    [(list pattern body)
-     (match (syntax->list pattern)
-       [(cons (? identifier? variant-name) fields)
-        (define binders (parse-binders fields pattern))
-        (when (memq (binding-name ebox-binder) (map binding-name binders))
-          (raise-syntax-error 'pre-racket (format "duplicate binding: ~a" (binding-name ebox-binder)) pattern))
-        (match-arm (syntax-e variant-name) binders
-                   (parse-expression body (extend-scope scope binders) type-bindings nominals aliases) source)]
-       [_ (raise-syntax-error 'pre-racket "expected (variant field ...)" pattern)])]
-    [_ (raise-syntax-error 'pre-racket "expected [(variant field ...) body]" source)]))
 
 (define (parse-variant-arm source scope type-bindings nominals aliases [tagged? #t])
   (match (syntax->list source)
@@ -162,21 +147,6 @@
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/enum)
-     (unless (eq? (current-pre-racket-tier) 'main)
-       (raise-syntax-error 'pre-racket
-                           (format "match/enum is not available in pre-racket/~a; use #lang pre-racket" (current-pre-racket-tier))
-                           source))
-     (match parts
-       [(cons (app syntax->list (list eb-id scrutinee)) arms)
-        (define ebox-binder (car (parse-binders (list eb-id) (car parts))))
-        (define match-scope (extend-scope scope (list ebox-binder)))
-        (expression `(match/enum ,ebox-binder ,(subexpression scrutinee)
-                                 ,(for/list ([arm (in-list arms)])
-                                    (parse-match-arm arm ebox-binder match-scope type-bindings nominals aliases)))
-                    source)]
-       [_ (raise-syntax-error 'pre-racket "expected (match/enum [eb expr] [(variant field ...) body ...+] ...)"
-                              source)])]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'values-at)
      (match parts
        [(cons tag-stx args)
@@ -257,7 +227,7 @@
 (define (parse-module forms #:tier [tier (current-pre-racket-tier)])
   (parameterize ([current-pre-racket-tier tier])
   (define aliases (parse-type-aliases forms #:tier tier))
-  (define-values (nominals operations match-variants) (parse-nominals forms aliases #:tier tier))
+  (define-values (nominals operations) (parse-nominals forms aliases #:tier tier))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
@@ -309,4 +279,4 @@
       (definition symbol bindings scheme
         (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals aliases)
         source)))
-  (program definitions operations match-variants)))
+  (program definitions operations)))

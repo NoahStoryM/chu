@@ -64,7 +64,7 @@
     (raise-argument-error 'eval-pre-racket-export "(or/c string? symbol?)" export-name))
   (unless (and (exact-nonnegative-integer? initial-fuel) (positive? initial-fuel))
     (raise-argument-error 'eval-pre-racket-export "exact-positive-integer?" initial-fuel))
-  (match-define (checked-module definitions operations _match-variants results _dead resolved-matches) checked)
+  (match-define (checked-module definitions operations results _dead resolved-matches) checked)
   ;; Note: _dead is intentionally unused so Path A independently verifies
   ;; left-to-right evaluation order and side effects before dead expressions.
   (define def-by-name
@@ -282,9 +282,6 @@
          (match arg-vals
            [(list (struct-val _ fields)) fields]
            [_ (trap! 'ownership)])]
-        [(construct)
-         (define vname (nominal-operation-variant-name op))
-         (list (alloc-full! (nominal-payload vname arg-vals)))]
         [(put)
          (match arg-vals
            [(cons eb field-vals)
@@ -382,26 +379,6 @@
             (if flag
                 (eval-expr yes env)
                 (eval-expr no env))]
-           [_ (trap! 'arity)])]
-        [`(match/enum ,ebox-binder ,scrutinee ,arms)
-         (match (eval-expr scrutinee env)
-           [(list b)
-            (define-values (id gen payload) (require-full! b))
-            (unless (nominal-payload? payload) (trap! 'ownership))
-            (define vname (nominal-payload-variant payload))
-            (define fields (nominal-payload-fields payload))
-            ;; Transition handle to 'empty with a fresh generation before entering the arm body
-            ;; so snapshotted fields remain valid even if the arm reuses or frees eb.
-            (define next-gen (advance-cell! id gen 'empty))
-            (define arm (findf (λ (a) (eq? (match-arm-name a) vname)) arms))
-            (unless arm (trap! 'unreachable))
-            (define binders (match-arm-binders arm))
-            (unless (= (length binders) (length fields)) (trap! 'arity))
-            (define arm-env
-              (for/fold ([e (hash-set env ebox-binder (ebox-val id next-gen))])
-                        ([binder (in-list binders)] [val (in-list fields)])
-                (hash-set e binder val)))
-            (eval-expr (match-arm-body arm) arm-env)]
            [_ (trap! 'arity)])]
         [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
          (define resolved-arms (hash-ref resolved-matches expr arms))

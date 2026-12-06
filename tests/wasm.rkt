@@ -8,8 +8,7 @@
          rackunit
          "../private/wasm-ir.rkt"
          "../private/wat.rkt"
-         "support.rkt"
-         "enum-programs.rkt")
+         "support.rkt")
 
 (define-runtime-path repo-root "..")
 
@@ -97,40 +96,13 @@
      (define (check-exports output expected)
        (check-equal? (string-split output "\n") expected))
 
-     (test-case "Option supports both payloads and evaluates its scrutinee once"
-       (check-exports (compile-and-run (compile-datums option-program))
-                      '("option-probe() => i32:0, i32:13, i32:29"
-                        "once-probe() => i32:41")))
-
-     (test-case "Declaration tags and active-field snapshots survive empty-box reuse"
-       (check-exports (compile-and-run (compile-datums snapshot-program))
-                      '("tags-probe() => i32:1, i32:2, i32:3, i32:77"
-                        "rewrite-probe() => i32:11, i32:12, i32:81, i32:82"
-                        "recycle-probe() => i32:21, i32:22, i32:31, i32:32")))
-
-     (test-case "Struct field snapshots survive in-place writes and allocation of the freed box"
+(test-case "Struct field snapshots survive in-place writes and allocation of the freed box"
        (check-exports (compile-and-run (compile-datums struct-match-program))
                       '("point-match-probe() => i32:10, i32:20, i32:31, i32:42"
                         "pair-match-probe() => i32:7, i32:31, i32:9, i32:42"
                         "node-match-probe() => i32:77")))
 
-     (test-case "Tagless enums snapshot fields and recycle zero-field blocks"
-       (check-exports (compile-and-run (compile-datums tagless-program))
-                      '("tagless-snapshot() => i32:112, i32:201, i32:37, i32:51"
-                        "tagless-unit-probe() => i32:23")))
-
-     (test-case "Recursive enums reverse in place and recycle among live mixed-size sentinels"
-       (check-exports (compile-and-run (compile-datums list-program))
-                      '("reverse-probe() => i32:9, i32:5, i32:2, i32:7"
-                        "mixed-probe() => i32:41, i32:43, i32:47, i32:97")))
-
-     (test-case "Twelve-byte bucket reaches the page end and constructs after a field frees space"
-       (check-exports (compile-and-run (compile-datums page-program))
-                      '("page-end() => i32:73"
-                        "full-constructor() => i32:73"
-                        "one-too-many() => error: unreachable executed")))
-
-     (test-case "Demo runs and returns the expected scalar and multi-value results"
+(test-case "Demo runs and returns the expected scalar and multi-value results"
        (check-exports (compile-and-run (demo-wat))
                       '("lifecycle() => i32:42, i32:42, i32:7"
                         "abs-demo() => i32:7, i32:5"
@@ -475,23 +447,32 @@ SOURCE
        (define alias-inst-program
          '((define-type Int i32)
            (define-type (Option a) (⊕ a 1))
-           (define-type (Listof a) (Box (List-Node a)))
-           (enum (a) List-Node (null) (cons a (Listof a)))
+           (struct nil () #:type-name Nil)
+           (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+           (: mk-nil (∀ (a) (→ (Listof a))))
+           (define (mk-nil) (put (ebox) (values-at 0 (nil))))
+
+           (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+           (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
 
            (: swap-pair (∀ (a) (∀ (b) (→ a b (⊗ b a)))))
            (define (swap-pair x y) (values y x))
 
            (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
-             (match/enum [eb xs]
-               [(null) (debox eb) acc]
-               [(cons h t) (rev-onto t (cons-put eb h acc))]))
+             (let-values ([(eb v) (take xs)])
+               (match v
+                 [(nil) (debox eb) acc]
+                 [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
 
            (: sum-list (→ (Listof Int) Int))
            (define (sum-list xs)
-             (match/enum [eb xs]
-               [(null) (debox eb) 0]
-               [(cons h t) (debox eb) (i32+ h (sum-list t))]))
+             (let-values ([(eb v) (take xs)])
+               (match v
+                 [(nil) (debox eb) 0]
+                 [(cons h t) (debox eb) (i32+ h (sum-list t))])))
 
            (: alias-inst-probe (→ (⊗ Int Int Int)))
            (define (alias-inst-probe)
@@ -505,8 +486,8 @@ SOURCE
                                            10 (put (ebox) 25))]
                            [(eb-num v-box) (take b-num)]
                            [() (debox eb-num)]
-                           [(xs) (rev-onto (cons 3 (cons 7 (cons 11 ((inst-at null 0 Int)))))
-                                           ((inst-at null 0 Int)))])
+                           [(xs) (rev-onto (mk-cons 3 (mk-cons 7 (mk-cons 11 ((inst-at mk-nil 0 Int)))))
+                                           ((inst-at mk-nil 0 Int)))])
                (values v1 (i32+ n-num v-box) (sum-list xs))))))
        (check-exports (compile-and-run (compile-datums alias-inst-program))
                       '("alias-inst-probe() => i32:42, i32:35, i32:21")))
@@ -577,18 +558,16 @@ SOURCE
            (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
            (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
-             (match/box [eb xs]
-               [(nil) (debox eb) acc]
+             (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) acc]
                [(cons h t)
-                (rev-onto t (put eb (values-at 1 (cons h acc))))]))
+                (rev-onto t (put eb (values-at 1 (cons h acc))))])))
            (: fold-digits (→ (Listof i32) i32 (⊗ i32)))
            (define (fold-digits xs acc)
-             (match/box [eb xs]
-               [(nil) (debox eb) acc]
+             (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) acc]
                [(cons h t)
                 (debox eb)
                 (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
-                                  (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))]))
+                                  (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))])))
            (: rev-onto-probe (→ i32))
            (define (rev-onto-probe)
              (fold-digits (rev-onto (mk-cons 2 (mk-cons 5 (mk-cons 9 (mk-nil))))
@@ -649,7 +628,7 @@ SOURCE
        ;; 280 frames × 60 handles = 16,800 live Box 1 / Box Nil handles simultaneously (> 16,384 words).
        (define zst-unlimited-program
          `((struct nil () #:type-name Nil)
-           (enum Unit (unit))
+           (struct unit () #:type-name Unit)
            (: id (∀ (t) (→ t t)))
            (define (id x) x)
            (: hold-unit-boxes (→ i32 i32))
@@ -674,13 +653,14 @@ SOURCE
                  16800))
            (: zst-probe (→ (⊗ i32 i32 i32)))
            (define (zst-probe)
-             (let ([u (id (unit))])
-               (match/enum [eb u]
-                 [(unit)
-                  (debox eb)
-                  (values (hold-unit-boxes 280)
-                          (hold-nil-boxes 280)
-                          42)])))))
+             (let ([u (id (put (ebox) (unit)))])
+               (let-values ([(eb v) (take u)])
+                 (match v
+                   [(unit)
+                    (debox eb)
+                    (values (hold-unit-boxes 280)
+                            (hold-nil-boxes 280)
+                            42)]))))))
        (define wat (compile-datums zst-unlimited-program))
        (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat))
        (check-exports (compile-and-run wat)

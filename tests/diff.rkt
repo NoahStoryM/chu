@@ -30,7 +30,6 @@
          "../private/structs.rkt"
          "../private/wasm-ir.rkt"
          "../private/wat.rkt"
-         "enum-programs.rkt"
          "support.rkt")
 
 (define (normalize-outcome outcome)
@@ -200,23 +199,32 @@
 (define alias-fin-diff-program
   '((define-type Int i32)
     (define-type (Option a) (⊕ a 1))
-    (define-type (Listof a) (Box (List-Node a)))
-    (enum (a) List-Node (null) (cons a (Listof a)))
+    (struct nil () #:type-name Nil)
+    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+    (: mk-nil (∀ (a) (→ (Listof a))))
+    (define (mk-nil) (put (ebox) (values-at 0 (nil))))
+
+    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
 
     (: swap-pair (∀ (a) (∀ (b) (→ a b (⊗ b a)))))
     (define (swap-pair x y) (values y x))
 
     (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
-      (match/enum [eb xs]
-        [(null) (debox eb) acc]
-        [(cons h t) (rev-onto t (cons-put eb h acc))]))
+      (let-values ([(eb v) (take xs)])
+        (match v
+          [(nil) (debox eb) acc]
+          [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
 
     (: sum-list (→ (Listof Int) Int))
     (define (sum-list xs)
-      (match/enum [eb xs]
-        [(null) (debox eb) 0]
-        [(cons h t) (debox eb) (i32+ h (sum-list t))]))
+      (let-values ([(eb v) (take xs)])
+        (match v
+          [(nil) (debox eb) 0]
+          [(cons h t) (debox eb) (i32+ h (sum-list t))])))
 
     (: fin-index (→ 3 Int))
     (define (fin-index t)
@@ -230,8 +238,8 @@
                     [(eb-opt o) (take b-opt)]
                     [() (debox eb-opt)]
                     [(v1) (match/values-at o [(0 n) n] [(1) 0])]
-                    [(xs) (rev-onto (cons 3 (cons 7 (cons 11 ((inst-at null 0 Int)))))
-                                    ((inst-at null 0 Int)))]
+                    [(xs) (rev-onto (mk-cons 3 (mk-cons 7 (mk-cons 11 ((inst-at mk-nil 0 Int)))))
+                                    ((inst-at mk-nil 0 Int)))]
                     [(b-n n2) ((inst-at (inst-at swap-pair 0 Int) 0 (Box Int))
                                (fin-index (values-at 2))
                                (put (ebox) 5))]
@@ -339,12 +347,13 @@
                     [(p2 rx) (point-x p2)]
                     [(p2) (point-set-x p2 7)]
                     [(p2 old-y) (point-swap-y p2 8)]
-                    [(mx my) (match/enum [eb2 p2]
-                               [(point x y)
-                                (let*-values ([(p3) (point-put eb2 (i32+ x 1) (i32+ y 2))]
-                                              [(eb3 t1 t2) (point-take p3)])
-                                  (debox eb3)
-                                  (values t1 t2))])])
+                    [(mx my) (let-values ([(eb2 pv) (take p2)])
+                               (match pv
+                                 [(point x y)
+                                  (let*-values ([(p3) (point-put eb2 (i32+ x 1) (i32+ y 2))]
+                                                [(eb3 t1 t2) (point-take p3)])
+                                    (debox eb3)
+                                    (values t1 t2))]))])
         (debox eb1)
         (values (i32+ px py) (i32+ ox oy) (i32+ fx fy) (i32+ rx (i32+ old-y (i32+ mx my))))))
 
@@ -369,12 +378,13 @@
                     [(osx osy) (point->values old-start)]
                     [(sb e0) (segment-end sb)]
                     [(e0x e0y) (point->values e0)]
-                    [(mt) (match/enum [seb sb]
-                            [(segment _tag st en)
-                             (let*-values ([(sx sy) (point->values st)]
-                                           [(ex ey) (point->values en)])
-                               (debox seb)
-                               (i32+ sx (i32+ sy (i32+ ex ey))))])])
+                    [(mt) (let-values ([(seb sv) (take sb)])
+                            (match sv
+                              [(segment _tag st en)
+                               (let*-values ([(sx sy) (point->values st)]
+                                             [(ex ey) (point->values en)])
+                                 (debox seb)
+                                 (i32+ sx (i32+ sy (i32+ ex ey))))]))])
         (debox neb)
         (debox neb2)
         (i32+ s0x (i32+ s0y (i32+ osx (i32+ osy (i32+ e0x (i32+ e0y mt))))))))
@@ -460,26 +470,23 @@
     (: sum-boxed-point-hygiene (→ (Box Point) i32))
     (define (sum-boxed-point-hygiene p)
       (let ([val 10])
-        (match/box [eb p]
-          [(point x y)
+        (let-values ([(eb pval) (take p)]) (match pval [(point x y)
            (debox eb)
-           (i32+ val (i32+ x y))])))
+           (i32+ val (i32+ x y))]))))
 
     (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
-      (match/box [eb xs]
-        [(nil) (debox eb) acc]
+      (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) acc]
         [(cons h t)
-         (rev-onto t (put eb (values-at 1 (cons h acc))))]))
+         (rev-onto t (put eb (values-at 1 (cons h acc))))])))
 
     (: fold-digits (→ (Listof i32) i32 i32))
     (define (fold-digits xs acc)
-      (match/box [eb xs]
-        [(nil) (debox eb) acc]
+      (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) acc]
         [(cons h t)
          (debox eb)
          (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
-                           (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))]))
+                           (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))])))
 
     (: mk-nil (∀ (a) (→ (Listof a))))
     (define (mk-nil) (put (ebox) (values-at 0 (nil))))
@@ -624,7 +631,7 @@
 (define zst-boxes-diff-program
   '((struct nil () #:type-name Nil)
     (struct pair-nil ([a : Nil] [b : Nil]) #:type-name PairNil)
-    (enum Unit (unit))
+    (struct unit () #:type-name Unit)
     (: id (∀ (t) (→ t t)))
     (define (id x) x)
     (: zst-boxes-probe (→ (⊗ i32 i32 i32)))
@@ -648,14 +655,16 @@
                     [(bt) (id (put (ann (ebox) (EBox (⊗ Nil Nil))) (nil) (nil)))]
                     [(ebt _t1 _t2) (take bt)]
                     [() (debox ebt)]
-                    [(bu) (id (unit))])
-        (match/enum [ebu bu]
-          [(unit)
-           (let ([bu2 (unit-put ebu)])
-             (match/enum [ebu2 bu2]
-               [(unit)
-                (debox ebu2)
-                (values 1 2 3)]))])))))
+                    [(bu) (id (put (ebox) (unit)))])
+        (let-values ([(ebu uv) (take bu)])
+          (match uv
+            [(unit)
+             (let ([bu2 (unit-put ebu)])
+               (let-values ([(ebu2 uv2) (take bu2)])
+                 (match uv2
+                   [(unit)
+                    (debox ebu2)
+                    (values 1 2 3)])))]))))))
 
 (define bool-cond-primitives-diff-program
   '((struct flag-box ([active : Boolean] [payload : i32]) #:type-name FlagBox)
@@ -802,8 +811,7 @@
 
     (: bump-x-match-box (-> (Box Point) (Box Point)))
     (define (bump-x-match-box p)
-      (match/box [eb p]
-        [(point x y) (put eb (point (i32+ x 1) y))]))
+      (let-values ([(eb pval) (take p)]) (match pval [(point x y) (put eb (point (i32+ x 1) y))])))
 
     (: swap-xy (-> (Box Point) (Box Point)))
     (define (swap-xy p)
@@ -887,9 +895,8 @@ SOURCE
 
     (: free-list (→ (Listof i32) i32))
     (define (free-list xs)
-      (match/box [eb xs]
-        [(nil) (debox eb) 0]
-        [(cons h t) (debox eb) (i32+ h (free-list t))]))
+      (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) 0]
+        [(cons h t) (debox eb) (i32+ h (free-list t))])))
 
     (: sum-list (→ (View (Listof i32)) i32))
     (define (sum-list xs)
@@ -979,9 +986,8 @@ SOURCE
 
     (: free-list (→ (Listof i32) i32))
     (define (free-list xs)
-      (match/box [eb xs]
-        [(nil) (debox eb) 0]
-        [(cons h t) (debox eb) (i32+ h (free-list t))]))
+      (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) 0]
+        [(cons h t) (debox eb) (i32+ h (free-list t))])))
 
     (: sum-list (→ (View (Listof i32)) i32))
     (define (sum-list xs)
@@ -1080,19 +1086,6 @@ SOURCE
                   `(("point-match-probe" . ,(eval-ok '(10 20 31 42)))
                     ("pair-match-probe" . ,(eval-ok '(7 31 9 42)))
                     ("node-match-probe" . ,(eval-ok '(77)))))
-    (check-equal? (eval-pre-racket-exports (compile-datums-checked option-program))
-                  `(("option-probe" . ,(eval-ok '(0 13 29)))
-                    ("once-probe" . ,(eval-ok '(41)))))
-    (check-equal? (eval-pre-racket-exports (compile-datums-checked snapshot-program))
-                  `(("tags-probe" . ,(eval-ok '(1 2 3 77)))
-                    ("rewrite-probe" . ,(eval-ok '(11 12 81 82)))
-                    ("recycle-probe" . ,(eval-ok '(21 22 31 32)))))
-    (check-equal? (eval-pre-racket-exports (compile-datums-checked tagless-program))
-                  `(("tagless-snapshot" . ,(eval-ok '(112 201 37 51)))
-                    ("tagless-unit-probe" . ,(eval-ok '(23)))))
-    (check-equal? (eval-pre-racket-exports (compile-datums-checked list-program))
-                  `(("reverse-probe" . ,(eval-ok '(9 5 2 7)))
-                    ("mixed-probe" . ,(eval-ok '(41 43 47 97)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked sum-diff-program))
                   `(("sum-probe" . ,(eval-ok '(10 20 13 7 105 41)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked generalized-box-diff-program))
@@ -1171,7 +1164,7 @@ SOURCE
                                 ,(expression '(const 7) #f))
                    #f)
                   #f))
-    (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export leak-mod 'leak) (eval-trap 'leak))
 
     ;; 4. Dynamic ownership oracle detects double-debox in a synthetic unchecked module.
@@ -1193,7 +1186,7 @@ SOURCE
                                   #f))
                    #f)
                   #f))
-    (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export dbl-free-mod 'double-free) (eval-trap 'ownership))
 
     ;; 5. Retired handle after full → empty → full cycle must still trap 'ownership.
@@ -1233,7 +1226,7 @@ SOURCE
                    #f)
                   #f))
     (define retired-cycle-mod
-      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
+      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export retired-cycle-mod 'retired-cycle) (eval-trap 'ownership))
 
     ;; 6. Retired handle after peek (same handle kind) must also trap 'ownership.
@@ -1264,7 +1257,7 @@ SOURCE
                    #f)
                   #f))
     (define retired-peek-mod
-      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
+      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export retired-peek-mod 'retired-peek) (eval-trap 'ownership))
 
     ;; 7. Direct 0-arm match/values-at traps with 'unreachable.
@@ -1273,7 +1266,7 @@ SOURCE
                   '(∀ () (→ (⊕ (⊗)) (⊕ (⊗ i32))))
                   (expression `(match/values-at ,(expression '(values ()) #f) ()) #f)
                   #f))
-    (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export absurd-mod 'hit-absurd) (eval-trap 'unreachable)))
 
   (test-case "eval-pre-racket-export enforces monomorphic i32-only host-export contract"
@@ -1314,10 +1307,6 @@ SOURCE
              (cons "copy-kind-program" (compile-datums-checked copy-kind-program))
              (cons "structure-program" (compile-datums-checked structure-program))
              (cons "struct-match-program" (compile-datums-checked struct-match-program))
-             (cons "option-program" (compile-datums-checked option-program))
-             (cons "snapshot-program" (compile-datums-checked snapshot-program))
-             (cons "tagless-program" (compile-datums-checked tagless-program))
-             (cons "list-program" (compile-datums-checked list-program))
              (cons "sum-diff-program" (compile-datums-checked sum-diff-program))
              (cons "generalized-box-diff-program" (compile-datums-checked generalized-box-diff-program))
              (cons "alias-fin-diff-program" (compile-datums-checked alias-fin-diff-program))
@@ -1408,45 +1397,20 @@ SOURCE
                 (debox eb)
                 y)))))
        ;; Mutate point-y's byte offset from 4 to 0 while keeping declaration field-index = 1.
-       (match-define (checked-module defs ops variants results dead resolved-matches) checked)
-       (match-define (nominal-operation scheme action storage _offset tag field-index vname fslots)
+       (match-define (checked-module defs ops results dead resolved-matches) checked)
+       (match-define (nominal-operation scheme action storage _offset field-index vname fslots)
          (hash-ref ops 'point-y))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'point-y
-                   (nominal-operation scheme action storage 0 tag field-index vname fslots)))
-       (define mutated-checked (checked-module defs mutated-ops variants results dead resolved-matches))
+                   (nominal-operation scheme action storage 0 field-index vname fslots)))
+       (define mutated-checked (checked-module defs mutated-ops results dead resolved-matches))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)
          (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
        (check-false agree?)
        (check-equal? a-res `(("read-y" . ,(eval-ok '(42)))))
        (check-equal? c-res `(("read-y" . ,(eval-ok '(11))))))
-
-     (test-case "A ↔ C differential harness catches a deliberate enum tag mutation"
-       (define checked
-         (compile-datums-checked
-          '((enum Choice (first i32) (second i32))
-            (: probe (→ i32))
-            (define (probe)
-              (match/enum [eb (first 42)]
-                [(first x) (debox eb) x]
-                [(second y) (debox eb) 11])))))
-       ;; Mutate first's physical Wasm tag from 0 to 1 while keeping declaration variant-name = 'first.
-       (match-define (checked-module defs ops variants results dead resolved-matches) checked)
-       (match-define (nominal-operation scheme action storage offset _tag field-index vname fslots)
-         (hash-ref ops 'first))
-       (define mutated-ops
-         (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
-                   'first
-                   (nominal-operation scheme action storage offset 1 field-index vname fslots)))
-       (define mutated-checked (checked-module defs mutated-ops variants results dead resolved-matches))
-       (define mutated-mod (lower-to-wasm mutated-checked))
-       (define-values (agree? a-res c-res)
-         (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
-       (check-false agree?)
-       (check-equal? a-res `(("probe" . ,(eval-ok '(42)))))
-       (check-equal? c-res `(("probe" . ,(eval-ok '(11))))))
 
      (test-case "Path C handles parenthesized export names and single-export fallback for older WABT"
        (define paren-checked

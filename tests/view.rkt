@@ -36,9 +36,10 @@
 
     (: free-list (→ (Listof i32) i32))
     (define (free-list xs)
-      (match/box [eb xs]
-        [(nil) (debox eb) 0]
-        [(cons h t) (debox eb) (i32+ h (free-list t))]))
+      (let-values ([(eb v) (take xs)])
+        (match v
+          [(nil) (debox eb) 0]
+          [(cons h t) (debox eb) (i32+ h (free-list t))])))
 
     (: sum-list (→ (View (Listof i32)) i32))
     (define (sum-list xs)
@@ -494,7 +495,7 @@
                     (let-values ([(eb v) (take x)])
                       (let-values ([() (debox eb)]) (i32+ r v))))))))))))
 
-  (test-case "Rejects box-ref on owned Box, EBox, (View (EBox U)), and legacy enum box"
+  (test-case "Rejects box-ref on owned Box, EBox, and (View (EBox U))"
     (check-rejected
      '((: bad (→ (Box i32) i32))
        (define (bad b) (box-ref b)))
@@ -506,12 +507,7 @@
     (check-rejected
      '((: bad (→ (View (Empty-Boxof i32)) i32))
        (define (bad veb) (box-ref veb)))
-     #rx"cannot dereference View of Empty-Boxof")
-    (check-rejected
-     '((enum color (red) (blue))
-       (: bad (→ (View (Box color)) i32))
-       (define (bad vc) (let ([_ (box-ref vc)]) 0)))
-     #rx"legacy enum boxes are not supported"))
+     #rx"cannot dereference View of Empty-Boxof"))
 
   (test-case "Rejects using abstract (View a) (a : Word) as owned a"
     (check-rejected

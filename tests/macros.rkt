@@ -1,6 +1,8 @@
 #lang racket/base
 
-(require racket/port
+(require racket/match
+         racket/port
+         "../private/wasm-ir.rkt"
          racket/runtime-path
          racket/string
          rackunit
@@ -17,6 +19,14 @@
   (unless (equal? (string-trim first-line) "#lang pre-racket")
     (raise-argument-error 'compile-pre-racket-source "#lang pre-racket header" first-line))
   (compile-pre-racket (port->list (λ (p) (read-syntax source-name p)) in)))
+
+(define (compile-pre-racket-source-wasm source [source-name 'macro-example])
+  (define in (open-input-string source))
+  (port-count-lines! in)
+  (define first-line (read-line in))
+  (unless (equal? (string-trim first-line) "#lang pre-racket")
+    (raise-argument-error 'compile-pre-racket-source-wasm "#lang pre-racket header" first-line))
+  (compile-pre-racket-wasm (port->list (λ (p) (read-syntax source-name p)) in)))
 
 (module+ test
   (test-case "Built-in prelude macros handle linear resources and multi-expression bodies"
@@ -217,7 +227,7 @@ SOURCE
      5 2 #rx"unused linear binding: eb"))
 
   (test-case "Reserved macro names and malformed define-syntax forms are rejected"
-    (for ([name (in-list '(if cond not and or void let begin ebox match match/box match-let* match-let*-values define-syntax define-syntax-rule))])
+    (for ([name (in-list '(if cond not and or void let begin ebox match match-let* match-let*-values define-syntax define-syntax-rule))])
       (check-exn
        (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"reserved macro name" (exn-message e))))
        (λ ()
@@ -354,12 +364,18 @@ SOURCE
     (check-regexp-match #rx"probe" wat)
     (check-regexp-match #rx"br_table" wat))
 
-  (test-case "Prelude match/box stays hygienic when caller binds val in outer scope, eb, or pattern"
-    (define wat
-      (compile-pre-racket-source
-       #<<SOURCE
+  (test-case "User-defined 2-line define-syntax-rule match/box stays hygienic and triggers asymmetric-sum fusion"
+    (define src
+      #<<SOURCE
 #lang pre-racket
+(define-syntax-rule (match/box [eb expr] [pat body1 body ...] ...)
+  (let-values ([(eb val) (take expr)])
+    (match val [pat body1 body ...] ...)))
+
 (struct point ([x : i32] [y : i32]) #:type-name Point)
+(struct empty () #:type-name Empty)
+(struct quad ([a : i32] [b : i32] [c : i32] [d : i32]) #:type-name Quad)
+(define-type Asym (Box (⊕ Empty Quad)))
 
 (: outer-val (→ (Box Point) i32))
 (define (outer-val p)
@@ -377,14 +393,39 @@ SOURCE
   (match/box [eb p]
     [(point val y) (debox eb) (i32+ val y)]))
 
+;; $f3: asymmetric sum via user-defined match/box -> must fuse to 1 tag + 0 Empty + 4 Quad = 5 loads, 0 stores.
+(: sum-asym (→ Asym i32))
+(define (sum-asym x)
+  (match/box [eb x]
+    [(empty) (debox eb) 0]
+    [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+
 (: probe (→ i32))
 (define (probe)
-  (i32+ (outer-val (put (ebox) (point 1 2)))
-     (i32+ (eb-named-val (put (ebox) (point 3 4)))
-        (pat-named-val (put (ebox) (point 5 6))))))
+  (i32+ (i32+ (outer-val (put (ebox) (point 1 2)))
+              (i32+ (eb-named-val (put (ebox) (point 3 4)))
+                    (pat-named-val (put (ebox) (point 5 6)))))
+        (sum-asym (put (ebox) (values-at 1 (quad 1 2 3 4))))))
 SOURCE
-       ))
-    (check-regexp-match #rx"probe" wat))
+      )
+    (define wat (compile-pre-racket-source src))
+    (check-regexp-match #rx"probe" wat)
+    (check-regexp-match #rx"br_table" wat)
+    (define mod (compile-pre-racket-source-wasm src))
+    (define (count-ops instrs op)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(,head ,_ ...) #:when (eq? head op) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...)) (+ (count-ops t op) (count-ops e op))]
+          [`(if ,_ ... (then ,t ...)) (count-ops t op)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(block ,_ ,body ...) (count-ops body op)]
+          [_ 0])))
+    (define sum-asym-body
+      (wasm-func-body
+       (findf (λ (f) (eq? (wasm-func-id f) '$f3)) (wasm-module-functions mod))))
+    (check-equal? (count-ops sum-asym-body 'i32.load) 5)
+    (check-equal? (count-ops sum-asym-body 'i32.store) 0))
 
   (test-case "Hygienic macros wrapping match-let* and match-let*-values preserve hygiene"
     (define wat

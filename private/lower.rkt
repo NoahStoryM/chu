@@ -139,7 +139,7 @@
 (define (lower-to-wasm checked)
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
-  (match-define (checked-module definitions operations match-variants results dead resolved-matches) checked)
+  (match-define (checked-module definitions operations results dead resolved-matches) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
@@ -149,7 +149,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations match-variants results dead resolved-matches allocator-call)))
+      (lower-function def names operations results dead resolved-matches allocator-call)))
   ;; Automatic Wasm host exports are restricted to monomorphic scalar (i32) signatures.
   ;; Export names are stored as raw Racket strings; WAT serialization handles escaping.
   (define exports
@@ -166,7 +166,7 @@
   (define all-functions (append bucket-funcs functions))
   (wasm-module (wasm-memory 1 1) all-globals all-functions exports))
 
-(define (lower-function def names operations match-variants results dead resolved-matches allocator-call)
+(define (lower-function def names operations results dead resolved-matches allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names (map car type-bindings))
@@ -232,7 +232,7 @@
                (or (eq? callee 'void)
                    (and (assq callee scalar-ops) #t)
                    (match (hash-ref operations callee #f)
-                     [(nominal-operation _ action _ _ _ _ _ _) (memq action '(pack unpack))]
+                     [(nominal-operation _ action _ _ _ _ _) (memq action '(pack unpack))]
                      [_ #f])))]
          [_ #f]))))
 
@@ -266,9 +266,6 @@
          (or (walk rhs) (walk body))]
         [`(if ,t ,y ,n)
          (or (walk t) (walk y) (walk n))]
-        [`(match/enum ,_ ,scrut ,arms)
-         (or (walk scrut)
-             (ormap (λ (a) (walk (match-arm-body a))) arms))]
         [(or `(match/values-at ,scrut ,arms) `(match/values ,scrut ,arms))
          (or (walk scrut)
              (ormap (λ (a) (walk (variant-arm-body a))) arms))]
@@ -409,7 +406,7 @@
           (map (λ (loc) (cons 'var loc)) (hash-ref env binder))]
          [(or `(call ,c ,inner-args) `(inst-call ,c ,_ ,inner-args))
           #:when (match (hash-ref operations c #f)
-                   [(nominal-operation _ 'pack _ _ _ _ _ _) #t]
+                   [(nominal-operation _ 'pack _ _ _ _ _) #t]
                    [_ #f])
           (flatten-slot-items inner-args env)]
          [_ (list (cons 'expr e))]))
@@ -432,7 +429,7 @@
     (match (expression-form rhs)
       [(or `(call ,callee (,box-arg)) `(inst-call ,callee ,_ (,box-arg)))
        (match (hash-ref operations callee #f)
-         [(nominal-operation _ 'take storage _ #f _ _ _)
+         [(nominal-operation _ 'take storage _ _ _ _)
           (define offs (layout-offsets storage))
           (if (null? offs) (values #f #f) (values box-arg offs))]
          [#f
@@ -449,7 +446,7 @@
   (define (try-lower-elided-put callee expr args env facts)
     (define offsets
       (match (hash-ref operations callee #f)
-        [(nominal-operation _ 'put storage _ #f _ _ _)
+        [(nominal-operation _ 'put storage _ _ _ _)
          (define offs (layout-offsets storage))
          (and (not (null? offs)) offs)]
         [#f
@@ -601,7 +598,6 @@
                 (if ,@(result-clause expr-types type-names)
                     (then ,@yes-code)
                     (else ,@no-code))))])]
-      [`(match/enum ,ebox-binder ,scrutinee ,arms) (lower-match expr ebox-binder scrutinee arms env facts)]
       [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
        (lower-match-variant expr scrutinee (hash-ref resolved-matches expr arms) env facts)]
       [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
@@ -619,65 +615,6 @@
           `((local.tee ,ptr)
             ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
                           offsets)))))
-
-  (define (lower-match expr ebox-binder scrutinee arms env facts)
-    (define scrutinee-code (lower scrutinee env facts))
-    (if (dead-expr? scrutinee)
-        scrutinee-code
-        (let ()
-          (define ptr (new-local!))
-          (match-define `((Box ,nominal-type)) (hash-ref results scrutinee))
-          (define head (car nominal-type))
-          (define alternatives (hash-ref match-variants head))
-          (define first-alternative (car alternatives))
-          (define tag (and (variant-tag first-alternative) (new-local!)))
-          (define match-env (hash-set env ebox-binder (list ptr)))
-          (define (lower-arm arm alternative)
-            (match-define (match-arm _ fields body _) arm)
-            (define-values (offsets field-groups)
-              (cond
-                [tag
-                 (define offs (variant-field-offsets (length (variant-fields alternative))))
-                 (values offs (map (λ (_) (list (new-local!))) offs))]
-                [(nominal-struct-head? head)
-                 (define field-types (nominal-instantiated-fields head (cdr nominal-type)))
-                 (define groups
-                   (for/list ([ftype (in-list field-types)])
-                     (new-locals! (type-slots ftype type-names))))
-                 (values (layout-offsets (nominal-layout head)) groups)]
-                [else
-                 (define offs (layout-offsets (nominal-layout head)))
-                 (values offs (map (λ (_) (list (new-local!))) offs))]))
-            (define branch-env
-              (for/fold ([env match-env]) ([field (in-list fields)]
-                                           [group (in-list field-groups)])
-                (hash-set env field group)))
-            (define flat-locals (append* field-groups))
-            (define arm-facts
-              (if (and (not tag) (not (null? offsets)))
-                  (hash-set (retain-facts facts scrutinee)
-                            ptr (list->vector flat-locals))
-                  (hasheq)))
-            ;; Snapshot active fields before the branch can recycle the empty box.
-            (define loads
-              (append* (for/list ([offset (in-list offsets)]
-                                  [local (in-list flat-locals)])
-                         `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,local)))))
-            (append loads (lower body branch-env arm-facts)))
-          (define expr-types (hash-ref results expr))
-          (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
-          (cond
-            [tag
-             (define result (if dead-result? '() (result-clause expr-types type-names)))
-             (define dispatch
-               (for/fold ([otherwise '((unreachable))]) ([arm (in-list (reverse arms))])
-                 (define alternative (variant-ref alternatives (match-arm-name arm)))
-                 `((local.get ,tag) (i32.const ,(variant-tag alternative)) (i32.eq)
-                   (if ,@result (then ,@(lower-arm arm alternative)) (else ,@otherwise)))))
-             `(,@scrutinee-code (local.tee ,ptr) (i32.load offset=0) (local.set ,tag) ,@dispatch
-               ,@(if dead-result? '((unreachable)) '()))]
-            [else
-             `(,@scrutinee-code (local.set ,ptr) ,@(lower-arm (car arms) first-alternative))]))))
 
   (define (lower-match-variant expr scrutinee arms env facts)
     (define scrutinee-types (hash-ref results scrutinee))
@@ -782,16 +719,15 @@
               (bind-pattern-locals pat group ft env)))
           (append scrutinee-code (local-sets (append* groups)) (lower body arm-env arm-facts))])]))
 
-  (define (store-fields offsets allocation [tag #f])
+  (define (store-fields offsets allocation)
     (cond
-      [(and (null? offsets) (not tag) (null? allocation)) '()]
+      [(and (null? offsets) (null? allocation)) '()]
       [else
        (define values (map (λ (_) (new-local!)) offsets))
        (define ptr (new-local!))
        `(,@(local-sets values)
          ,@allocation
          (local.set ,ptr)
-         ,@(if tag `((local.get ,ptr) (i32.const ,tag) (i32.store offset=0)) '())
          ,@(append*
             (for/list ([offset (in-list offsets)] [value (in-list values)])
               `((local.get ,ptr) (local.get ,value) ,(memory-instruction 'i32.store offset))))
@@ -881,19 +817,11 @@
 
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
-      [(nominal-operation _ action storage offset tag _field-index _variant-name field-slots)
-       (define offsets
-         (if tag
-             (variant-field-offsets (- (length args) (if (eq? action 'put) 1 0)))
-             (layout-offsets storage)))
+      [(nominal-operation _ action storage offset _field-index _variant-name field-slots)
+       (define offsets (layout-offsets storage))
        (case action
          [(pack unpack) '()]
-         [(construct)
-          (define size (layout-size storage))
-          (if (zero? size)
-              '((i32.const 1))
-              (store-fields offsets (list (allocator-call 'alloc size)) tag))]
-         [(put) (store-fields offsets '() tag)]
+         [(put) (store-fields offsets '())]
          [(take) (load-fields offsets)]
          [(read) (load-fields (field-slot-offsets offset field-slots))]
          [(swap) (update-field-slots (field-slot-offsets offset field-slots) #t)]

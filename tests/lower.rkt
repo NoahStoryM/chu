@@ -87,16 +87,18 @@
          (define (bump-x-struct p)
            (let-values ([(eb x y) (point-take p)])
              (point-put eb (i32+ x 1) y)))
-         ;; $f2: 2-field match/box -> put changing only x -> 1 load, 1 store
-         (: bump-x-match-box (-> (Box Point) (Box Point)))
-         (define (bump-x-match-box p)
-           (match/box [eb p]
-             [(point x y) (put eb (point (i32+ x 1) y))]))
-         ;; $f3: 2-field match/enum -> point-put unchanged -> 0 load, 0 store
-         (: roundtrip-match-enum (-> (Box Point) (Box Point)))
-         (define (roundtrip-match-enum p)
-           (match/enum [eb p]
-             [(point x y) (point-put eb x y)]))
+         ;; $f2: 2-field take+match -> put changing only x -> 1 load, 1 store
+         (: bump-x-take-match (-> (Box Point) (Box Point)))
+         (define (bump-x-take-match p)
+           (let-values ([(eb v) (take p)])
+             (match v
+               [(point x y) (put eb (point (i32+ x 1) y))])))
+         ;; $f3: 2-field take+match -> point-put unchanged -> 0 load, 0 store
+         (: roundtrip-take-match (-> (Box Point) (Box Point)))
+         (define (roundtrip-take-match p)
+           (let-values ([(eb v) (take p)])
+             (match v
+               [(point x y) (point-put eb x y)])))
          ;; $f4: negative — swapping two fields must keep 2 loads and 2 stores
          (: swap-xy (-> (Box Point) (Box Point)))
          (define (swap-xy p)
@@ -171,7 +173,7 @@
     (check-equal? (count-ops (func-body-by-id mod '$f0) 'i32.store) 0)
     (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.store) 0))
 
-  (test-case "Asymmetric-sum fusion loads only tag + active arm slots and matches legacy enum"
+  (test-case "Asymmetric-sum fusion loads only tag + active arm slots"
     (define (count-ops instrs op)
       (for/sum ([ins (in-list instrs)])
         (match ins
@@ -208,14 +210,12 @@
        '((struct empty () #:type-name Empty)
          (struct quad ([a : i32] [b : i32] [c : i32] [d : i32]) #:type-name Quad)
          (define-type Asym (Box (⊕ Empty Quad)))
-         (enum AsymEnum (e-empty) (e-quad i32 i32 i32 i32))
 
-         ;; $f0: fused match/box on asymmetric sum (0-slot Empty vs 4-slot Quad)
+         ;; $f0: fused take+match on asymmetric sum (0-slot Empty vs 4-slot Quad)
          (: sum-asym-box (→ Asym i32))
          (define (sum-asym-box x)
-           (match/box [eb x]
-             [(empty) (debox eb) 0]
-             [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+           (let-values ([(eb val) (take x)]) (match val [(empty) (debox eb) 0]
+             [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
          ;; $f1: fused (match (box-ref v) ...) on asymmetric View sum
          (: sum-asym-view-direct (→ (View Asym) i32))
@@ -232,34 +232,27 @@
                [(empty) 0]
                [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))])))
 
-         ;; $f3: legacy match/enum baseline on identical 0-slot vs 4-slot sum
-         (: sum-asym-enum (→ (Box AsymEnum) i32))
-         (define (sum-asym-enum x)
-           (match/enum [eb x]
-             [(e-empty) (debox eb) 0]
-             [(e-quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
-
-         ;; $f4: sparse 0-arm (Box (⊕ 0 Empty Quad)) still fuses and routes tag 0 to unreachable
+         ;; $f3: sparse 0-arm (Box (⊕ 0 Empty Quad)) still fuses and routes tag 0 to unreachable
          (: sum-asym-sparse (→ (Box (⊕ 0 Empty Quad)) i32))
          (define (sum-asym-sparse x)
-           (match/box [eb x]
-             [(empty) (debox eb) 0]
-             [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+           (let-values ([(eb val) (take x)])
+             (match val
+               [(empty) (debox eb) 0]
+               [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
-         ;; $f5: tag-only discrimination (neither arm reads payload -> 1 load total)
+         ;; $f4: tag-only discrimination (neither arm reads payload -> 1 load total)
          (: is-quad-box (→ Asym i32))
          (define (is-quad-box x)
-           (match/box [eb x]
-             [(empty) (debox eb) 0]
-             [(quad _a _b _c _d) (debox eb) 1])))))
+           (let-values ([(eb val) (take x)])
+             (match val
+               [(empty) (debox eb) 0]
+               [(quad _a _b _c _d) (debox eb) 1]))))))
 
-    ;; Total loads: 1 tag + 0 (Empty) + 4 (Quad) = 5, matching legacy enum.
-    (define enum-loads (count-ops (func-body-by-id mod '$f3) 'i32.load))
-    (check-equal? enum-loads 5)
-    (for ([fid (in-list '($f0 $f1 $f2 $f4))])
+    ;; Total loads: 1 tag + 0 (Empty) + 4 (Quad) = 5.
+    (for ([fid (in-list '($f0 $f1 $f2 $f3))])
       (define body (func-body-by-id mod fid))
-      (check-equal? (count-ops body 'i32.load) enum-loads
-                    (format "~a should match legacy enum load count" fid))
+      (check-equal? (count-ops body 'i32.load) 5
+                    (format "~a should emit 1 tag + 4 Quad = 5 loads" fid))
       (check-equal? (count-ops body 'i32.store) 0
                     (format "~a should emit zero stores" fid))
       ;; Verify per-arm loads: Empty arm has 0 payload loads, Quad arm has 4 payload loads.
@@ -270,9 +263,9 @@
       (check-equal? (count-ops (second arm-bodies) 'i32.load) 4
                     (format "~a Quad arm must emit 4 payload loads" fid)))
     ;; Tag-only match loads only the tag word (1 load total).
-    (check-equal? (count-ops (func-body-by-id mod '$f5) 'i32.load) 1))
+    (check-equal? (count-ops (func-body-by-id mod '$f4) 'i32.load) 1))
 
-  (test-case "TLV decoder Box (⊕ ...) matches legacy enum on load/store/allocator counts; View emits 0 stores"
+  (test-case "TLV decoder Box (⊕ ...) emits exact load/store/allocator counts; View emits 0 stores"
     (define (count-ops instrs op)
       (for/sum ([ins (in-list instrs)])
         (match ins
@@ -299,24 +292,16 @@
        (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod))))
 
     (define box-mod (compile-datums-wasm tlv-box-program))
-    (define enum-mod (compile-datums-wasm tlv-enum-program))
 
-    ;; $f0 = decode-payload, $f1 = decode-records in both modules.
+    ;; $f0 = decode-payload, $f1 = decode-records.
     (for ([fid (in-list '($f0 $f1))]
           [expected-loads (in-list '(3 5))]
           [expected-frees (in-list '(2 4))])
       (define box-body (func-body-by-id box-mod fid))
-      (define enum-body (func-body-by-id enum-mod fid))
       (check-equal? (count-ops box-body 'i32.load) expected-loads)
-      (check-equal? (count-ops box-body 'i32.load) (count-ops enum-body 'i32.load))
       (check-equal? (count-ops box-body 'i32.store) 0)
-      (check-equal? (count-ops box-body 'i32.store) (count-ops enum-body 'i32.store))
       (check-equal? (count-allocator-calls box-body #rx"^\\$free-") expected-frees)
-      (check-equal? (count-allocator-calls box-body #rx"^\\$free-")
-                    (count-allocator-calls enum-body #rx"^\\$free-"))
-      (check-equal? (count-allocator-calls box-body #rx"^\\$alloc-") 0)
-      (check-equal? (count-allocator-calls box-body #rx"^\\$alloc-")
-                    (count-allocator-calls enum-body #rx"^\\$alloc-")))
+      (check-equal? (count-allocator-calls box-body #rx"^\\$alloc-") 0))
 
     ;; $f3 = decode-payload-view, $f4 = decode-records-view: 0 stores, 0 alloc/free, exact same loads.
     (for ([fid (in-list '($f3 $f4))]

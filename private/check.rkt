@@ -11,7 +11,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations match-variants results dead resolved-matches) #:transparent)
+(struct checked-module (definitions operations results dead resolved-matches) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -49,7 +49,7 @@
 
 (define (check-module parsed #:tier [tier (current-pre-racket-tier)])
   (parameterize ([current-pre-racket-tier tier])
-  (match-define (program definitions operations match-variants) parsed)
+  (match-define (program definitions operations) parsed)
   (define builtin-schemes
     (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
       (hash-set schemes name (nominal-operation-scheme op))))
@@ -63,11 +63,11 @@
   (define dead (make-hasheq))
   (define resolved-matches (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations match-variants results dead resolved-matches))
-    (check-linearity def inputs match-variants results resolved-matches))
-  (checked-module definitions operations match-variants results dead resolved-matches)))
+    (define inputs (check-types def schemes operations results dead resolved-matches))
+    (check-linearity def inputs results resolved-matches))
+  (checked-module definitions operations results dead resolved-matches)))
 
-(define (check-types def schemes operations match-variants results dead resolved-matches)
+(define (check-types def schemes operations results dead resolved-matches)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
@@ -284,7 +284,7 @@
     (define type (resolve payload))
     (unless (stack-type? type)
       (raise-syntax-error 'pre-racket
-                          (format "box-ref: unsupported box payload ~s (legacy enum boxes are not supported)"
+                          (format "box-ref: unsupported box payload ~s"
                                   (type-datum type))
                           source)))
 
@@ -302,54 +302,6 @@
       (raise-syntax-error 'pre-racket
                           (format "~a: type parameter requires a Copy type, got ~s" callee (type-datum type))
                           source)))
-
-  (define (infer-match expr ebox-binder scrutinee type arms env source expected reachable?)
-    (if (or (eq? type 'dead) (dead-expr? scrutinee))
-        (begin (hash-set! dead expr #t) 'dead)
-        (let ()
-    (define checked-type (resolve type))
-    (define-values (object alternatives)
-      (match checked-type
-        [`(Box ,(and object (cons head _))) #:when (hash-has-key? match-variants head)
-         (values object (hash-ref match-variants head))]
-        [_ (raise-syntax-error 'pre-racket (format "match/enum requires a Box of an enum or struct, got ~s"
-                                          (type-datum checked-type)) source)]))
-    (define seen (mutable-seteq))
-    (define inputs
-      (for/list ([arm (in-list arms)])
-        (match-define (match-arm name binders _ arm-source) arm)
-        (define alternative (variant-ref alternatives name))
-        (unless alternative
-          (raise-syntax-error 'pre-racket (format "variant ~a does not belong to ~a" name (nominal-name (car object)))
-                              arm-source))
-        (when (set-member? seen name)
-          (raise-syntax-error 'pre-racket (format "duplicate match/enum variant: ~a" name) arm-source))
-        (set-add! seen name)
-        (define types (variant-field-types object alternative))
-        (unless (= (length types) (length binders))
-          (raise-syntax-error 'pre-racket (format "variant ~a requires ~a field binding(s)"
-                                           name (length types)) arm-source))
-        types))
-    (define missing
-      (for/list ([alternative (in-list alternatives)] #:unless (set-member? seen (variant-name alternative)))
-        (symbol->string (variant-name alternative))))
-    (unless (null? missing)
-      (raise-syntax-error 'pre-racket (format "non-exhaustive match/enum; missing variants: ~a" (string-join missing ", "))
-                          source))
-    (define match-env (hash-set env ebox-binder `(EBox ,object)))
-    (define merged
-      (for/fold ([branch-expected #f]) ([arm (in-list arms)] [types (in-list inputs)])
-        (define branch-env
-          (for/fold ([env match-env]) ([binder (in-list (match-arm-binders arm))] [type (in-list types)])
-            (hash-set env binder type)))
-        (define arm-body (match-arm-body arm))
-        (define target (combine-expected branch-expected expected))
-        (define actual (infer arm-body branch-env target reachable?))
-        (define actual-live (if (dead-expr? arm-body) 'dead actual))
-        (merge-branch-types branch-expected actual-live (match-arm-source arm) "match/enum branch result")))
-    (when (or (not merged) (eq? merged 'dead))
-      (hash-set! dead expr #t))
-    (or merged 'dead))))
 
   (define (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? [tagged? #t])
     (define form-name (if tagged? "match/values-at" "match/values"))
@@ -803,9 +755,6 @@
             (when (and (dead-expr? yes) (dead-expr? no))
               (hash-set! dead expr #t))
             (merge-branch-types yes-live no-live source "if branch result")])]
-        [`(match/enum ,ebox-binder ,scrutinee ,arms)
-         (define scrutinee-type (infer-single scrutinee "match/enum scrutinee" #f reachable?))
-         (infer-match expr ebox-binder scrutinee scrutinee-type arms env source expected reachable?)]
         [`(match/values-at ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable?))
          (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? #t)]
@@ -1063,12 +1012,6 @@
           (match (expression-form expr)
             [(or `(call ebox ()) `(inst-call ebox ,_ ()))
              "ebox: cannot infer the element type and its static layout; use (ann (ebox) (EBox T))"]
-            [(or `(call ,name ()) `(inst-call ,name ,_ ()))
-             #:when (let ([op (hash-ref operations name #f)])
-                      (and op (eq? (nominal-operation-action op) 'construct)))
-             (match-define `((Box (,head ,args ...))) types)
-             (format "~a: cannot infer enum type arguments; use an annotation such as ~s"
-                     name `(ann (,name) (Box (,(nominal-name head) ,@(make-list (length args) 'i32)))))]
             [(or `(call ,name ,_) `(inst-call ,name ,_ ,_)) (format "~a: cannot infer the result type" name)]
             [_ "cannot infer the expression type"]))
         (raise-syntax-error 'pre-racket message (expression-source expr)))
@@ -1107,7 +1050,7 @@
                                source))])))
   inputs)
 
-(define (check-linearity def inputs match-variants results resolved-matches)
+(define (check-linearity def inputs results resolved-matches)
   (define (dead? state) (eq? state 'dead))
   (define linear-binders (mutable-seteq))
 
@@ -1190,24 +1133,6 @@
                             (show-bindings (set-subtract after-no after-yes))
                             (show-bindings (set-subtract after-yes after-no)))
                     source)])])]
-            [`(match/enum ,ebox-binder ,scrutinee ,arms)
-             (define after-scrutinee (use scrutinee state))
-             (cond
-               [(dead? after-scrutinee) 'dead]
-               [else
-                (match-define `((Box ,object)) (hash-ref results scrutinee))
-                (define alternatives (hash-ref match-variants (car object)))
-                (define arm-states
-                  (for/list ([arm (in-list arms)])
-                    (match-define (match-arm name binders body arm-source) arm)
-                    (define branch-binders (cons ebox-binder binders))
-                    (define branch-types
-                      (cons `(EBox ,object) (variant-field-types object (variant-ref alternatives name))))
-                    (define after-body (use body (available-add after-scrutinee branch-binders branch-types)))
-                    (unless (dead? after-body)
-                      (check-exit after-body branch-binders))
-                    (cons after-body arm-source)))
-                (merge-arms arm-states "match/enum branches consume different outer linear bindings")])]
             [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
              (define after-scrutinee (use scrutinee state))
              (define resolved-arms (hash-ref resolved-matches expr arms))

@@ -194,30 +194,35 @@
 
     (: point-match-probe (→ (⊗ i32 i32 i32 i32)))
     (define (point-match-probe)
-      (match/enum [eb (put (ebox) (point 10 20))]
-        [(point x y)
-         (match/enum [eb (point-put eb 31 42)]
-           [(point new-x new-y)
-            (debox eb)
-            (values x y new-x new-y)])]))
+      (let-values ([(eb v) (take (put (ebox) (point 10 20)))])
+        (match v
+          [(point x y)
+           (let-values ([(eb2 v2) (take (point-put eb 31 42))])
+             (match v2
+               [(point new-x new-y)
+                (debox eb2)
+                (values x y new-x new-y)]))])))
 
     (: flip-fields (∀ (a b) (→ (Box (Pair a b)) (⊗ (EBox (Pair a b)) b a))))
     (define (flip-fields p)
-      (match/enum [eb p] [(pair x y) (values eb y x)]))
+      (let-values ([(eb v) (take p)])
+        (match v [(pair x y) (values eb y x)])))
 
     (: pair-match-probe (→ (⊗ i32 i32 i32 i32)))
     (define (pair-match-probe)
-      (match/enum [eb (put (ebox) (pair 7 (box 31)))]
-        [(pair n old)
-         (debox eb)
-         (let*-values ([(eb new new-n) (flip-fields (pair-put (ebox) 9 (box 42)))])
+      (let-values ([(eb v) (take (put (ebox) (pair 7 (box 31))))])
+        (match v
+          [(pair n old)
            (debox eb)
-           (values n (unbox old) new-n (unbox new)))]))
+           (let*-values ([(eb2 new new-n) (flip-fields (pair-put (ebox) 9 (box 42)))])
+             (debox eb2)
+             (values n (unbox old) new-n (unbox new)))])))
 
     (: node-match-probe (→ i32))
     (define (node-match-probe)
-      (match/enum [eb (put (ebox) (node 77 (ebox)))]
-        [(node value next)
-         (debox next)
-         (debox eb)
-         value]))))
+      (let-values ([(eb v) (take (put (ebox) (node 77 (ebox))))])
+        (match v
+          [(node value next)
+           (debox next)
+           (debox eb)
+           value])))))

@@ -439,9 +439,11 @@ side-effecting expressions.
 
 `ebox` and `debox` accept any valid heap object with a statically known layout:
 Word types, `1` / `Void`, `(⊗ ...)` / `(Values ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
-bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`),
+bytes: tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...` when multiple
+arms are inhabited, or tag-elided payload-only slots when exactly one arm is inhabited),
 and nominal structures. Zero-slot payloads (`1` / `Void`, 0-slot nominal
-`struct`s such as `Nil`/`False`/`True`, and 0-slot products) require **zero heap
+`struct`s such as `Nil`/`False`/`True`, 0-slot products, and single-inhabited 0-slot sums
+such as `(⊕ 0 1)` or `(⊕ 0 Unit)`) have a zero-byte heap payload and require **zero heap
 allocation and zero memory traffic**: in Path C, `ebox` emits the 1-Word
 sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
 the sentinel handle through with zero loads or stores—supporting unlimited live ZST
@@ -476,13 +478,16 @@ Out-of-space allocation traps.
 
 Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
 unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
-boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))` (or via a 2-line
-user `define-syntax-rule` macro expanding to it), `private/lower.rkt` fuses `take`
-and `match` into a single tag-first `br_table` dispatch: it loads only the tag at
+multi-inhabited boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))`
+(or via a 2-line user `define-syntax-rule` macro expanding to it), `private/lower.rkt`
+fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only the tag at
 offset `0`, dispatches, and loads only the active arm's payload slots before the
-arm body can reuse (`put eb ...`) or release (`debox eb`) the shell. The same
-tag-first fusion applies to read-only `(match (box-ref xs) ...)` over
-`(View (Box (⊕ ...)))` with zero `i32.store` instructions.
+arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.
+The same tag-first fusion applies to read-only `(match (box-ref xs) ...)` over
+`(View (Box (⊕ ...)))` with zero `i32.store` instructions. When a sum has only a
+single inhabited arm (such as `(⊕ 0 A)`), both the runtime tag and `br_table`
+are elided completely, loading payload slots directly from offset `0` (or
+collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 1))`).
 
 ```racket
 #lang pre-racket

@@ -285,23 +285,41 @@
     [(layout 4 4 _) #t]
     [_ #f]))
 
+;; Compute slot width and inhabitance in a single bottom-up traversal so deeply nested
+;; single-inhabited sums (e.g. T{i+1} = (⊕ 0 Ti)) stay O(|T|) rather than quadratic.
 (define (type-slots type [names '()])
-  (match type
-    [(or '0 '1) 0]
-    [`(View ,inner) (type-slots inner names)]
-    [(? exact-nonnegative-integer?) 1]
-    [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
-    [`(⊕ ,arms ...)
-     (match (single-inhabited-sum-arm type)
-       [(cons _ single-arm) (type-slots single-arm names)]
-       [#f (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))])]
-    [`(,(? nominal-struct-head? head) ,args ...)
-     (for/sum ([field (in-list (nominal-instantiated-fields head args))])
-       (type-slots field names))]
-    [_
-     (unless (word-type? type names)
-       (raise-argument-error 'type-slots "stack-passable type" type))
-     1]))
+  (define-values (slots _uninhabited?)
+    (let loop ([t type])
+      (match t
+        ['0 (values 0 #t)]
+        ['1 (values 0 #f)]
+        [`(View ,inner) (loop inner)]
+        [(? exact-nonnegative-integer?) (values 1 #f)]
+        [`(⊗ ,parts ...)
+         (for/fold ([total 0] [uninhab? #f]) ([part (in-list parts)])
+           (define-values (ps pu) (loop part))
+           (values (+ total ps) (or uninhab? pu)))]
+        [`(⊕ ,arms ...)
+         (define-values (max-s inhabited-count single-slots)
+           (for/fold ([m 0] [cnt 0] [single 0]) ([arm (in-list arms)])
+             (define-values (as au) (loop arm))
+             (if au
+                 (values (max m as) cnt single)
+                 (values (max m as) (add1 cnt) as))))
+         (cond
+           [(= inhabited-count 0) (values (add1 max-s) #t)]
+           [(= inhabited-count 1) (values single-slots #f)]
+           [else (values (add1 max-s) #f)])]
+        [`(,(? nominal-struct-head? head) ,args ...)
+         (for/fold ([total 0] [uninhab? #f])
+                   ([field (in-list (nominal-instantiated-fields head args))])
+           (define-values (fs fu) (loop field))
+           (values (+ total fs) (or uninhab? fu)))]
+        [_
+         (unless (word-type? t names)
+           (raise-argument-error 'type-slots "stack-passable type" t))
+         (values 1 #f)])))
+  slots)
 
 (define (unpack-channel-type type)
   (match type

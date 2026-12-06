@@ -4,6 +4,7 @@
          "../main.rkt"
          "../eval.rkt"
          "../private/ast.rkt"
+         "../private/types.rkt"
          "../private/check.rkt"
          "../private/lower.rkt"
          "../private/wasm-ir.rkt"
@@ -455,4 +456,58 @@
     ;; Only scalar export `ok` appears in eval-pre-racket-exports and Wasm exports.
     (check-equal? (eval-pre-racket-exports checked) `(("ok" . ,(eval-ok '(1)))))
     (check-equal? (wasm-module-exports (lower-to-wasm checked))
-                  (list (wasm-export "ok" 'func '$f7)))))
+                  (list (wasm-export "ok" 'func '$f7))))
+  (test-case "Parameter-changing recursive struct terminates in contains-view? and still rejects hidden View args"
+    ;; Positive regression: non-regular recursive struct with no View compiles and runs cleanly.
+    (define checked
+      (compile-datums-checked
+       '((struct (a) nest ([next : (Box (Nest (Box a)))]) #:type-name Nest)
+         (: probe (-> i32))
+         (define (probe) 42))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(42)))
+    (check-true (wasm-module? (lower-to-wasm checked)))
+    ;; Negative: a View hidden inside a type argument to Nest (Word or Type kind) is rejected.
+    (check-rejected
+     '((struct (a) nest ([next : (Box (Nest (Box a)))]) #:type-name Nest)
+       (: bad (-> (Box (Nest (View (Box i32)))) i32))
+       (define (bad b)
+         (let*-values ([(eb _) (take b)])
+           (debox eb)
+           0)))
+     #rx"expected i32, Boolean")
+    ;; Direct predicate check: contains-view? terminates on non-regular Nest(a)
+    ;; and still detects a View hidden in an explicit type argument.
+    (let ([nest-head (nominal 'Nest '((a : Word)) #f 'struct #f)])
+      (set-nominal-fields! nest-head `((Box (,nest-head (Box a)))))
+      (check-false (contains-view? `(,nest-head i32)))
+      (check-true (contains-view? `(,nest-head (Box (View (Box i32))))))
+      (check-true (contains-view? `(,nest-head (,nest-head (View (Box i32))))))))
+
+  (test-case "Unification normalizes (View a) after a is solved to a Copy type"
+    (define checked-copy
+      (compile-datums-checked
+       '((: pair-with-view (All (a) (-> a (View a) (Values a (View a)))))
+         (define (pair-with-view x y) (values x y))
+         (: probe (-> (Values i32 i32)))
+         (define (probe) (pair-with-view 12 30)))))
+    (check-equal? (eval-pre-racket-export checked-copy 'probe) (eval-ok '(12 30)))
+    (check-true (wasm-module? (lower-to-wasm checked-copy)))
+    ;; Also works when a is solved to a non-Copy type (Box i32) inside view.
+    (define checked-box
+      (compile-datums-checked
+       '((: pair-with-view (All (a) (-> a (View a) (Values a (View a)))))
+         (define (pair-with-view x y) (values x y))
+         (: probe (-> i32))
+         (define (probe)
+           (let* ([b1 (put (ann (ebox) (Empty-Boxof i32)) 12)]
+                  [b2 (put (ann (ebox) (Empty-Boxof i32)) 30)]
+                  [s (view (b2)
+                       (let*-values ([(b1* vb2) (pair-with-view b1 b2)]
+                                     [(eb1 v1) (take b1*)])
+                         (debox eb1)
+                         (i32+ v1 (box-ref vb2))))])
+             (let*-values ([(eb2 v2) (take b2)])
+               (debox eb2)
+               (i32+ s v2)))))))
+    (check-equal? (eval-pre-racket-export checked-box 'probe) (eval-ok '(72)))
+    (check-true (wasm-module? (lower-to-wasm checked-box)))))

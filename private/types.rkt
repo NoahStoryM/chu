@@ -108,6 +108,9 @@
     [_ #f]))
 
 ;; Recursive predicate detecting any borrow capability (View) anywhere in a normalized type.
+;; Tracks visited nominal heads (by eq?) and inspects uninstantiated field templates while
+;; always checking explicit type arguments, so parameter-changing recursive structs
+;; (e.g., Nest(a) -> Box (Nest (Box a))) terminate and borrows hidden in arguments cannot evade.
 (define (contains-view? type [seen '()])
   (match type
     [`(View ,_) #t]
@@ -116,13 +119,13 @@
     [`(⊗ ,parts ...) (ormap (λ (p) (contains-view? p seen)) parts)]
     [`(⊕ ,arms ...) (ormap (λ (a) (contains-view? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
-     (and (not (member type seen))
-          (or (ormap (λ (a) (contains-view? a (cons type seen))) args)
-              (ormap (λ (f) (contains-view? f (cons type seen)))
-                     (nominal-instantiated-fields head args))))]
+     (or (ormap (λ (a) (contains-view? a seen)) args)
+         (and (not (memq head seen))
+              (let ([fields (nominal-fields head)])
+                (and fields
+                     (ormap (λ (f) (contains-view? f (cons head seen))) fields)))))]
     [`(,(? nominal? _) ,args ...)
-     (and (not (member type seen))
-          (ormap (λ (a) (contains-view? a (cons type seen))) args))]
+     (ormap (λ (a) (contains-view? a seen)) args)]
     [_ #f]))
 
 ;; Stack-passable owned types valid for generalized Box/EBox payloads

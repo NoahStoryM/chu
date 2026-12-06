@@ -115,8 +115,9 @@ SOURCE
 (: sum-boxed-point (→ (Box Point) i32))
 (define (sum-boxed-point bp)
   (let ([val 10])
-    (match/box [eb bp]
-      [(point x y) (debox eb) (i32+ val (i32+ x y))])))
+    (let-values ([(eb p) (take bp)])
+      (match p
+        [(point x y) (debox eb) (i32+ val (i32+ x y))]))))
 
 (: sum-via-match-let (→ (Box Point) i32))
 (define (sum-via-match-let bp)
@@ -155,13 +156,16 @@ SOURCE
   #<<SOURCE
 #lang pre-racket
 
-(enum (a) Option (none) (some a))
+(struct none () #:type-name None)
+(struct (a) some ([value : a]) #:type-name Some)
+(define-type (Option a) (Box (⊕ None (Some a))))
 
 (: main-probe (→ i32))
 (define (main-probe)
-  (match/enum [eb (some 42)]
-    [(none) (debox eb) 0]
-    [(some x) (debox eb) x]))
+  (let-values ([(eb v) (take (ann (put (ebox) (values-at 1 (some 42))) (Option i32)))])
+    (match v
+      [(none) (debox eb) 0]
+      [(some x) (debox eb) x])))
 SOURCE
   )
 
@@ -224,18 +228,12 @@ SOURCE
                    "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) (⊗ (Box Point) i32)))\n(define (f p) (point-x p))")
     (reject-kernel "struct field name collision is enforced in kernel for source compatibility" #rx"function name conflicts with a nominal operation"
                    "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: point-x (→ Point i32))\n(define (point-x p) (let-values ([(x y) (point->values p)]) x))")
-    (reject-kernel "enum in kernel" #rx"enum is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(enum E (a))\n(: f (→ i32))\n(define (f) 1)")
     (reject-kernel "match in kernel" #rx"match is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f v) (match v [(p x) x]))")
-    (reject-kernel "match/box in kernel" #rx"match/box is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ (Box p) i32))\n(define (f b) (match/box [eb b] [(p x) (debox eb) x]))")
     (reject-kernel "match-let* in kernel" #rx"match-let[*] is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f v) (match-let* ([(p x) v]) x))")
     (reject-kernel "match-let*-values in kernel" #rx"match-let[*]-values is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ (Box p) i32))\n(define (f b) (match-let*-values ([(eb (p x)) (take b)]) (debox eb) x))")
-    (reject-kernel "match/enum in kernel" #rx"match/enum is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ (Box p) i32))\n(define (f b) (match/enum [eb b] [(p x) (debox eb) x]))"))
+                   "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ (Box p) i32))\n(define (f b) (match-let*-values ([(eb (p x)) (take b)]) (debox eb) x))"))
 
   (test-case "#lang pre-racket/base compiles base programs and runs via WABT when available"
     (define wat (eval-lang-module base-source))
@@ -244,21 +242,20 @@ SOURCE
       (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
                     '("base-probe() => i32:43, i32:183, i32:31, i32:42, i32:42"))))
 
-  (test-case "#lang pre-racket/base rejects enum and match/enum with clear tier diagnostics"
-    (define (reject-base label pattern source)
-      (check-exn (λ (exn)
-                   (and (exn:fail:syntax? exn)
-                        (regexp-match? pattern (exn-message exn))))
+  (test-case "Retired enum, match/enum, and built-in match/box are no longer recognized forms"
+    (define (reject-retired label source)
+      (check-exn exn:fail:syntax?
                  (λ () (eval-lang-module source))
                  label))
-    (reject-base "enum in base" #rx"enum is not available in pre-racket/base"
-                 "#lang pre-racket/base\n(enum Option (none) (some i32))\n(: f (→ i32))\n(define (f) 0)")
-    (reject-base "match/enum in base" #rx"match/enum is not available in pre-racket/base"
-                 "#lang pre-racket/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) i32))\n(define (f p) (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)]))")
-    (reject-base "macro expanding to match/enum in base" #rx"match/enum is not available in pre-racket/base"
-                 "#lang pre-racket/base\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(define-syntax unp (syntax-rules () [(_ p) (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)])]))\n(: f (→ (Box Point) i32))\n(define (f p) (unp p))"))
+    (for ([lang (in-list '("#lang pre-racket/kernel" "#lang pre-racket/base" "#lang pre-racket"))])
+      (reject-retired (format "enum in ~a" lang)
+                      (format "~a\n(enum Option (none) (some i32))\n(: f (→ i32))\n(define (f) 0)" lang))
+      (reject-retired (format "match/enum in ~a" lang)
+                      (format "~a\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) i32))\n(define (f p) (match/enum [eb p] [(point x y) (debox eb) (i32+ x y)]))" lang))
+      (reject-retired (format "built-in match/box in ~a" lang)
+                      (format "~a\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) i32))\n(define (f p) (match/box [eb p] [(point x y) (debox eb) (i32+ x y)]))" lang))))
 
-  (test-case "#lang pre-racket accepts full tower including enum and match"
+  (test-case "#lang pre-racket accepts full tower including struct + Box (⊕ ...) + match"
     (define wat (eval-lang-module main-source))
     (check-regexp-match #rx"export \"main-probe\"" wat)
     (when (and wat2wasm wasm-interp)

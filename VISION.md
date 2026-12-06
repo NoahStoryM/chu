@@ -112,10 +112,24 @@ The guiding principles are:
 
 A system should be understandable to its users through a coherent model of its observable behavior: what operations mean, which resources and permissions they require, what they cost, and what happens on failure. The complexity of that model matters more to everyday use than the complexity of the code implementing it. Just as users of a high-level language need not read the generated assembly, users of a computing environment need not master its internal implementation to use it effectively.
 
+Inspired by *Structure and Interpretation of Computer Programs* (SICP), PreRacket treats primitives, means of combination, and means of abstraction as tools for managing complexity at every level of a computing system. System libraries and their APIs establish abstraction barriers: a caller should need to understand the contract of an abstraction, not the machinery beneath it. Each layer can offer a richer vocabulary while preserving coherent rules for composition.
+
+**Minimize the conceptual complexity of the system, not necessarily the complexity of its implementation. Rich behavior should emerge from a small set of coherent, composable abstractions.**
+
+The public interfaces of the language, runtime, and system libraries provide concrete places to evaluate this goal. Useful criteria include:
+
+- **Conceptual vocabulary:** how many independent concepts, rules, and exceptional cases must a user learn?
+- **Consistency and orthogonality:** do similar operations obey similar contracts, and can mechanisms be combined without unexpected interactions?
+- **Composability and closure:** can composite resources and computing environments participate in the same operations as their simpler constituents, where appropriate?
+- **Local reasoning and abstraction barriers:** can users predict the behavior, resource requirements, authority, and failure modes of an operation without understanding unrelated components or internal representations?
+
+These are qualitative design criteria rather than a single numerical complexity metric. API count and implementation size are imperfect proxies: a large family of operations derived from a small, consistent set of rules may be easier to understand than a small collection of unrelated special cases. Complexity should not merely be hidden; abstractions must preserve the information users need to make informed decisions, including relevant costs, effects, and limitations.
+
+A particularly important research question is whether the same resource-transformation principles can remain recognizable across layers, from boxes and memory regions to system services, virtual machines, and capability delegation. If so, knowledge acquired at one level can transfer to another rather than requiring users to learn an entirely different computational model.
+
 As AI-assisted engineering advances, increasingly sophisticated implementations may become practical behind simple, stable abstractions. AI can assist in constructing, analyzing, and maintaining those implementations; type checkers, tests, and proof assistants can help discharge precisely stated correctness obligations. This shifts the emphasis of human understanding toward specifying intended behavior, choosing policies, understanding guarantees and limitations, and inspecting the consequences of actions.
 
 This is not a license for arbitrary implementation complexity or an assumption that AI-generated code is correct. Implementation complexity still affects the trusted computing base, verification effort, performance, and maintainability. Formal proofs establish properties relative to their specifications and assumptions, not the correctness of every user intention. The aim is to make necessary complexity tractable through abstraction and machine-checkable evidence, while keeping the system's user-facing semantics coherent and intelligible.
-
 
 Key open questions include:
 

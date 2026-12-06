@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require racket/match
+(require racket/list
+         racket/match
          syntax/parse
          "types.rkt")
 
@@ -179,7 +180,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if cond ann match match/box match/enum match-let* match-let*-values values-at match/values match/values-at inst-at
+            #:datum-literals (let-values values if cond ann match match/box match/enum match-let* match-let*-values values-at match/values match/values-at inst-at view
                                begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
@@ -211,6 +212,34 @@
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
              (rebuild (list #'ann (sub #'value) #'type))]
+            [(view parts ...)
+             (syntax-parse #'(parts ...)
+               [((x ...) body ...)
+                (define xs-raw (syntax->list #'(x ...)))
+                (when (null? xs-raw)
+                  (raise-syntax-error 'pre-racket "view requires at least one variable to freeze" site))
+                (define bodies (syntax->list #'(body ...)))
+                (when (null? bodies)
+                  (raise-syntax-error 'pre-racket "view requires at least one body expression" site))
+                ;; Resolve all x ... simultaneously in the outer scope by binding identity.
+                (define outer-refs
+                  (for/list ([x (in-list xs-raw)])
+                    (unless (identifier? x)
+                      (raise-syntax-error 'pre-racket "expected binding identifiers"
+                                          (or (syntax-property x source-key) call x)))
+                    (reference x ctx call)))
+                (define dup (check-duplicates (map syntax-e outer-refs)))
+                (when dup
+                  (raise-syntax-error 'pre-racket (format "duplicate binding in view: ~a" dup) site))
+                (define child (syntax-local-make-definition-context ctx))
+                (define xs-in (map (λ (x) (internal-definition-context-add-scopes child x)) xs-raw))
+                (define inner-ids (bind-group! xs-in child call))
+                (define bodies-in (map (λ (b) (internal-definition-context-add-scopes child b)) bodies))
+                (define pairs
+                  (for/list ([in-id (in-list inner-ids)] [out-id (in-list outer-refs)])
+                    (datum->syntax in-id (list in-id out-id) (or (syntax-property in-id source-key) site))))
+                (rebuild (list #'view pairs (walk-body bodies-in child call)))]
+               [_ (raise-syntax-error 'pre-racket "expected (view (id ...+) body ...+)" site)])]
             [(inst-at . _)
              (raise-syntax-error 'pre-racket "inst-at is only allowed in call-head position" site)]
             [(values-at parts ...)

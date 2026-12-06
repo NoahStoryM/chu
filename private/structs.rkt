@@ -192,6 +192,10 @@
       (when (zero-factor? ftype)
         (raise-syntax-error 'pre-racket
                             (format "struct field cannot have uninhabited type ~s" (type-datum ftype))
+                            type-stx))
+      (when (contains-view? ftype)
+        (raise-syntax-error 'pre-racket
+                            (format "struct field cannot contain View type ~s" (type-datum ftype))
                             type-stx)))
     (define type-names (map car bindings))
     (define field-types (nominal-fields head))

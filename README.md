@@ -187,6 +187,15 @@ as hygienic `syntax-rules` prelude macros.
   consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
   `(ann (ebox) (Empty-Boxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
+- `(view (x ...+) body ...+)` lexically freezes one or more owned outer bindings
+  `x ...` (boxes or linear stack structs containing boxes) by binding identity,
+  binds them read-only as `(View T)` inside `body`, requires `body`'s result type
+  to be recursively `View`-free, and restores only `x ...` as owned on normal exit
+  (preserving consumption of any unrelated linear bindings).
+- `(box-ref e)` unpacks a read-only `(View (Box T))` into `(View T)` via
+  read-only `i32.load`s (zero `i32.store`s), dropping the `View` handle while
+  preserving `T`'s nominal struct identity and stopping projection at nested `Box`
+  boundaries.
 - `((inst-at callee k T) arg ...)` explicitly instantiates the `k`-th remaining
   uninstantiated type parameter (0-based) of `callee` in call-head position,
   and composes by nesting `((inst-at (inst-at f 0 i32) 0 (Box i32)) x y)`.
@@ -248,6 +257,42 @@ Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,
 `match/values`, `match/values-at`, and `match/enum` bodies desugar like `begin`.
+
+### Read-Only Borrowing (`View`, `view`, `box-ref`)
+
+PreRacket provides second-class read-only views with 3 kernel names—`(View T)`,
+`(view (x ...+) body ...+)`, and `(box-ref e)`—enabling zero-store recursive
+traversals without lifetime annotations:
+
+- **Modal projection**: `(View T) ≡ T` for concrete `Copy` types (`i32`,
+  `Boolean`, `Void`, `0`, finite types, `a : Copy`, and copyable structs/sums/products);
+  `(View (View T)) ≡ (View T)`; `(View (Box U))` stops at the `Box` boundary (1-Word
+  `i32` slot); `(View (EBox U))` is an opaque ignorable view; `(View S)` preserves
+  nominal struct identity and projects fields on `match` / `<ctor>->values`;
+  `(View a)` for non-`Copy` `a : Word` stays opaque `(View a)`.
+- **Discipline & escape prevention**: `View` values are freely duplicable and
+  droppable within scope and may be passed to and returned from internal functions
+  (e.g., `get-tail : (→ (View (Listof i32)) (View (Listof i32)))`), but cannot
+  instantiate `Type`/`Word`/`Copy` quantifiers, cannot be written into owned
+  `Box`/`EBox`/`struct` containers, cannot cross host exports, and cannot escape
+  a `(view ...)` exit boundary.
+- **Lowering & Path A**: `view` is zero-cost in Wasm and `box-ref` emits only
+  read-only `i32.load`s (zero `i32.store`s); Path A independently tracks a fresh
+  per-`view` borrow token `ρ` and verifies cell state and generation without
+  advancing generation.
+
+```racket
+(: sum-list (→ (View (Listof i32)) i32))
+(define (sum-list xs)
+  (match (box-ref xs)
+    [(nil)      0]
+    [(cons h t) (i32+ h (sum-list t))]))
+
+;; Inside caller:
+(let*-values ([(s1 s2) (view (xs) (values (sum-list xs) (sum-list xs)))]
+              [(s3)    (free-list xs)])
+  (values s1 s2 s3))
+```
 
 ### Unboxed Disjoint Unions (`⊕` / `⊎` / `U`) and Additive Zero (`0` / `Nothing`)
 

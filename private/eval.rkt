@@ -28,6 +28,8 @@
 ;; cannot become valid again if the same cell cycles through empty and full.
 (struct box-val (id gen) #:transparent)
 (struct ebox-val (id gen) #:transparent)
+(struct view-box-val (id gen token) #:transparent)
+(struct view-ebox-val (id gen token) #:transparent)
 (struct sum-val (tag payload) #:transparent)
 (struct struct-val (variant fields) #:transparent)
 
@@ -89,7 +91,34 @@
   (let/ec escape
     (define heap (make-hasheqv))
     (define next-id 1)
+    (define active-tokens (make-hasheqv))
+    (define next-token 1)
     (define fuel initial-fuel)
+
+    (define (alloc-token!)
+      (define tok next-token)
+      (set! next-token (add1 next-token))
+      (hash-set! active-tokens tok #t)
+      tok)
+
+    (define (revoke-token! tok)
+      (hash-remove! active-tokens tok))
+
+    (define (require-token! tok)
+      (unless (hash-has-key? active-tokens tok)
+        (trap! 'ownership)))
+
+    (define (project-view-val val token)
+      (match val
+        [(box-val id gen) (view-box-val id gen token)]
+        [(ebox-val id gen) (view-ebox-val id gen token)]
+        [(view-box-val id gen tok) (view-box-val id gen tok)]
+        [(view-ebox-val id gen tok) (view-ebox-val id gen tok)]
+        [(struct-val vname fields)
+         (struct-val vname (map (λ (f) (project-view-val f token)) fields))]
+        [(sum-val tag payload)
+         (sum-val tag (map (λ (v) (project-view-val v token)) payload))]
+        [_ val]))
 
     (define (trap! kind)
       (escape (eval-trap kind)))
@@ -227,6 +256,21 @@
             (define next-gen (advance-cell! id gen (full payload)))
             (cons (box-val id next-gen) out-vals)]
            [_ (trap! 'arity)])]
+        [(box-ref)
+         (match arg-vals
+           [(list vb)
+            (unless (view-box-val? vb) (trap! 'ownership))
+            (define tok (view-box-val-token vb))
+            (require-token! tok)
+            (define id (view-box-val-id vb))
+            (define cell (hash-ref heap id #f))
+            (unless (and cell
+                         (= (heap-cell-gen cell) (view-box-val-gen vb))
+                         (full? (heap-cell-state cell)))
+              (trap! 'ownership))
+            (define out-vals (unpack-box-payload (full-payload (heap-cell-state cell))))
+            (map (λ (v) (project-view-val v tok)) out-vals)]
+           [_ (trap! 'arity)])]
         [else #f]))
 
     (define (apply-nominal-op op arg-vals)
@@ -306,6 +350,15 @@
         [`(bool ,b) (list b)]
         [`(var ,binder) (list (hash-ref env binder))]
         [`(ann ,value ,_) (eval-expr value env)]
+        [`(view ,frozen-pairs ,body)
+         (define tok (alloc-token!))
+         (define body-env
+           (for/fold ([e env]) ([pair (in-list frozen-pairs)])
+             (match-define (cons inner outer) pair)
+             (hash-set e inner (project-view-val (hash-ref env outer) tok))))
+         (define res (eval-expr body body-env))
+         (revoke-token! tok)
+         res]
         [`(values ,args) (eval-operands args env)]
         [`(values-at ,tag ,args)
          (define arg-vals (eval-operands args env))

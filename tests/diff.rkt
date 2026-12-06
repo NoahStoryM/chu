@@ -870,6 +870,97 @@ SOURCE
   (port-count-lines! in)
   (port->list (λ (p) (read-syntax 'macro-diff in)) in))
 
+(define view-diff-program
+  '((struct nil () #:type-name Nil)
+    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+    (struct unit () #:type-name Unit)
+    (struct bundle ([u : Unit] [eb : (Empty-Boxof i32)] [b : (Box i32)]) #:type-name Bundle)
+
+    (: mk-nil (∀ (a) (→ (Listof a))))
+    (define (mk-nil)
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 0 (nil))))
+
+    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (define (mk-cons h t)
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 1 (cons h t))))
+
+    (: free-list (→ (Listof i32) i32))
+    (define (free-list xs)
+      (match/box [eb xs]
+        [(nil) (debox eb) 0]
+        [(cons h t) (debox eb) (i32+ h (free-list t))]))
+
+    (: sum-list (→ (View (Listof i32)) i32))
+    (define (sum-list xs)
+      (match (box-ref xs)
+        [(nil) 0]
+        [(cons h t) (i32+ h (sum-list t))]))
+
+    (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
+    (define (get-tail xs)
+      (match (box-ref xs)
+        [(nil) xs]
+        [(cons _ t) t]))
+
+    (: pick (→ Boolean (View (Listof i32)) (View (Listof i32)) (View (Listof i32))))
+    (define (pick flag a b) (if flag a b))
+
+    (: sum-pair (→ (View (Listof i32)) (View (Listof i32)) i32))
+    (define (sum-pair a b) (i32+ (sum-list a) (sum-list b)))
+
+    (: read-bundle-match (→ (View Bundle) i32))
+    (define (read-bundle-match bnd)
+      (match bnd [(bundle _u _eb vb) (box-ref vb)]))
+
+    (: read-bundle-unpack (→ (View Bundle) i32))
+    (define (read-bundle-unpack bnd)
+      (let-values ([(_u _eb vb) (bundle->values bnd)])
+        (box-ref vb)))
+
+    (: view-probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+    (define (view-probe)
+      (let*-values ([(xs) (mk-cons 10 (mk-cons 20 (mk-cons 30 (mk-nil))))]
+                    [(ys) (mk-cons 1 (mk-cons 2 (mk-nil)))]
+                    [(empty) (mk-nil)]
+                    [(s1 s2 t-nonempty t-empty p-t p-f dbl)
+                     (view (xs empty)
+                       (let*-values ([(s1) (sum-list xs)]
+                                     [(s2) (sum-list xs)]
+                                     [(t1) (sum-list (get-tail xs))]
+                                     [(t2) (sum-list (get-tail empty))]
+                                     [(p1 p2)
+                                      (view (ys)
+                                        (values (sum-list (pick #t xs ys))
+                                                (sum-list (pick #f xs ys))))]
+                                     [(d) (sum-pair xs xs)])
+                         (values s1 s2 t1 t2 p1 p2 d)))]
+                    [(f-xs) (free-list xs)]
+                    [(f-ys) (free-list ys)]
+                    [(f-emp) (free-list empty)]
+                    [(kept) (put (ann (ebox) (Empty-Boxof i32)) 10)]
+                    [(gone) (put (ann (ebox) (Empty-Boxof i32)) 32)]
+                    [(mixed)
+                     (view (kept)
+                       (let*-values ([(eb v) (take gone)])
+                         (debox eb)
+                         (i32+ (box-ref kept) v)))]
+                    [(eb-k kept-v) (take kept)]
+                    [() (debox eb-k)]
+                    [(bnd) (bundle (unit) (ann (ebox) (Empty-Boxof i32)) (put (ann (ebox) (Empty-Boxof i32)) 77))]
+                    [(bv1 bv2) (view (bnd) (values (read-bundle-match bnd) (read-bundle-unpack bnd)))]
+                    [(bv3) (match bnd
+                             [(bundle _u eb b)
+                              (debox eb)
+                              (let*-values ([(eb2 v) (take b)])
+                                (debox eb2)
+                                v)])]
+                    [(z1) (put (ann (ebox) (Empty-Boxof Unit)) (unit))]
+                    [(zv) (view (z1) (let ([_ (box-ref z1)]) 55))]
+                    [(eb-z _uz) (take z1)]
+                    [() (debox eb-z)])
+        (values s1 s2 f-xs t-nonempty t-empty p-t p-f dbl mixed kept-v bv1 bv2 bv3 (i32+ zv (i32+ f-ys f-emp)))))))
+
 (define (non-returning-box-operand-program arm)
   `((: boom (→ (⊕ 0 i32) i32))
     (define (boom s)
@@ -967,6 +1058,8 @@ SOURCE
                   `(("surface-polish-probe" . ,(eval-ok '(42 19 61 1)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked writeback-elision-diff-program))
                   `(("elision-probe" . ,(eval-ok '(73 11 20 31 40 21 99 55)))))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked view-diff-program))
+                  `(("view-probe" . ,(eval-ok '(60 60 60 50 0 60 3 120 42 10 77 77 77 58)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1168,6 +1261,8 @@ SOURCE
                    (compile-datums-checked surface-polish-diff-program))
              (cons "writeback-elision-diff-program"
                    (compile-datums-checked writeback-elision-diff-program))
+             (cons "view-diff-program"
+                   (compile-datums-checked view-diff-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list non-returning-box-operand-fixtures)])

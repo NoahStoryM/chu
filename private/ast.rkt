@@ -2,6 +2,7 @@
 
 (require racket/list
          racket/match
+         racket/set
          "types.rkt"
          "structs.rkt")
 
@@ -211,6 +212,38 @@
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
      (expression `(ann ,(subexpression value) ,(normalize-stack-type type type-bindings nominals aliases))
                  source)]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'view)
+     (match parts
+       [(list raw-specs body)
+        (define specs (syntax->list raw-specs))
+        (unless (and specs (pair? specs))
+          (raise-syntax-error 'pre-racket "expected (view (id ...+) body ...+)" source))
+        (define seen-outers (mutable-seteq))
+        (define seen-inners (mutable-seteq))
+        (define frozen-pairs
+          (for/list ([spec (in-list specs)])
+            (define-values (in-stx out-stx)
+              (match (or (syntax->list spec) spec)
+                [(list (? identifier? in-id) (? identifier? out-id)) (values in-id out-id)]
+                [(? identifier? id) (values id id)]
+                [_ (raise-syntax-error 'pre-racket "expected variable identifier in view" spec)]))
+            (define out-sym (syntax-e out-stx))
+            (define outer-binder
+              (hash-ref scope out-sym
+                        (λ () (raise-syntax-error 'pre-racket "unbound variable" out-stx))))
+            (when (set-member? seen-outers outer-binder)
+              (raise-syntax-error 'pre-racket (format "duplicate binding in view: ~a" out-sym) out-stx))
+            (set-add! seen-outers outer-binder)
+            (define in-sym (syntax-e in-stx))
+            (when (set-member? seen-inners in-sym)
+              (raise-syntax-error 'pre-racket (format "duplicate binding in view: ~a" in-sym) in-stx))
+            (set-add! seen-inners in-sym)
+            (cons (binding in-sym in-stx) outer-binder)))
+        (define body-scope (extend-scope scope (map car frozen-pairs)))
+        (expression `(view ,frozen-pairs
+                           ,(parse-expression body body-scope type-bindings nominals aliases))
+                    source)]
+       [_ (raise-syntax-error 'pre-racket "expected (view (id ...+) body ...+)" source)])]
     [`(,head ,args ...) #:when (eq? (syntax-e head) 'values)
      (expression `(values ,(map subexpression args)) source)]
     [`(,head-form ,args ...) #:when (inst-at-form? head-form)

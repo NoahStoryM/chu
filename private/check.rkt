@@ -24,6 +24,7 @@
             'take   (normalize-scheme #'(∀ (t) (→ (Box t) (⊗ (EBox t) t))))
             'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (⊗ (Box t) t))))
             'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
+            'box-ref (normalize-scheme #'(∀ (t) (→ (View (Box t)) (View t))))
             'void   (normalize-scheme #'(→ Void))
             'not    (normalize-scheme #'(→ Boolean Boolean))
             'i32+   bin-i32
@@ -76,6 +77,8 @@
   (define expressions '())
   (define instances '())
   (define fallbacks '())
+  (define view-exits '())
+  (define current-frozen (make-parameter (seteq)))
 
   (define (walk type)
     (define next (hash-ref links type #f))
@@ -83,7 +86,14 @@
 
   (define (resolve type)
     (match (walk type)
+      [`(View ,inner) (view-project (resolve inner))]
       [`(,constructor ,elements ...) `(,constructor ,@(map resolve elements))]
+      [resolved resolved]))
+
+  ;; Chase unification links and normalize a leading View once its operand resolves.
+  (define (walk-norm type)
+    (match (walk type)
+      [`(View ,inner) (view-project (resolve inner))]
       [resolved resolved]))
 
   (define (unresolved? type)
@@ -105,7 +115,7 @@
                                     context (type-datum (resolve type)))
                             source))
       (hash-set! links variable type))
-    (let unify ([left (walk expected)] [right (walk actual)])
+    (let unify ([left (walk-norm expected)] [right (walk-norm actual)])
       (match* (left right)
         [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
         [((? unknown? variable) _) (bind! variable right)]
@@ -113,7 +123,7 @@
         [(`(,constructor ,left-elements ...) `(,other ,right-elements ...))
          #:when (and (eq? constructor other) (= (length left-elements) (length right-elements)))
          (for ([left (in-list left-elements)] [right (in-list right-elements)])
-           (unify (walk left) (walk right)))]
+           (unify (walk-norm left) (walk-norm right)))]
         [(_ _)
          (raise-syntax-error
           'pre-racket
@@ -136,7 +146,7 @@
     (when (and (list? expected) (list? actual) (= (length expected) (length actual)))
       (let loop-list ([es expected] [as actual])
         (for ([e (in-list es)] [a (in-list as)])
-          (let loop ([left (walk e)] [right (walk a)])
+          (let loop ([left (walk-norm e)] [right (walk-norm a)])
             (match* (left right)
               [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
               [(_ (? unknown? var))
@@ -154,6 +164,7 @@
         (let subst ([t (walk type)])
           (match t
             [(? unknown? var) (hash-ref hints var t)]
+            [`(View ,inner) (view-project (subst inner))]
             [`(,c ,elems ...) `(,c ,@(map subst elems))]
             [_ t]))))
 
@@ -258,10 +269,23 @@
 
   (define (check-stack-payload! callee payload source)
     (define type (resolve payload))
+    (when (contains-view? type)
+      (raise-syntax-error 'pre-racket
+                          (format "~a: cannot store View type ~s in a box"
+                                  callee (type-datum type))
+                          source))
     (unless (stack-type? type)
       (raise-syntax-error 'pre-racket
                           (format "~a: requires a Word, 1, ⊗, or ⊕ payload, got ~s; use a generated structure operation for aggregates"
                                   callee (type-datum type))
+                          source)))
+
+  (define (check-box-ref-payload! payload source)
+    (define type (resolve payload))
+    (unless (stack-type? type)
+      (raise-syntax-error 'pre-racket
+                          (format "box-ref: unsupported box payload ~s (legacy enum boxes are not supported)"
+                                  (type-datum type))
                           source)))
 
   (define (check-peek-payload! type source)
@@ -347,14 +371,19 @@
              (values param-name var)))
          (define-values (field-types outs) (signature-parts (substitute-type arrow subs)))
          (define expected-type (car outs))
-         (unify! expected-type type pat-source (format "match/values-at pattern ~a" ctor))
+         (define resolved-type (resolve type))
+         (define-values (viewing? target-type)
+           (match resolved-type
+             [`(View ,inner) (values #t inner)]
+             [_ (values #f type)]))
+         (unify! expected-type target-type pat-source (format "match/values-at pattern ~a" ctor))
          (unless (= (length sub-pats) (length field-types))
            (raise-syntax-error 'pre-racket
                                (format "struct pattern ~a requires ~a field(s), got ~a"
                                        ctor (length field-types) (length sub-pats))
                                pat-source))
          (for/fold ([env env]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
-           (bind-pattern sp ft env))]))
+           (bind-pattern sp (if viewing? (view-project (resolve ft)) ft) env))]))
     (cond
       [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
        (hash-set! dead expr #t)
@@ -567,7 +596,16 @@
       (match form
         [`(const ,_) '(i32)]
         [`(bool ,_) '(Boolean)]
-        [`(var ,binder) (list (hash-ref env binder))]
+        [`(var ,binder)
+         (when (set-member? (current-frozen) binder)
+           (raise-syntax-error 'pre-racket
+                               (format "cannot access frozen binding inside view: ~a" (binding-name binder))
+                               source))
+         (list (hash-ref env binder))]
+        [`(call box-ref ,args)
+         (infer-box-ref expr args env source expected reachable? '())]
+        [`(inst-call box-ref ,insts ,args)
+         (infer-box-ref expr args env source expected reachable? insts)]
         [`(call ,name ,args) #:when (memq name '(put take swap peek))
          (infer-heap-op expr name args env source expected reachable? '())]
         [`(inst-call ,name ,insts ,args) #:when (memq name '(put take swap peek))
@@ -580,19 +618,40 @@
                                (format "~a: expected ~a argument(s), got ~a"
                                        name (length inputs) (length args))
                                source))
-         (define call-hints (collect-hints expected outputs))
-         (define any-dead?
-           (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
-             (define context (format "~a argument ~a" name index))
-             (define got (infer-single arg context (apply-hints want call-hints) (and reachable? (not dead?))))
-             (unless (eq? got 'dead)
-               (unify! want got (expression-source arg) context))
-             (or dead? (dead-expr? arg))))
+         (define op (hash-ref operations name #f))
+         (define unpack-op? (and op (eq? (nominal-operation-action op) 'unpack)))
          (cond
-           [any-dead?
-            (hash-set! dead expr #t)
-            'dead]
-           [else outputs])]
+           [(and unpack-op? (= (length args) 1) (= (length inputs) 1))
+            (define arg (car args))
+            (define context (format "~a argument 1" name))
+            (define got (infer-single arg context #f reachable?))
+            (cond
+              [(or (eq? got 'dead) (dead-expr? arg))
+               (hash-set! dead expr #t)
+               'dead]
+              [else
+               (define resolved-got (resolve got))
+               (match resolved-got
+                 [`(View ,inner)
+                  (unify! (car inputs) inner (expression-source arg) context)
+                  (map (λ (o) (view-project (resolve o))) outputs)]
+                 [_
+                  (unify! (car inputs) got (expression-source arg) context)
+                  outputs])])]
+           [else
+            (define call-hints (collect-hints expected outputs))
+            (define any-dead?
+              (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
+                (define context (format "~a argument ~a" name index))
+                (define got (infer-single arg context (apply-hints want call-hints) (and reachable? (not dead?))))
+                (unless (eq? got 'dead)
+                  (unify! want got (expression-source arg) context))
+                (or dead? (dead-expr? arg))))
+            (cond
+              [any-dead?
+               (hash-set! dead expr #t)
+               'dead]
+              [else outputs])])]
         [`(values ,args)
          (define wants (if (and (list? expected) (= (length expected) (length args)))
                            expected
@@ -699,6 +758,38 @@
          (when (dead-expr? value)
            (hash-set! dead expr #t))
          want-types]
+        [`(view ,frozen-pairs ,body)
+         (define-values (body-env next-frozen)
+           (for/fold ([e env] [f (current-frozen)]) ([pair (in-list frozen-pairs)])
+             (match-define (cons inner outer) pair)
+             (when (set-member? f outer)
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot access frozen binding inside view: ~a" (binding-name outer))
+                                   (binding-source outer)))
+             (define outer-ty (resolve (hash-ref env outer)))
+             (when (contains-view? outer-ty)
+               (raise-syntax-error 'pre-racket
+                                   (format "view: cannot re-view binding ~a of View type ~s"
+                                           (binding-name outer) (type-datum outer-ty))
+                                   (binding-source outer)))
+             (values (hash-set (hash-remove e outer) inner (view-project outer-ty))
+                     (set-add f outer))))
+         (define body-types
+           (parameterize ([current-frozen next-frozen])
+             (infer body body-env expected reachable?)))
+         (cond
+           [(or (eq? body-types 'dead) (dead-expr? body))
+            (hash-set! dead expr #t)
+            'dead]
+           [else
+            (set! view-exits (cons (list expr body-types source reachable?) view-exits))
+            (for ([t (in-list body-types)])
+              (define rt (resolve t))
+              (when (contains-view? rt)
+                (raise-syntax-error 'pre-racket
+                                    (format "view: result type cannot contain View, got ~s" (type-datum rt))
+                                    source)))
+            body-types])]
         [`(if ,test ,yes ,no)
          (define cond-type (infer-single test "if condition" 'Boolean reachable?))
          (unless (eq? cond-type 'dead)
@@ -759,6 +850,55 @@
     (when reachable?
       (set! expressions (cons expr expressions)))
     types)
+
+  (define (infer-box-ref expr args env source expected reachable? [insts '()])
+    (define (infer-single arg context [want #f] [arg-reachable? reachable?])
+      (match (infer arg env (and want (list want)) arg-reachable?)
+        ['dead 'dead]
+        [(list type) type]
+        [types (raise-syntax-error 'pre-racket
+                                   (format "~a: expected 1 value, got ~a" context (length types))
+                                   (expression-source arg))]))
+    (unless (= (length args) 1)
+      (raise-syntax-error 'pre-racket (format "box-ref: expected 1 argument(s), got ~a" (length args)) source))
+    (define elem-var (unknown))
+    (define remaining-params 1)
+    (for ([inst (in-list insts)])
+      (match-define (list idx raw-type inst-source) inst)
+      (when (zero? remaining-params)
+        (raise-syntax-error 'pre-racket "inst-at: box-ref has no remaining type parameters" inst-source))
+      (unless (< idx remaining-params)
+        (raise-syntax-error 'pre-racket
+                            (format "inst-at: type parameter index ~a out of range for box-ref (~a remaining)"
+                                    idx remaining-params)
+                            inst-source))
+      (define inst-type (substitute-type raw-type rigid-types))
+      (check-box-ref-payload! inst-type inst-source)
+      (unify! elem-var inst-type inst-source "box-ref inst-at")
+      (set! remaining-params (sub1 remaining-params)))
+    (define handle-arg (car args))
+    (define handle-type (infer-single handle-arg "box-ref argument 1" #f reachable?))
+    (define handle-dead? (dead-expr? handle-arg))
+    (unless (eq? handle-type 'dead)
+      (define resolved-handle (resolve handle-type))
+      (match resolved-handle
+        [`(View (EBox ,_))
+         (raise-syntax-error 'pre-racket
+                             (format "box-ref: cannot dereference View of Empty-Boxof ~s"
+                                     (type-datum resolved-handle))
+                             (expression-source handle-arg))]
+        [_ (void)])
+      (unify! `(View (Box ,elem-var)) handle-type (expression-source handle-arg) "box-ref argument 1"))
+    (define resolved-elem (resolve elem-var))
+    (when (and (not handle-dead?) (not (unknown? resolved-elem)))
+      (check-box-ref-payload! resolved-elem source))
+    (set! instances (cons (list expr 'box-ref source elem-var 'BoxRef reachable?) instances))
+    (cond
+      [handle-dead?
+       (hash-set! dead expr #t)
+       'dead]
+      [else
+       (unpack-channel-type (view-project resolved-elem))]))
 
   (define (infer-heap-op expr name args env source expected reachable? [insts '()])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(swap peek)))
@@ -938,6 +1078,16 @@
             [_ "cannot infer the expression type"]))
         (raise-syntax-error 'pre-racket message (expression-source expr)))
       (hash-set! results expr types)))
+  ;; Re-verify all reachable view exit types after full unification.
+  (for ([exit (in-list (reverse view-exits))])
+    (match-define (list view-expr body-types view-source view-reachable?) exit)
+    (when (and view-reachable? (not (dead-expr? view-expr)))
+      (for ([t (in-list body-types)])
+        (define rt (resolve t))
+        (when (contains-view? rt)
+          (raise-syntax-error 'pre-racket
+                              (format "view: result type cannot contain View, got ~s" (type-datum rt))
+                              view-source)))))
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
@@ -947,6 +1097,7 @@
                  (unknown? type))
       (cond
         [(eq? kind 'Stack) (check-stack-payload! callee variable source)]
+        [(eq? kind 'BoxRef) (check-box-ref-payload! type source)]
         [(eq? kind 'Peek) (check-peek-payload! type source)]
         ;; Allocation and release quantify over objects with a static layout.
         [(memq callee '(ebox debox))
@@ -963,10 +1114,12 @@
 
 (define (check-linearity def inputs match-variants results resolved-matches)
   (define (dead? state) (eq? state 'dead))
+  (define linear-binders (mutable-seteq))
 
   (define (available-add available binders types)
     (for/fold ([available available])
-              ([binder (in-list binders)] [type (in-list types)] #:unless (copyable-type? type))
+              ([binder (in-list binders)] [type (in-list types)] #:unless (unrestricted-type? type))
+      (set-add! linear-binders binder)
       (set-add available binder)))
 
   (define (show-bindings binders)
@@ -997,13 +1150,30 @@
             [(or `(const ,_) `(bool ,_)) state]
             [`(var ,binder)
              (cond
-               [(copyable-type? (car (hash-ref results expr))) state]
+               [(unrestricted-type? (car (hash-ref results expr))) state]
                [(set-member? state binder) (set-remove state binder)]
                [else
                 (raise-syntax-error 'pre-racket
                                     (format "linear binding already consumed: ~a" (binding-name binder))
                                     source)])]
             [`(ann ,value ,_) (use value state)]
+            [`(view ,frozen-pairs ,body)
+             (define-values (inner-state frozen-linear)
+               (for/fold ([st state] [fl (seteq)]) ([pair (in-list frozen-pairs)])
+                 (match-define (cons _inner outer) pair)
+                 (cond
+                   [(not (set-member? linear-binders outer))
+                    (values st fl)]
+                   [(set-member? st outer)
+                    (values (set-remove st outer) (set-add fl outer))]
+                   [else
+                    (raise-syntax-error 'pre-racket
+                                        (format "linear binding already consumed: ~a" (binding-name outer))
+                                        (binding-source outer))])))
+             (define after-body (use body inner-state))
+             (if (dead? after-body)
+                 'dead
+                 (set-union after-body frozen-linear))]
             [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(values-at ,_ ,args))
              (for/fold ([state state]) ([arg (in-list args)])
                (use arg state))]
@@ -1065,7 +1235,12 @@
                          (match pat
                            [(? binding?) (list (cons pat type))]
                            [(struct-pattern _ sub-pats _)
-                            (define sub-types (nominal-instantiated-fields (car type) (cdr type)))
+                            (define-values (viewing? inner)
+                              (match type
+                                [`(View ,inner) (values #t inner)]
+                                [_ (values #f type)]))
+                            (define raw-sub-types (nominal-instantiated-fields (car inner) (cdr inner)))
+                            (define sub-types (if viewing? (map view-project raw-sub-types) raw-sub-types))
                             (flatten-pattern-leaves sub-pats sub-types)]))))
                     (define leaf-pairs (flatten-pattern-leaves binders field-types))
                     (define leaf-binders (map car leaf-pairs))

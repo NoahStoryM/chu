@@ -132,4 +132,39 @@
     (check-equal? (count-ops (func-body-by-id mod '$f5) 'i32.store) 1)
     (check-equal? (count-ops (func-body-by-id mod '$f7) 'call) 1)
     (check-equal? (count-ops (func-body-by-id mod '$f7) 'i32.load) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f7) 'i32.store) 1)))
+    (check-equal? (count-ops (func-body-by-id mod '$f7) 'i32.store) 1))
+
+  (test-case "Read-only View traversals (sum-list, get-tail) emit zero i32.store instructions"
+    (define (count-ops instrs op)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(,head ,_ ...) #:when (eq? head op) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...)) (+ (count-ops t op) (count-ops e op))]
+          [`(if ,_ ... (then ,t ...)) (count-ops t op)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(block ,_ ,body ...) (count-ops body op)]
+          [_ 0])))
+    (define (func-body-by-id mod id)
+      (wasm-func-body
+       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod))))
+
+    (define mod
+      (compile-datums-wasm
+       '((struct nil () #:type-name Nil)
+         (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+         ;; $f0: sum-list (pure read-only traversal -> 0 i32.store)
+         (: sum-list (→ (View (Listof i32)) i32))
+         (define (sum-list xs)
+           (match (box-ref xs)
+             [(nil) 0]
+             [(cons h t) (i32+ h (sum-list t))]))
+         ;; $f1: get-tail (returns sub-view -> 0 i32.store)
+         (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
+         (define (get-tail xs)
+           (match (box-ref xs)
+             [(nil) xs]
+             [(cons _ t) t])))))
+
+    (check-equal? (count-ops (func-body-by-id mod '$f0) 'i32.store) 0)
+    (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.store) 0)))

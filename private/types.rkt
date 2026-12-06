@@ -9,7 +9,7 @@
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          current-pre-racket-tier reserved-forms reserved-name?
-         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? scalar-type? scalar-export-scheme? kind-allows?
+         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
          type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
@@ -47,12 +47,12 @@
   '(let let* let-values let*-values values begin if cond and or ann ⊗ ⊕ :
         define define-syntax define-syntax-rule syntax-rules
         define-type struct enum match match/box match/enum match-let* match-let*-values
-        values-at match/values match/values-at absurd inst-at))
+        values-at match/values match/values-at absurd inst-at view))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof Struct Values U ⊎ Void Nothing
-                   → -> ⊸ ∀ All Type Word Copy void not ebox debox put take swap peek
+      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof View Struct Values U ⊎ Void Nothing
+                   → -> ⊸ ∀ All Type Word Copy void not ebox debox put take swap peek box-ref
                    i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
                    s32shr s32< s32<= s32> s32>=
                    u32shr u32< u32<= u32> u32>=))))
@@ -78,6 +78,7 @@
 (define (channel-type? type [names '()])
   (match type
     [(? exact-nonnegative-integer?) #t]
+    [`(View ,inner) (channel-type? inner names)]
     [`(⊗ ,parts ...) (andmap (λ (part) (channel-type? part names)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (arm) (channel-type? arm names)) arms)]
     [`(,(? nominal-struct-head? head) ,_ ...) #t]
@@ -86,6 +87,7 @@
 (define (zero-factor? type [seen '()])
   (match type
     ['0 #t]
+    [`(View ,inner) (zero-factor? inner seen)]
     [`(⊗ ,parts ...) (ormap (λ (p) (zero-factor? p seen)) parts)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -96,6 +98,7 @@
 (define (uninhabited-type? type [seen '()])
   (match type
     ['0 #t]
+    [`(View ,inner) (uninhabited-type? inner seen)]
     [`(⊗ ,parts ...) (ormap (λ (p) (uninhabited-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (uninhabited-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -104,13 +107,40 @@
                  (nominal-instantiated-fields head args)))]
     [_ #f]))
 
-;; Stack-passable types valid for value passing and generalized Box/EBox operations
-;; (excludes 0, 0-factor products/structs, and nominal enums).
+;; Recursive predicate detecting any borrow capability (View) anywhere in a normalized type.
+;; Uses a fresh traversal-local mutable hasheq of visited nominal heads (by eq?) to inspect
+;; each uninstantiated field template at most once per call, while always checking explicit
+;; type arguments on every occurrence so parameter-changing recursive structs and deep
+;; diamond DAGs run in linear time and borrows hidden in arguments cannot evade.
+(define (contains-view? type)
+  (define visited (make-hasheq))
+  (let loop ([t type])
+    (match t
+      [`(View ,_) #t]
+      [`(Box ,inner) (loop inner)]
+      [`(EBox ,inner) (loop inner)]
+      [`(⊗ ,parts ...) (ormap loop parts)]
+      [`(⊕ ,arms ...) (ormap loop arms)]
+      [`(,(? nominal-struct-head? head) ,args ...)
+       (or (ormap loop args)
+           (and (not (hash-has-key? visited head))
+                (begin
+                  (hash-set! visited head #t)
+                  (let ([fields (nominal-fields head)])
+                    (and fields (ormap loop fields))))))]
+      [`(,(? nominal? _) ,args ...)
+       (ormap loop args)]
+      [_ #f])))
+
+;; Stack-passable owned types valid for generalized Box/EBox payloads
+;; (excludes 0, 0-factor products/structs, nominal enums, and any View-containing type).
 (define (stack-type? type [names '()])
   (and (channel-type? type names)
-       (not (zero-factor? type))))
+       (not (zero-factor? type))
+       (not (contains-view? type))))
 
-;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier.
+;; Concrete copyability is separate from the Word-sized [t : Copy] quantifier
+;; and separate from in-scope View unrestrictedness.
 ;; A nominal struct is copyable iff all of its instantiated fields are copyable.
 (define (copyable-type? type [seen '()])
   (match type
@@ -122,6 +152,49 @@
           (andmap (λ (f) (copyable-type? f (cons type seen)))
                   (nominal-instantiated-fields head args)))]
     [_ #f]))
+
+;; Types freely duplicable and droppable within lexical scope (Copy or View-projected).
+;; Never implies Copy quantifier membership.
+(define (unrestricted-type? type [seen '()])
+  (match type
+    [`(View ,_) #t]
+    [(or 'i32 'Boolean (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [`(⊗ ,parts ...) (andmap (λ (p) (unrestricted-type? p seen)) parts)]
+    [`(⊕ ,arms ...) (andmap (λ (a) (unrestricted-type? a seen)) arms)]
+    [`(,(? nominal-struct-head? head) ,args ...)
+     (and (not (member type seen))
+          (andmap (λ (f) (unrestricted-type? f (cons type seen)))
+                  (nominal-instantiated-fields head args)))]
+    [_ #f]))
+
+;; Modal View projection / normalization:
+;;   - (View T) ≡ T for concrete Copy types (including a : Copy and copyable structs)
+;;   - (View (View T)) ≡ (View T)
+;;   - (View (Box U)) and (View (EBox U)) stop at the Box/EBox boundary
+;;   - (View (⊗ A B)) ≡ (⊗ (View A) (View B)), (View (⊕ A B)) ≡ (⊕ (View A) (View B))
+;;   - (View S) for non-Copy nominal struct S preserves S's nominal identity
+;;   - (View a) for non-Copy Word/Type variable a stays opaque (View a)
+(define (view-project type [kind-env '()])
+  (match type
+    [`(View ,_) type]
+    [(or 'i32 'Boolean (? exact-nonnegative-integer?) (rigid _ 'Copy)) type]
+    [(? symbol? name)
+     (define entry (assq name kind-env))
+     (if (and entry (eq? (caddr entry) 'Copy)) name `(View ,name))]
+    [`(Box ,_) `(View ,type)]
+    [`(EBox ,_) `(View ,type)]
+    [`(⊗ ,parts ...)
+     (pack-product (append-map (λ (p) (unpack-channel-type (view-project p kind-env))) parts))]
+    [`(⊕ ,arms ...)
+     (define projected (map (λ (a) (view-project a kind-env)) arms))
+     (if (andmap (λ (a) (eq? a '1)) projected)
+         (length projected)
+         `(⊕ ,@projected))]
+    [`(,(? nominal-struct-head?) ,_ ...)
+     (if (copyable-type? (apply-kind-env type kind-env))
+         type
+         `(View ,type))]
+    [_ `(View ,type)]))
 
 (define (apply-kind-env type kind-env)
   (if (null? kind-env)
@@ -149,9 +222,10 @@
 
 ;; Quantifier [t : Copy] means copyable AND 1 Word; Type/Word mean 1 Word.
 (define (kind-allows? kind type)
-  (if (eq? kind 'Copy)
-      (and (word-type? type) (copyable-type? type))
-      (word-type? type)))
+  (and (not (contains-view? type))
+       (if (eq? kind 'Copy)
+           (and (word-type? type) (copyable-type? type))
+           (word-type? type))))
 
 (define (type-datum type)
   (match type
@@ -163,7 +237,9 @@
     [_ type]))
 
 (define (type-layout type [names '()])
-  (match type
+  (if (contains-view? type)
+      #f
+      (match type
     [`(,(? nominal-struct-head? head) ,args ...)
      (cond
        [(zero-factor? type) #f]
@@ -183,7 +259,7 @@
      (and (stack-type? type names)
           (let ([slots (type-slots type names)])
             (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
-    [_ (and (word-type? type names) (layout 4 4 '()))]))
+    [_ (and (word-type? type names) (layout 4 4 '()))])))
 
 (define (zero-slot-object? type [names '()])
   (match (type-layout type names)
@@ -198,6 +274,7 @@
 (define (type-slots type [names '()])
   (match type
     [(or '0 '1) 0]
+    [`(View ,inner) (type-slots inner names)]
     [(? exact-nonnegative-integer?) 1]
     [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
     [`(⊕ ,arms ...)
@@ -461,6 +538,10 @@
      (if (andmap (λ (arm) (eq? arm '1)) normalized-arms)
          (length normalized-arms)
          `(⊕ ,@normalized-arms))]
+    [`(View ,inner)
+     (view-project (norm inner) kind-env)]
+    [`(View ,_ ...)
+     (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
     [_
      (define type (normalize-value-type datum type-env kind-env nominals aliases source active
                                         #:defer-checks? defer-checks?))
@@ -501,6 +582,10 @@
     (when (zero-factor? normalized)
       (raise-syntax-error 'pre-racket
                           (format "Box and EBox cannot contain uninhabited type ~s" (type-datum normalized))
+                          source))
+    (when (contains-view? normalized)
+      (raise-syntax-error 'pre-racket
+                          (format "Box and EBox cannot contain View type ~s" (type-datum normalized))
                           source)))
   normalized)
 
@@ -584,6 +669,7 @@
                  (λ ()
                    (raise-arguments-error 'substitute-type "unbound type variable"
                                           "variable" name)))]
+      [`(View ,inner) (view-project (substitute inner))]
       [`(,constructor ,types ...) `(,constructor ,@(map substitute types))])))
 
 (define (instantiate-signature scheme fresh-type)

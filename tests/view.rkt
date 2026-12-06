@@ -510,4 +510,19 @@
                (debox eb2)
                (i32+ s v2)))))))
     (check-equal? (eval-pre-racket-export checked-box 'probe) (eval-ok '(72)))
-    (check-true (wasm-module? (lower-to-wasm checked-box)))))
+    (check-true (wasm-module? (lower-to-wasm checked-box))))
+  (test-case "contains-view? visits each nominal field template once on a depth-26 diamond boxed struct DAG"
+    (define depth 26)
+    (define dag-decls
+      (append
+       (for/list ([i (in-range depth)])
+         (define ctor (string->symbol (format "s~a" i)))
+         (define tname (string->symbol (format "T~a" i)))
+         (define next-t (string->symbol (format "T~a" (add1 i))))
+         `(struct ,ctor ([x : (Box ,next-t)] [y : (Box ,next-t)]) #:type-name ,tname))
+       `((struct last ([x : i32]) #:type-name ,(string->symbol (format "T~a" depth)))
+         (: probe (-> i32))
+         (define (probe) 42))))
+    (define checked (compile-datums-checked dag-decls))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(42)))
+    (check-true (wasm-module? (lower-to-wasm checked)))))

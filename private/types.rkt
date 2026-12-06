@@ -108,25 +108,29 @@
     [_ #f]))
 
 ;; Recursive predicate detecting any borrow capability (View) anywhere in a normalized type.
-;; Tracks visited nominal heads (by eq?) and inspects uninstantiated field templates while
-;; always checking explicit type arguments, so parameter-changing recursive structs
-;; (e.g., Nest(a) -> Box (Nest (Box a))) terminate and borrows hidden in arguments cannot evade.
-(define (contains-view? type [seen '()])
-  (match type
-    [`(View ,_) #t]
-    [`(Box ,inner) (contains-view? inner seen)]
-    [`(EBox ,inner) (contains-view? inner seen)]
-    [`(⊗ ,parts ...) (ormap (λ (p) (contains-view? p seen)) parts)]
-    [`(⊕ ,arms ...) (ormap (λ (a) (contains-view? a seen)) arms)]
-    [`(,(? nominal-struct-head? head) ,args ...)
-     (or (ormap (λ (a) (contains-view? a seen)) args)
-         (and (not (memq head seen))
-              (let ([fields (nominal-fields head)])
-                (and fields
-                     (ormap (λ (f) (contains-view? f (cons head seen))) fields)))))]
-    [`(,(? nominal? _) ,args ...)
-     (ormap (λ (a) (contains-view? a seen)) args)]
-    [_ #f]))
+;; Uses a fresh traversal-local mutable hasheq of visited nominal heads (by eq?) to inspect
+;; each uninstantiated field template at most once per call, while always checking explicit
+;; type arguments on every occurrence so parameter-changing recursive structs and deep
+;; diamond DAGs run in linear time and borrows hidden in arguments cannot evade.
+(define (contains-view? type)
+  (define visited (make-hasheq))
+  (let loop ([t type])
+    (match t
+      [`(View ,_) #t]
+      [`(Box ,inner) (loop inner)]
+      [`(EBox ,inner) (loop inner)]
+      [`(⊗ ,parts ...) (ormap loop parts)]
+      [`(⊕ ,arms ...) (ormap loop arms)]
+      [`(,(? nominal-struct-head? head) ,args ...)
+       (or (ormap loop args)
+           (and (not (hash-has-key? visited head))
+                (begin
+                  (hash-set! visited head #t)
+                  (let ([fields (nominal-fields head)])
+                    (and fields (ormap loop fields))))))]
+      [`(,(? nominal? _) ,args ...)
+       (ormap loop args)]
+      [_ #f])))
 
 ;; Stack-passable owned types valid for generalized Box/EBox payloads
 ;; (excludes 0, 0-factor products/structs, nominal enums, and any View-containing type).

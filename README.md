@@ -116,7 +116,7 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Word` (default for bare `t`) | Inhabited, `View`-free single-word types (`Word(T) ⇒ slots(T) = 1`: `i32`, `Boolean`, `Box`/`EBox`, 1-field `Word` structs) | Exactly once |
+| `Word` (default for bare `t`) | `i32`, `Boolean`, `Box`/`EBox`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
 | `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 | `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
 
@@ -124,11 +124,15 @@ Five predicates remain strictly distinct across the type system and host boundar
 width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
 `unrestricted-type?` (`Copy` or `View`), and host scalar export (`scalar-type?`):
 
-- `Word(T) ⇒ slots(T) = 1` is a **one-way implication**, and `Word` cannot be
+- `Word` is defined by membership above, so `Word(T) ⇒ slots(T) = 1` (and
+  `¬contains-view?(T)`) is a **one-way implication**, not an equivalence:
+  inhabited 1-slot types `2` and `(⊕ 0 i32)` are excluded, and `Word` cannot be
   relaxed to arbitrary 1-slot types. Because single-inhabited sums elide their
-  runtime tag, `i32`, `(⊕ 0 i32)`, and `(⊕ 0 0)` all have `slots = 1`, yet
-  `(⊕ 0 0)` is statically uninhabited so `slots((⊕ (⊕ 0 0) i32)) = 1` while
-  `slots((⊕ i32 i32)) = 2`. Allowing `a = (⊕ 0 0)` to instantiate
+  runtime tag based on `uninhabited-type?`, `i32`, `(⊕ 0 i32)`, and `(⊕ 0 0)`
+  all have `slots = 1`, yet `(⊕ 0 0)` satisfies `uninhabited-type?` so
+  `slots((⊕ (⊕ 0 0) i32)) = 1` while `slots((⊕ i32 i32)) = 2` (by contrast,
+  `Box (⊕ 0 0)` satisfies `Word` because `uninhabited-type?` stops at a box
+  handle). Allowing `a = (⊕ 0 0)` to instantiate
   `(: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))` would cause a 2-slot polymorphic
   body to disagree with a 1-slot concrete caller ABI.
 - **Zero-slot logical arities**: `0` (`Nothing`), `1` (`Void`), and 0-field nominal

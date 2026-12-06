@@ -103,6 +103,19 @@ The guiding principles are:
 - Separate logical resource semantics from physical representation and backend choices.
 - Prefer testable, independently useful experiments over premature architectural commitments.
 - Distinguish proven guarantees from design intentions and empirical observations.
+- **Mechanism–policy separation:** provide composable resource mechanisms without prescribing a single operating system or resource-management policy.
+- **Recursive composability:** investigate whether computing environments can construct and host other computing environments under the same resource semantics, subject to explicit isolation and resource constraints.
+- **Resource-aware semantics:** explore how computational costs and resource budgets can become explicit, composable aspects of computation, without assuming that all costs can be determined statically.
+- **Human comprehensibility at the interface:** prioritize the complexity that users must understand to operate, predict, and compose the finished system, rather than requiring them to understand every implementation detail.
+
+### User-facing simplicity and implementation complexity
+
+A system should be understandable to its users through a coherent model of its observable behavior: what operations mean, which resources and permissions they require, what they cost, and what happens on failure. The complexity of that model matters more to everyday use than the complexity of the code implementing it. Just as users of a high-level language need not read the generated assembly, users of a computing environment need not master its internal implementation to use it effectively.
+
+As AI-assisted engineering advances, increasingly sophisticated implementations may become practical behind simple, stable abstractions. AI can assist in constructing, analyzing, and maintaining those implementations; type checkers, tests, and proof assistants can help discharge precisely stated correctness obligations. This shifts the emphasis of human understanding toward specifying intended behavior, choosing policies, understanding guarantees and limitations, and inspecting the consequences of actions.
+
+This is not a license for arbitrary implementation complexity or an assumption that AI-generated code is correct. Implementation complexity still affects the trusted computing base, verification effort, performance, and maintainability. Formal proofs establish properties relative to their specifications and assumptions, not the correctness of every user intention. The aim is to make necessary complexity tractable through abstraction and machine-checkable evidence, while keeping the system's user-facing semantics coherent and intelligible.
+
 
 Key open questions include:
 

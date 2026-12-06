@@ -961,6 +961,79 @@ SOURCE
                     [() (debox eb-z)])
         (values s1 s2 f-xs t-nonempty t-empty p-t p-f dbl mixed kept-v bv1 bv2 bv3 (i32+ zv (i32+ f-ys f-emp)))))))
 
+(define idempotent-view-diff-program
+  '((struct nil () #:type-name Nil)
+    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (define-type (Listof a) (Box (⊕ Nil (Cons a))))
+
+    (define-syntax-rule (read-with-view b)
+      (view (b) (box-ref b)))
+
+    (: mk-nil (∀ (a) (→ (Listof a))))
+    (define (mk-nil)
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 0 (nil))))
+
+    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (define (mk-cons h t)
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 1 (cons h t))))
+
+    (: free-list (→ (Listof i32) i32))
+    (define (free-list xs)
+      (match/box [eb xs]
+        [(nil) (debox eb) 0]
+        [(cons h t) (debox eb) (i32+ h (free-list t))]))
+
+    (: sum-list (→ (View (Listof i32)) i32))
+    (define (sum-list xs)
+      (match (box-ref xs)
+        [(nil) 0]
+        [(cons h t) (i32+ h (sum-list t))]))
+
+    (: sum-via-review (→ (View (Listof i32)) i32))
+    (define (sum-via-review xs)
+      (view (xs) (sum-list xs)))
+
+    (: read-mixed (→ (View (⊕ (Box i32) (View (Box i32)))) i32))
+    (define (read-mixed vm)
+      (match/values-at vm
+        [(0 b) (box-ref b)]
+        [(1 vb) (box-ref vb)]))
+
+    (: consume-mixed (→ (⊕ (Box i32) (View (Box i32))) i32))
+    (define (consume-mixed m)
+      (match/values-at m
+        [(0 b) (let*-values ([(eb v) (take b)]) (debox eb) v)]
+        [(1 vb) (box-ref vb)]))
+
+    (: idempotent-view-probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+    (define (idempotent-view-probe)
+      (let*-values ([(x) (put (ann (ebox) (Empty-Boxof i32)) 29)]
+                    [(nested-v) (view (x) (view (x) (box-ref x)))]
+                    [(eb-x x-v) (take x)]
+                    [() (debox eb-x)]
+                    [(xs) (mk-cons 10 (mk-cons 20 (mk-nil)))]
+                    [(rev-sum) (view (xs) (sum-via-review xs))]
+                    [(freed-sum) (free-list xs)]
+                    [(b) (put (ann (ebox) (Empty-Boxof i32)) 7)]
+                    [(m-owned) (read-with-view b)]
+                    [(m-viewed) (view (b) (read-with-view b))]
+                    [(eb-b b-v) (take b)]
+                    [() (debox eb-b)]
+                    [(outer) (put (ann (ebox) (Empty-Boxof i32)) 100)]
+                    [(owned1) (put (ann (ebox) (Empty-Boxof i32)) 11)]
+                    [(r0 c0 r1 c1)
+                     (view (outer)
+                       (let* ([m0 (ann (values-at 0 owned1) (⊕ (Box i32) (View (Box i32))))]
+                              [m1 (ann (values-at 1 outer) (⊕ (Box i32) (View (Box i32))))]
+                              [r0 (view (m0) (read-mixed m0))]
+                              [c0 (consume-mixed m0)]
+                              [r1 (view (m1) (read-mixed m1))]
+                              [c1 (consume-mixed m1)])
+                         (values r0 c0 r1 c1)))]
+                    [(eb-o o-v) (take outer)]
+                    [() (debox eb-o)])
+        (values nested-v x-v rev-sum freed-sum m-owned (i32+ m-viewed b-v) r0 (i32+ c0 r1) (i32+ c1 o-v))))))
+
 (define (non-returning-box-operand-program arm)
   `((: boom (→ (⊕ 0 i32) i32))
     (define (boom s)
@@ -1060,6 +1133,8 @@ SOURCE
                   `(("elision-probe" . ,(eval-ok '(73 11 20 31 40 21 99 55)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked view-diff-program))
                   `(("view-probe" . ,(eval-ok '(60 60 60 50 0 60 3 120 42 10 77 77 77 58)))))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked idempotent-view-diff-program))
+                  `(("idempotent-view-probe" . ,(eval-ok '(29 29 30 30 7 14 11 111 200)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1263,6 +1338,8 @@ SOURCE
                    (compile-datums-checked writeback-elision-diff-program))
              (cons "view-diff-program"
                    (compile-datums-checked view-diff-program))
+             (cons "idempotent-view-diff-program"
+                   (compile-datums-checked idempotent-view-diff-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list non-returning-box-operand-fixtures)])

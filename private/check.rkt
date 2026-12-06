@@ -767,11 +767,6 @@
                                    (format "cannot access frozen binding inside view: ~a" (binding-name outer))
                                    (binding-source outer)))
              (define outer-ty (resolve (hash-ref env outer)))
-             (when (contains-view? outer-ty)
-               (raise-syntax-error 'pre-racket
-                                   (format "view: cannot re-view binding ~a of View type ~s"
-                                           (binding-name outer) (type-datum outer-ty))
-                                   (binding-source outer)))
              (values (hash-set (hash-remove e outer) inner (view-project outer-ty))
                      (set-add f outer))))
          (define body-types

@@ -116,25 +116,41 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Type` (default) | Word types in v0.1 | Exactly once |
-| `Word` | Single-word types (`Word(T) ⇒ slots(T) = 1`: `i32`, `Boolean`, `Box`/`EBox`, 1-field `Word` structs) | Exactly once |
+| `Word` (default for bare `t`) | Inhabited, `View`-free single-word types (`Word(T) ⇒ slots(T) = 1`: `i32`, `Boolean`, `Box`/`EBox`, 1-field `Word` structs) | Exactly once |
 | `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
+| `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
 
-Four predicates remain strictly distinct across the type system and host boundary—slot
-width (`type-slots`), `Word` membership, concrete `copyable-type?`, and host scalar
-export (`scalar-type?`):
+Five predicates remain strictly distinct across the type system and host boundary—slot
+width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
+`unrestricted-type?` (`Copy` or `View`), and host scalar export (`scalar-type?`):
 
-- `Word(T) ⇒ slots(T) = 1` is a **one-way implication**, not an equivalence: finite
-  type `2` and `Boolean` are both 1-slot and copyable, yet only `Boolean` satisfies
-  `Word` (and `[t : Copy]`), and neither is auto-exported as a bare host `i32`.
-- Concrete `copyable-type?` is distinct from the Word-sized `[t : Copy]` quantifier:
-  `0`, multi-field copyable structs such as `Point(i32, i32)`, and copyable unboxed
-  sums such as `(⊕ i32 i32)` can be duplicated or dropped in concrete code, while
-  still being rejected by `∀ ([t : Copy])` (which requires a single `Word`).
-- Handles (`Box`, `EBox`) satisfy `Word` (`1` slot) but are strictly linear even
-  when they contain a copyable value.
+- `Word(T) ⇒ slots(T) = 1` is a **one-way implication**, and `Word` cannot be
+  relaxed to arbitrary 1-slot types. Because single-inhabited sums elide their
+  runtime tag, `i32`, `(⊕ 0 i32)`, and `(⊕ 0 0)` all have `slots = 1`, yet
+  `(⊕ 0 0)` is statically uninhabited so `slots((⊕ (⊕ 0 0) i32)) = 1` while
+  `slots((⊕ i32 i32)) = 2`. Allowing `a = (⊕ 0 0)` to instantiate
+  `(: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))` would cause a 2-slot polymorphic
+  body to disagree with a 1-slot concrete caller ABI.
+- **Zero-slot logical arities**: `0` (`Nothing`), `1` (`Void`), and 0-field nominal
+  `struct`s (such as `Unit`) all occupy `0` Wasm stack slots, yet differ in
+  inhabitance and logical value arity: `0` is uninhabited with **1** logical
+  channel value (and disallowed in `Box`/`struct` fields), `1` / `Void` is
+  inhabited with **0** logical values (`(Values)`), and a 0-field nominal `struct`
+  is inhabited with **1** logical value (passed explicitly as `(unit)` and matched
+  as `(unit)`).
+- **Owned vs. borrowed 1-slot permissions**: `i32`, `(Box i32)`, and
+  `(View (Box i32))` all occupy `1` Wasm `i32` slot, yet only `i32` and `(Box i32)`
+  satisfy `Word`, only `i32` satisfies `Copy` and host export, and `(View (Box i32))`
+  is in-scope `unrestricted-type?` (duplicable/droppable inside `view`) while
+  non-`Word`, non-`Copy`, and `contains-view?`.
+- Concrete `copyable-type?` is distinct from the Word-sized `[t : Copy]` quantifier
+  and from host scalar export: `Point(i32, i32)` (2 slots), finite type `2` (1 slot),
+  and `(⊕ 0 i32)` (1 slot) are concrete `copyable-type?` yet rejected by
+  `∀ ([t : Copy])`; `Boolean` satisfies `Word` and `[t : Copy]` but is not
+  auto-exported as a bare host `i32`.
 
-A bare binder `t` means `[t : Type]`. `Copy` satisfies both `Word` and `Type`,
+A bare binder `t` defaults to `Word` (stored canonically with compatibility alias
+`Type`). `Copy` satisfies `Word` (and `Type`),
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
 signature permits it. Each call infers its type arguments by equality and
 then checks their kinds. Inside a polymorphic body, each type parameter is a
@@ -274,7 +290,7 @@ traversals without lifetime annotations:
 - **Discipline & escape prevention**: `View` values are freely duplicable and
   droppable within scope and may be passed to and returned from internal functions
   (e.g., `get-tail : (→ (View (Listof i32)) (View (Listof i32)))`), but cannot
-  instantiate `Type`/`Word`/`Copy` quantifiers, cannot be written into owned
+  instantiate `Word`/`Copy` (or alias `Type`) quantifiers, cannot be written into owned
   `Box`/`EBox`/`struct` containers, cannot cross host exports, and cannot escape
   a `(view ...)` exit boundary.
 - **Lowering & Path A**: `view` is zero-cost in Wasm and `box-ref` emits only
@@ -479,10 +495,10 @@ Out-of-space allocation traps.
 Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
 unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
 multi-inhabited boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))`
-(or via a 2-line user `define-syntax-rule` macro expanding to it), `private/lower.rkt`
-fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only the tag at
-offset `0`, dispatches, and loads only the active arm's payload slots before the
-arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.
+(or via a 2-line user `define-syntax-rule` expanding to it), `private/lower.rkt`
+fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only
+the tag at offset `0`, dispatches, and loads only the active arm's payload slots
+before the arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.
 The same tag-first fusion applies to read-only `(match (box-ref xs) ...)` over
 `(View (Box (⊕ ...)))` with zero `i32.store` instructions. When a sum has only a
 single inhabited arm (such as `(⊕ 0 A)`), both the runtime tag and `br_table`
@@ -544,7 +560,7 @@ and freeing the input's `Nil` shell.
 (: box (All (t) (-> t (Boxof t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (All ([t : Type]) (-> (Boxof t) t)))
+(: unbox (All ([t : Word]) (-> (Boxof t) t)))
 (define (unbox b)
   (let*-values ([(eb v) (take b)])
     (debox eb)

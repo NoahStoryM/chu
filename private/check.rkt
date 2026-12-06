@@ -881,19 +881,26 @@
                                   (format "values-at 0: expected ~a payload value(s), got ~a"
                                           (length target-types) (length args))
                                   source))
-            (define any-dead?
-              (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list target-types)] [index (in-naturals 1)])
+            (define-values (got-rev any-dead?)
+              (for/fold ([acc '()] [dead? #f]) ([arg (in-list args)] [want (in-list target-types)] [index (in-naturals 1)])
                 (define context (format "values-at 0 payload ~a" index))
                 (define arg-live? (and reachable? (not dead?)))
                 (define got (infer-single arg context want arg-live? gamma))
-                (unless (eq? got 'dead)
-                  (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
-                (or dead? (dead-expr? arg))))
+                (define final-got
+                  (cond
+                    [(eq? got 'dead) 'dead]
+                    [else
+                     (check-subtype! want got arg gamma arg-live? (expression-source arg) context)
+                     (if (and (refine-type? (walk-norm want))
+                              (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
+                         want
+                         got)]))
+                (values (cons final-got acc) (or dead? (dead-expr? arg)))))
             (cond
               [any-dead?
                (hash-set! dead expr #t)
                'dead]
-              [else target-types])])]
+              [else (reverse got-rev)])])]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
          (validate-refine-type! annotated env source)
@@ -1178,7 +1185,26 @@
                 (define got (infer-single arg context hint (and reachable? (not d))))
                 (values (cons got acc) (or d (dead-expr? arg)))))
             (unless (memq 'dead got-rev)
-              (define inferred (channel-from-list (reverse got-rev)))
+              (define got-list (reverse got-rev))
+              (define selected-list
+                (if (and (eq? name 'put) (not handle-dead?)
+                         (= (length got-list) (length hint-payloads)))
+                    (for/list ([arg (in-list payload-args)]
+                               [got (in-list got-list)]
+                               [hint (in-list hint-payloads)]
+                               [index (in-naturals 2)])
+                      (define hw (and hint (walk-norm hint)))
+                      (define gw (walk-norm got))
+                      (if (and hw
+                               (or (refine-type? hw) (eq? hw 'i32))
+                               (or (refine-type? gw) (eq? gw 'i32)))
+                          (begin
+                            (check-subtype! hint got arg gamma reachable?
+                                            (expression-source arg) (format "~a argument ~a" name index))
+                            hint)
+                          got))
+                    got-list))
+              (define inferred (channel-from-list selected-list))
               (unify! elem-var inferred
                       (if (pair? payload-args) (expression-source (car payload-args)) source)
                       (format "~a argument 2" name)))

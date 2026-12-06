@@ -1392,4 +1392,143 @@
     ;; All-dead sums retain 1 tag slot, and remain uninhabited when nested inside an outer sum.
     (check-equal? (type-slots '(⊕ 0 0)) 1)
     (check-equal? (type-slots '(⊕ (⊕ 0 0) i32)) 1)
-    (check-equal? (type-slots '(⊕ (⊕ 0 0) (⊕ 0 0))) 2)))
+    (check-equal? (type-slots '(⊕ (⊕ 0 0) (⊕ 0 0))) 2))
+
+  ;; --- Issue #47 Step 1: Kind, ABI, zero-slot arity, and View permission invariants ---
+
+  (test-case "1-slot vs inhabitance vs Word ABI table (Issue #47 counterexample)"
+    (for ([row (in-list '((i32 1 #f #t #t 2)
+                          ((⊕ 0 i32) 1 #f #f #f 2)
+                          ((⊕ 0 0) 1 #t #f #f 1)))])
+      (match-define (list a expected-slots expected-uninhab? expected-word? expected-copy? expected-sum-slots) row)
+      (check-equal? (type-slots a) expected-slots)
+      (check-equal? (uninhabited-type? a) expected-uninhab?)
+      (check-equal? (word-type? a) expected-word?)
+      (check-equal? (kind-allows? 'Word a) expected-word?)
+      (check-equal? (kind-allows? 'Type a) expected-word?)
+      (check-equal? (kind-allows? 'Copy a) expected-copy?)
+      (check-equal? (type-slots `(⊕ ,a i32)) expected-sum-slots)))
+
+  (reject "Word polymorphism rejects (⊕ 0 0) in (→ i32 (⊕ a i32)) via inference (prevents 2-slot vs 1-slot ABI mismatch)"
+          #rx"right: type parameter requires a Word, got [(]⊕ 0 0[)]"
+          '((: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))
+            (define (right n) (values-at 1 n))
+            (: bad (→ i32 (⊕ (⊕ 0 0) i32)))
+            (define (bad n) (right n))))
+
+  (reject "Word polymorphism rejects (⊕ 0 0) in (→ i32 (⊕ a i32)) via explicit inst-at"
+          #rx"right: type parameter requires a Word, got [(]⊕ 0 0[)]"
+          '((: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))
+            (define (right n) (values-at 1 n))
+            (: bad (→ i32 (⊕ (⊕ 0 0) i32)))
+            (define (bad n) ((inst-at right 0 (⊕ 0 0)) n))))
+
+  (test-case "Zero-slot types (0, 1/Void, and 0-field nominal struct) have distinct inhabitance and logical arities"
+    (define-values (nominals _ops)
+      (parse-nominals (list #'(struct unit () #:type-name Unit))))
+    (define Unit (list (hash-ref nominals 'Unit)))
+    ;; 0 / Nothing: 0 slots, uninhabited, 1 logical channel value, unsized for Box/struct.
+    (check-equal? (type-slots '0) 0)
+    (check-true (uninhabited-type? '0))
+    (check-equal? (unpack-channel-type '0) '(0))
+    (check-false (word-type? '0))
+    (check-true (copyable-type? '0))
+    (check-false (kind-allows? 'Word '0))
+    (check-false (kind-allows? 'Copy '0))
+    (check-false (type-layout '0))
+    ;; 1 / Void: 0 slots, inhabited, 0 logical values.
+    (check-equal? (type-slots '1) 0)
+    (check-false (uninhabited-type? '1))
+    (check-equal? (unpack-channel-type '1) '())
+    (check-false (word-type? '1))
+    (check-true (copyable-type? '1))
+    (check-false (kind-allows? 'Word '1))
+    (check-false (kind-allows? 'Copy '1))
+    (check-equal? (type-layout '1) (layout 0 4 '()))
+    ;; 0-field nominal struct Unit: 0 slots, inhabited, 1 logical value.
+    (check-equal? (type-slots Unit) 0)
+    (check-false (uninhabited-type? Unit))
+    (check-equal? (unpack-channel-type Unit) (list Unit))
+    (check-false (word-type? Unit))
+    (check-true (copyable-type? Unit))
+    (check-false (kind-allows? 'Word Unit))
+    (check-false (kind-allows? 'Copy Unit))
+    (check-equal? (type-layout Unit) (layout 0 4 '()))
+    ;; Function call/return logical arities compile cleanly.
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct unit () #:type-name Unit)
+          (: take-zero (→ Nothing i32))
+          (define (take-zero z) (absurd z))
+          (: ret-void (→ Void))
+          (define (ret-void) (values))
+          (: take-void (→ Void i32))
+          (define (take-void) 7)
+          (: ret-unit (→ Unit))
+          (define (ret-unit) (unit))
+          (: take-unit (→ Unit i32))
+          (define (take-unit u)
+            (match u
+              [(unit) 11]))
+          (: probe (→ i32))
+          (define (probe)
+            (let*-values ([() (ret-void)]
+                          [(u) (ret-unit)])
+              (i32+ (take-void) (take-unit u)))))))))
+
+  (reject "0 / Nothing is rejected in nominal struct fields"
+          #rx"cannot contain uninhabited type|field .* cannot be uninhabited|uninhabited"
+          '((struct bad ([z : Nothing]))
+            (: probe (→ i32))
+            (define (probe) 0)))
+
+  (reject "0-field nominal struct Unit requires 1 explicit argument at call site"
+          #rx"take-unit: expected 1 argument[(]s[)], got 0"
+          '((struct unit () #:type-name Unit)
+            (: take-unit (→ Unit i32))
+            (define (take-unit u) (match u [(unit) 11]))
+            (: bad (→ i32))
+            (define (bad) (take-unit))))
+
+  (reject "Void function takes 0 logical parameters (cannot bind a parameter)"
+          #rx"parameter count does not match signature"
+          '((: bad (→ Void i32))
+            (define (bad x) 7)))
+
+  (test-case "Owned vs Borrowed (View) 1-slot types have distinct Word, Copy, unrestricted, View, and export permissions"
+    (define rows
+      (list (list 'i32 1 #t #t #t #f #t #t #t)
+            (list '(Box i32) 1 #t #f #f #f #t #f #f)
+            (list '(View (Box i32)) 1 #f #f #t #t #f #f #f)))
+    (for ([row (in-list rows)])
+      (match-define (list ty slots word? copy? unres? has-view? allow-word? allow-copy? export?) row)
+      (check-equal? (type-slots ty) slots)
+      (check-equal? (word-type? ty) word?)
+      (check-equal? (copyable-type? ty) copy?)
+      (check-equal? (unrestricted-type? ty) unres?)
+      (check-equal? (contains-view? ty) has-view?)
+      (check-equal? (kind-allows? 'Word ty) allow-word?)
+      (check-equal? (kind-allows? 'Type ty) allow-word?)
+      (check-equal? (kind-allows? 'Copy ty) allow-copy?)
+      (check-equal? (scalar-export-scheme? `(∀ () (→ (⊕ (⊗ ,ty)) (⊕ (⊗ i32))))) export?)))
+
+  (test-case "Concrete copyable-type? vs Copy quantifier vs host scalar-export-scheme?"
+    (define-values (nominals _ops)
+      (parse-nominals (list #'(struct point ([x : i32] [y : i32]) #:type-name Point))))
+    (define Point (list (hash-ref nominals 'Point)))
+    (define rows
+      (list (list Point 2 #t #f #f #f #f)
+            (list 2 1 #t #f #f #f #f)
+            (list '(⊕ 0 i32) 1 #t #f #f #f #f)
+            (list 'Boolean 1 #t #t #t #t #f)
+            (list 'i32 1 #t #t #t #t #t)))
+    (for ([row (in-list rows)])
+      (match-define (list ty slots copy? word? allow-word? allow-copy? export?) row)
+      (check-equal? (type-slots ty) slots)
+      (check-equal? (copyable-type? ty) copy?)
+      (check-equal? (word-type? ty) word?)
+      (check-equal? (kind-allows? 'Word ty) allow-word?)
+      (check-equal? (kind-allows? 'Copy ty) allow-copy?)
+      (check-equal? (scalar-export-scheme? `(∀ () (→ (⊕ (⊗ ,ty)) (⊕ (⊗ i32))))) export?)
+      (check-equal? (scalar-export-scheme? `(∀ () (→ (⊕ (⊗)) (⊕ (⊗ ,ty))))) export?))))

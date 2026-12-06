@@ -204,7 +204,7 @@ as hygienic `syntax-rules` prelude macros.
   and composes by nesting `((inst-at (inst-at f 0 i32) 0 (Box i32)) x y)`.
   Works on user `∀`/`All` functions, `ebox`/`debox` (any static-layout object type),
   `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
-  and polymorphic `struct`/`enum` operations (e.g. `((inst-at null 0 i32))`).
+  and polymorphic `struct` operations (e.g. `((inst-at pair 0 i32))`).
 - `(values-at k e ...)` constructs arm `k` (a static non-negative integer literal)
   of an unboxed sum against a known expected type (from return signature, call
   argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
@@ -221,11 +221,8 @@ as hygienic `syntax-rules` prelude macros.
   type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
   total arms, supplying `K` branches automatically maps them in order to the `K`
   inhabited tags (skipping all uninhabited `0` padding arms), while supplying
-  all `N` branches remains accepted for generic macros; `match`, `match/box`,
+  all `N` branches remains accepted for generic macros; `match`,
   `match-let*`, and `match-let*-values` automatically inherit this behavior.
-- `(match/enum [eb expr] [(variant field ...) body ...+] ...)` (`pre-racket`)
-  destructures a `Box` of a nominal `enum` or `struct` while binding the
-  reclaimed `EBox` in one fused dispatch (see below).
 
 **Prelude Macros** (`pre-racket/base` and `pre-racket`, expanded hygienically via `syntax-rules` before type checking):
 - `(begin e ...+)` evaluates one or more expressions in order and returns the
@@ -245,11 +242,12 @@ as hygienic `syntax-rules` prelude macros.
 - `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0` / `Nothing`.
 - `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
   matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
-- `(match/box [eb expr] [pat body ...+] ...)` expands to `(let-values ([(eb val) (take expr)]) (match val [pat body ...+] ...))`,
-  unboxing a `Box S` or `Box (⊕ ...)` into its reclaimed `EBox` and matching its payload in one step.
-  Because `match` and `match/box` bind one logical value per arm, use `let-values` with `take`
-  followed by `match/values` (e.g., `[() ...]` and `[(n) ...]`) when matching sums with 0-value (`1`)
-  or multi-value (`⊗`) arms such as `Box (⊕ 1 i32)`.
+- **Fused boxed-sum matching**: `(let-values ([(eb v) (take expr)]) (match v ...))`
+  (and `(match (box-ref expr) ...)` on `View (Box (⊕ ...))`) automatically lower in
+  `private/lower.rkt` to fused tag-first `br_table` dispatch that loads only the tag at
+  offset `0` and the active arm's payload slots before the arm body runs. Users who prefer
+  shorthand can define a 2-line hygienic `define-syntax-rule` expanding to `let-values` +
+  `take` + `match` and receive the exact same fused lowering.
 - `(match-let* ([pat rhs] ...) body ...+)` sequentially binds single-value irrefutable
   patterns (variables or nested `struct` patterns) via `match` with an implicit `begin` body.
 - `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
@@ -258,8 +256,8 @@ as hygienic `syntax-rules` prelude macros.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
-`s32*` vs `u32*` primitives. Multi-expression `define`, `match`, `match/box`,
-`match/values`, `match/values-at`, and `match/enum` bodies desugar like `begin`.
+`s32*` vs `u32*` primitives. Multi-expression `define`, `match`,
+`match/values`, and `match/values-at` bodies desugar like `begin`.
 
 ### Read-Only Borrowing (`View`, `view`, `box-ref`)
 
@@ -342,22 +340,23 @@ traversals without lifetime annotations:
 
 (: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
-  (match/box [eb xs]
-    [(nil)      (debox eb) acc]
-    [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))]))
+  (let-values ([(eb v) (take xs)])
+    (match v
+      [(nil)      (debox eb) acc]
+      [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
 ```
 
 ### Parameterized Type Aliases (`define-type`)
 
 Top-level `define-type` declarations introduce transparent nullary or
 parameterized type aliases usable anywhere a type appears (`:`, `ann`,
-`inst-at`, `Box`/`EBox`, `⊗`, `⊕`, `struct` fields, and `enum` variants):
+`inst-at`, `Box`/`EBox`, `⊗`, `⊕`, and `struct` fields):
 
 - Nullary: `(define-type Int i32)`
 - Parameterized: `(struct false () #:type-name False)` with `(define-type (Option a) (U a False))`
 - Aliases may reference each other in any order and mutually reference nominal
-  `struct`/`enum` types (e.g., `(define-type (Listof a) (Boxof (List-Node a)))`
-  with `(enum (a) List-Node (null) (cons a (Listof a)))`), while direct or
+  `struct` types (e.g., `(define-type (Listof a) (Boxof (U Nil (Cons a))))`
+  with `(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)`), while direct or
   indirect alias-only cycles are rejected.
 
 ### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules`)
@@ -374,7 +373,7 @@ phase 1):
   caller variables or collide across repeated invocations; free identifiers in a
   template cannot capture caller locals.
 - Expansion skips type positions (`:`, `ann` and `inst-at` types, `define-type`,
-  `struct`, and `enum` declarations) and preserves source locations so type and linearity errors
+  and `struct` declarations) and preserves source locations so type and linearity errors
   point to either the offending macro argument or the invoking macro call site.
 
 ```racket
@@ -441,10 +440,9 @@ side-effecting expressions.
 `ebox` and `debox` accept any valid heap object with a statically known layout:
 Word types, `1` / `Void`, `(⊗ ...)` / `(Values ...)` tuples, `(⊕ ...)` sums (`4 * type-slots(T)`
 bytes, tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...`),
-and nominal structures and enums. Zero-slot payloads (`1` / `Void`, 0-slot nominal
-`struct`s such as `Nil`/`False`/`True`, 0-slot products, and tagless
-single-variant 0-field `enum`s such as `(enum Unit (unit))`) require **zero heap
-allocation and zero memory traffic**: in Path C, `ebox` / `(unit)` emit the 1-Word
+and nominal structures. Zero-slot payloads (`1` / `Void`, 0-slot nominal
+`struct`s such as `Nil`/`False`/`True`, and 0-slot products) require **zero heap
+allocation and zero memory traffic**: in Path C, `ebox` emits the 1-Word
 sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
 the sentinel handle through with zero loads or stores—supporting unlimited live ZST
 handles while remaining strictly linear 1-Word values compatible with `∀ (t)`.
@@ -459,81 +457,57 @@ rejection are recorded separately. `Box 0` and `EBox 0` (and `⊗`
 containing `0`) remain disallowed in v0.1, while inhabited sums like
 `(Box (⊕ 0 i32))` are valid.
 `put`, `take`, `swap`, and `peek` work on any stack-passable payload (`Word`,
-`1`, `⊗`, `⊕`, and nominal `struct`, still rejecting nominal `enum`), unpacking
+`1`, `⊗`, `⊕`, and nominal `struct`), unpacking
 `1` and `⊗` into 0 or multiple logical arguments and results while preserving a
 nominal `struct` as 1 logical value (`(take b)` on `Box Point` returns
 `(EBox Point, Point)`, whereas `(point-take b)` returns `(EBox Point, x, y)`).
 Heap allocation is always explicit (`(put (ebox) (s ...))` or `(s-put (ebox) ...)`).
 A `Box S` created via either path shares the exact same heap cell and layout
-across generic `put`/`take`/`swap`/`peek`, `s-put`/`s-take`/field ops, and
-`match/enum [eb b]`. `peek` requires concrete
+across generic `put`/`take`/`swap`/`peek` and `s-put`/`s-take`/field ops.
+`peek` requires concrete
 `copyable-type?`. User polymorphism `∀ (t)` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
 module. A free block stores its next pointer in its first word. Live blocks
-hold fields and, for multi-variant enums, the variant tag.
+hold struct fields or tagged sum words (tag at offset `0`, payload slots at `4, 8, ...`).
 Out-of-space allocation traps.
 
-### Nominal enums and consuming match
+### Recursive Sums and Fused Box Dispatch
 
-An `enum` declares a nonempty, closed set of variants. Each variant takes zero
-or more positional Word fields. Type parameters use the same kind syntax as
-`struct` and `∀`. An enum can refer to itself or another nominal type through
-`Box` and `EBox` handles.
-
-Enums with two or more variants store a four-byte tag at offset 0 (the
-variant's zero-based declaration index), with fields starting at offset 4 and
-block size four bytes times one plus the largest field count. Single-variant
-enums omit the tag—matching `struct` layout—with fields starting at offset 0
-and block size `(* 4 arity)` (so 0-field tagless enums like `(enum Unit (unit))`
-are zero-allocation ZSTs emitting `(i32.const 1)` and `(drop)` with no heap
-bucket). In `List-Node`, both `null` and `cons` use 12-byte blocks. Bare enum types
-stay in memory, including four-byte single-variant or tag-only enums.
-
-A variant `v` generates an allocating constructor `v` and an in-place
-constructor `v-put` that takes an empty box first. Both evaluate arguments
-left to right. The allocating constructor evaluates every field before
-allocating, so a field expression can make room by releasing a block. A
-nullary constructor infers its type arguments from context. For an ambiguous
-call, use `(inst-at null 0 i32)` or an annotation such as `(ann (null) (Listof i32))`.
-
-`(match/enum [eb expr] [(variant field ...) body ...+] ...)` consumes a single `Box`
-of an enum or struct and binds `eb` to the reclaimed `(EBox object)` across all
-branches (`eb` cannot collide with a field name in any branch). An enum match
-takes each declared variant exactly once, in any branch order. A struct match
-takes one branch named after its constructor, such as `point` for the type
-`Point`. Structs and single-variant enums load fields directly starting at
-offset 0, with no runtime tag or dispatch. Active fields are loaded before the
-branch body starts, so `eb` can be reused or freed immediately. Each branch has
-an implicit `begin`, consumes its own linear bindings, and agrees with the
-other branches on both outer linear consumption and result types.
+Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
+unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
+boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))` (or via a 2-line
+user `define-syntax-rule` macro expanding to it), `private/lower.rkt` fuses `take`
+and `match` into a single tag-first `br_table` dispatch: it loads only the tag at
+offset `0`, dispatches, and loads only the active arm's payload slots before the
+arm body can reuse (`put eb ...`) or release (`debox eb`) the shell. The same
+tag-first fusion applies to read-only `(match (box-ref xs) ...)` over
+`(View (Box (⊕ ...)))` with zero `i32.store` instructions.
 
 ```racket
 #lang pre-racket
 
-(define-type (Listof a) (Boxof (List-Node a)))
-(enum (a) List-Node (null) (cons a (Listof a)))
+(struct nil () #:type-name Nil)
+(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(define-type (Listof a) (Boxof (U Nil (Cons a))))
 
 (: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
-  (match/enum [eb xs]
-    [(null)           (debox eb) acc]
-    [(cons head tail) (rev-onto tail (cons-put eb head acc))]))
+  (let-values ([(eb v) (take xs)])
+    (match v
+      [(nil)      (debox eb) acc]
+      [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
 
 (: free-list (All ([a : Copy]) (-> (Listof a) Void)))
 (define (free-list xs)
-  (match/enum [eb xs]
-    [(null)           (debox eb)]
-    [(cons head tail) (debox eb) (free-list tail)]))
-
-(: reverse-demo (-> Void))
-(define (reverse-demo)
-  (free-list (rev-onto (cons 2 (cons 5 (cons 9 ((inst-at null 0 i32)))))
-                       (cons 7 ((inst-at null 0 i32))))))
+  (let-values ([(eb v) (take xs)])
+    (match v
+      [(nil)      (debox eb)]
+      [(cons _ t) (debox eb) (free-list t)])))
 ```
 
-`rev-onto` turns `[2, 5, 9]` and `[7]` into `[9, 5, 2, 7]` by rewriting the
-cons shells in place and freeing the input's null shell.
+`rev-onto` reverses a list in place by rewriting each `Cons` shell via `put eb`
+and freeing the input's `Nil` shell.
 
 ## Example Functions
 
@@ -546,10 +520,11 @@ cons shells in place and freeing the input's null shell.
 
 (: point-sum (-> (Boxof Point) i32))
 (define (point-sum p)
-  (match/box [eb p]
-    [(point x y)
-     (debox eb)
-     (i32+ x y)]))
+  (let-values ([(eb v) (take p)])
+    (match v
+      [(point x y)
+       (debox eb)
+       (i32+ x y)])))
 
 (: point-demo (-> (Values i32 i32)))
 (define (point-demo)

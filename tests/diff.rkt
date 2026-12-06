@@ -1040,6 +1040,75 @@ SOURCE
                     [() (debox eb-o)])
         (values nested-v x-v rev-sum freed-sum m-owned (i32+ m-viewed b-v) r0 (i32+ c0 r1) (i32+ c1 o-v))))))
 
+
+(define single-inhabited-sum-diff-program
+  '((struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct wrap ([s : (⊕ 0 i32)] [y : i32]) #:type-name Wrap)
+
+    (: unwrap-i32-both (→ (⊕ 0 i32) i32))
+    (define (unwrap-i32-both s)
+      (match/values-at s
+        [(0 z) (absurd z)]
+        [(1 n) n]))
+
+    (: unwrap-unit (→ (⊕ 0 1) i32))
+    (define (unwrap-unit s)
+      (match/values-at s
+        [(1) 7]))
+
+    (: unwrap-box (→ (⊕ 0 (Box i32) 0) i32))
+    (define (unwrap-box s)
+      (match s
+        [b (let*-values ([(eb v) (take b)]) (debox eb) v)]))
+
+    (: dead-tag-helper (→ 0 (⊕ 0 i32)))
+    (define (dead-tag-helper z)
+      (values-at 0 z))
+
+    (: live-or-dead (→ Boolean 0 (⊕ 0 i32)))
+    (define (live-or-dead flag z)
+      (if flag (dead-tag-helper z) (values-at 1 19)))
+
+    (: sum-nested (→ (⊕ (⊕ 0 i32) (⊕ 0 (Box i32))) i32))
+    (define (sum-nested s)
+      (match/values-at s
+        [(0 inner) (match inner [x x])]
+        [(1 inner) (match inner [b (let*-values ([(eb v) (take b)]) (debox eb) v)])]))
+
+    (: single-inhabited-probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32)))
+    (define (single-inhabited-probe)
+      (let*-values ([(v-i32) (unwrap-i32-both (values-at 1 42))]
+                    [(v-unit) (unwrap-unit (values-at 1))]
+                    [(v-box) (unwrap-box (values-at 1 (put (ebox) 31)))]
+                    ;; (Box (⊕ 0 1)) ZST cycle + view/box-ref
+                    [(bz) (put (ann (ebox) (EBox (⊕ 0 1))) (values-at 1))]
+                    [(bz-view) (view (bz) (match/values-at (box-ref bz) [(1) 5]))]
+                    [(bz _p) (peek bz)]
+                    [(bz _o) (swap bz (values-at 1))]
+                    [(ebz vz) (take bz)]
+                    [() (debox ebz)]
+                    [(v-zst) (i32+ bz-view (match/values-at vz [(1) 6]))]
+                    ;; (Box (⊕ 0 Point)) view/box-ref + take/match + reuse put eb
+                    [(bp) (put (ann (ebox) (EBox (⊕ 0 Point))) (values-at 1 (point 10 20)))]
+                    [(bp-view) (view (bp) (match (box-ref bp) [(point x y) (i32+ x y)]))]
+                    [(bp2) (let-values ([(eb pv) (take bp)])
+                             (match pv
+                               [(point x y) (put eb (values-at 1 (point (i32+ x 3) y)))]))]
+                    [(bp-final) (let-values ([(eb pv) (take bp2)])
+                                  (match pv
+                                    [(point x y) (debox eb) (i32+ x y)]))]
+                    ;; (struct wrap ([s : (⊕ 0 i32)] [y : i32])) stack + boxed field ops
+                    [(bw) (wrap-put (ebox) (values-at 1 8) 9)]
+                    [(bw rs) (wrap-s bw)]
+                    [(bw) (wrap-set-y bw 12)]
+                    [(ebw ws wy) (wrap-take bw)]
+                    [() (debox ebw)]
+                    [(v-wrap) (i32+ (match rs [a a]) (i32+ (match ws [b b]) wy))]
+                    ;; Nested (⊕ (⊕ 0 i32) (⊕ 0 (Box i32)))
+                    [(n0) (sum-nested (values-at 0 (values-at 1 100)))]
+                    [(n1) (sum-nested (values-at 1 (values-at 1 (put (ebox) 23))))])
+        (values v-i32 v-unit v-box v-zst bp-view bp-final v-wrap (i32+ n0 n1))))))
+
 (define (non-returning-box-operand-program arm)
   `((: boom (→ (⊕ 0 i32) i32))
     (define (boom s)
@@ -1128,6 +1197,8 @@ SOURCE
                   `(("view-probe" . ,(eval-ok '(60 60 60 50 0 60 3 120 42 10 77 77 77 58)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked idempotent-view-diff-program))
                   `(("idempotent-view-probe" . ,(eval-ok '(29 29 30 30 7 14 11 111 200)))))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked single-inhabited-sum-diff-program))
+                  `(("single-inhabited-probe" . ,(eval-ok '(42 7 31 11 30 33 28 123)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1276,6 +1347,10 @@ SOURCE
          (define (hidden-id b) b)
          (: branch (-> Boolean i32))
          (define (branch b) (if b 11 22))
+         (: niche-in (-> (⊕ 0 i32) i32))
+         (define (niche-in s) (match s [x x]))
+         (: niche-out (-> (⊕ 0 i32)))
+         (define (niche-out) (values-at 1 42))
          (: poly-id (All (t) (-> t t)))
          (define (poly-id x) x)
          (: add-sub (-> i32 i32 (Values i32 i32)))
@@ -1287,6 +1362,10 @@ SOURCE
                (λ () (eval-pre-racket-export checked 'hidden-id '(7))))
     (check-exn exn:fail:contract?
                (λ () (eval-pre-racket-export checked 'branch '(0))))
+    (check-exn exn:fail:contract?
+               (λ () (eval-pre-racket-export checked 'niche-in '(7))))
+    (check-exn exn:fail:contract?
+               (λ () (eval-pre-racket-export checked 'niche-out '())))
     (check-exn exn:fail:contract?
                (λ () (eval-pre-racket-export checked 'poly-id '(7))))
     (check-equal? (eval-pre-racket-export checked 'add-sub '(10 3))
@@ -1329,6 +1408,8 @@ SOURCE
                    (compile-datums-checked view-diff-program))
              (cons "idempotent-view-diff-program"
                    (compile-datums-checked idempotent-view-diff-program))
+             (cons "single-inhabited-sum-diff-program"
+                   (compile-datums-checked single-inhabited-sum-diff-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list non-returning-box-operand-fixtures)])

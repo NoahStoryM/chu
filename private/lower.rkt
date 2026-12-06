@@ -367,8 +367,11 @@
            `((⊕ ,sum-arms ...)))
           #:when (and (eq? scrutinee-var val-binder)
                       (>= (length sum-arms) 2)
+                      (not (single-inhabited-sum-arm (car scrutinee-types)))
                       (match (hash-ref results box-arg)
-                        [`((Box (⊕ ,raw-sum-arms ...))) (>= (length raw-sum-arms) 2)]
+                        [`((Box ,raw-sum))
+                         (and (match raw-sum [`(⊕ ,raw-sum-arms ...) (>= (length raw-sum-arms) 2)] [_ #f])
+                              (not (single-inhabited-sum-arm raw-sum)))]
                         [_ #f])
                       (not (ormap (λ (arm) (expr-mentions-binder? (variant-arm-body arm) val-binder))
                                   arms)))
@@ -378,8 +381,11 @@
            `((⊕ ,sum-arms ...)))
           #:when (and (eq? scrutinee-var val-binder)
                       (>= (length sum-arms) 2)
+                      (not (single-inhabited-sum-arm (car scrutinee-types)))
                       (match (hash-ref results view-box-arg)
-                        [`((View (Box (⊕ ,raw-sum-arms ...)))) (>= (length raw-sum-arms) 2)]
+                        [`((View (Box ,raw-sum)))
+                         (and (match raw-sum [`(⊕ ,raw-sum-arms ...) (>= (length raw-sum-arms) 2)] [_ #f])
+                              (not (single-inhabited-sum-arm raw-sum)))]
                         [_ #f])
                       (not (ormap (λ (arm) (expr-mentions-binder? (variant-arm-body arm) val-binder))
                                   arms)))
@@ -402,6 +408,14 @@
        (match (expression-form e)
          [`(ann ,inner ,_) (flatten-slot-items (list inner) env)]
          [`(values ,inner-args) (flatten-slot-items inner-args env)]
+         [`(values-at ,tag ,inner-args)
+          #:when (match (hash-ref results e)
+                   [`(,target)
+                    (match (single-inhabited-sum-arm target)
+                      [(cons inhabited-tag _) (= tag inhabited-tag)]
+                      [_ #f])]
+                   [_ #f])
+          (flatten-slot-items inner-args env)]
          [`(var ,binder)
           (map (λ (loc) (cons 'var loc)) (hash-ref env binder))]
          [(or `(call ,c ,inner-args) `(inst-call ,c ,_ ,inner-args))
@@ -524,10 +538,16 @@
          [else
           (match (hash-ref results expr)
             [`(,(and target `(⊕ ,arms ...)))
-             (define total-payload (sub1 (type-slots target type-names)))
-             (define arm-slots (type-slots (list-ref arms tag) type-names))
-             (define pad (- total-payload arm-slots))
-             `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))]
+             (match (single-inhabited-sum-arm target)
+               [(cons inhabited-tag _)
+                (if (= tag inhabited-tag)
+                    arg-code
+                    (append arg-code '((unreachable))))]
+               [#f
+                (define total-payload (sub1 (type-slots target type-names)))
+                (define arm-slots (type-slots (list-ref arms tag) type-names))
+                (define pad (- total-payload arm-slots))
+                `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))])]
             [`(,(? exact-nonnegative-integer?))
              `((i32.const ,tag))]
             [_ arg-code])])]
@@ -624,8 +644,11 @@
              [((or `(call box-ref (,view-box-arg)) `(inst-call box-ref ,_ (,view-box-arg)))
                `((⊕ ,sum-arms ...)))
               #:when (and (>= (length sum-arms) 2)
+                          (not (single-inhabited-sum-arm (car scrutinee-types)))
                           (match (hash-ref results view-box-arg)
-                            [`((View (Box (⊕ ,raw-sum-arms ...)))) (>= (length raw-sum-arms) 2)]
+                            [`((View (Box ,raw-sum)))
+                             (and (match raw-sum [`(⊕ ,raw-sum-arms ...) (>= (length raw-sum-arms) 2)] [_ #f])
+                                  (not (single-inhabited-sum-arm raw-sum)))]
                             [_ #f]))
               (lower-fused-boxed-sum-match expr view-box-arg #f sum-arms arms env facts)]
              [(_ _) #f])))
@@ -635,26 +658,54 @@
 
   (define (lower-match-variant-unfused expr scrutinee scrutinee-types arms env facts)
     (define scrutinee-var (unwrap-var-binder scrutinee))
+    (define single-inhabited
+      (and (not (eq? scrutinee-types 'dead))
+           (= (length scrutinee-types) 1)
+           (single-inhabited-sum-arm (car scrutinee-types))))
+    (define tagged-sum-info
+      (and (not (eq? scrutinee-types 'dead))
+           (not single-inhabited)
+           (= (length scrutinee-types) 1)
+           (let ([t (car scrutinee-types)])
+             (or (match t [`(⊕ ,sum-arms ...) sum-arms] [_ #f])
+                 (and (exact-nonnegative-integer? t) (>= t 2) t)))))
     (define single-var-fast?
       (and scrutinee-var
            (not (dead-expr? scrutinee))
            (not (eq? scrutinee-types 'dead))
            (not (equal? scrutinee-types '(0)))
            (not (null? arms))
-           (not (and (= (length scrutinee-types) 1)
-                     (let ([t (car scrutinee-types)])
-                       (or (match t [`(⊕ ,_ ...) #t] [_ #f])
-                           (and (exact-nonnegative-integer? t) (>= t 2))))))))
+           (not tagged-sum-info)))
     (define scrutinee-code (if single-var-fast? '() (lower scrutinee env facts)))
     (define arm-facts (retain-facts facts scrutinee))
     (cond
       [(or (dead-expr? scrutinee) (eq? scrutinee-types 'dead)) scrutinee-code]
       [(or (equal? scrutinee-types '(0)) (null? arms))
        `(,@scrutinee-code (unreachable))]
-      [(and (= (length scrutinee-types) 1)
-            (let ([t (car scrutinee-types)])
-              (or (match t [`(⊕ ,sum-arms ...) sum-arms] [_ #f])
-                  (and (exact-nonnegative-integer? t) (>= t 2) t))))
+      [single-inhabited
+       (match-define (cons inhabited-tag inhabited-arm-type) single-inhabited)
+       (define arm (findf (λ (a) (= (variant-arm-tag a) inhabited-tag)) arms))
+       (cond
+         [(not arm) `(,@scrutinee-code (unreachable))]
+         [else
+          (match-define (variant-arm _ binders body _) arm)
+          (define field-types (unpack-channel-type inhabited-arm-type))
+          (cond
+            [single-var-fast?
+             (define payload-locals (hash-ref env scrutinee-var))
+             (define groups (slice-locals payload-locals field-types))
+             (define arm-env
+               (for/fold ([e env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
+                 (bind-pattern-locals pat group ft e)))
+             (lower body arm-env arm-facts)]
+            [else
+             (define payload-locals (new-locals! (type-slots inhabited-arm-type type-names)))
+             (define groups (slice-locals payload-locals field-types))
+             (define arm-env
+               (for/fold ([e env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
+                 (bind-pattern-locals pat group ft e)))
+             (append scrutinee-code (local-sets payload-locals) (lower body arm-env arm-facts))])])]
+      [tagged-sum-info
        => (λ (sum-info)
             (define sum-type (car scrutinee-types))
             (define count (if (list? sum-info) (length sum-info) sum-info))

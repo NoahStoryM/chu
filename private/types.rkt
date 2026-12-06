@@ -9,7 +9,7 @@
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          current-pre-racket-tier reserved-forms reserved-name?
-         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
+         word-type? stack-type? zero-factor? uninhabited-type? single-inhabited-sum-arm copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
          type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
@@ -105,6 +105,23 @@
      (and (not (member type seen))
           (ormap (λ (f) (uninhabited-type? f (cons type seen)))
                  (nominal-instantiated-fields head args)))]
+    [_ #f]))
+
+;; If type is an unboxed sum (⊕ T0 T1 ...) (n >= 2) with exactly one inhabited arm k*
+;; (every other arm satisfies uninhabited-type?), return (cons k* Tk*). Otherwise return #f.
+(define (single-inhabited-sum-arm type)
+  (match type
+    [`(⊕ ,arms ...)
+     #:when (>= (length arms) 2)
+     (let loop ([remaining arms] [idx 0] [found #f])
+       (match remaining
+         ['() found]
+         [(cons arm rest)
+          (if (uninhabited-type? arm)
+              (loop rest (add1 idx) found)
+              (if found
+                  #f
+                  (loop rest (add1 idx) (cons idx arm))))]))]
     [_ #f]))
 
 ;; Recursive predicate detecting any borrow capability (View) anywhere in a normalized type.
@@ -268,21 +285,41 @@
     [(layout 4 4 _) #t]
     [_ #f]))
 
+;; Compute slot width and inhabitance in a single bottom-up traversal so deeply nested
+;; single-inhabited sums (e.g. T{i+1} = (⊕ 0 Ti)) stay O(|T|) rather than quadratic.
 (define (type-slots type [names '()])
-  (match type
-    [(or '0 '1) 0]
-    [`(View ,inner) (type-slots inner names)]
-    [(? exact-nonnegative-integer?) 1]
-    [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
-    [`(⊕ ,arms ...)
-     (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))]
-    [`(,(? nominal-struct-head? head) ,args ...)
-     (for/sum ([field (in-list (nominal-instantiated-fields head args))])
-       (type-slots field names))]
-    [_
-     (unless (word-type? type names)
-       (raise-argument-error 'type-slots "stack-passable type" type))
-     1]))
+  (define-values (slots _uninhabited?)
+    (let loop ([t type])
+      (match t
+        ['0 (values 0 #t)]
+        ['1 (values 0 #f)]
+        [`(View ,inner) (loop inner)]
+        [(? exact-nonnegative-integer?) (values 1 #f)]
+        [`(⊗ ,parts ...)
+         (for/fold ([total 0] [uninhab? #f]) ([part (in-list parts)])
+           (define-values (ps pu) (loop part))
+           (values (+ total ps) (or uninhab? pu)))]
+        [`(⊕ ,arms ...)
+         (define-values (max-s inhabited-count single-slots)
+           (for/fold ([m 0] [cnt 0] [single 0]) ([arm (in-list arms)])
+             (define-values (as au) (loop arm))
+             (if au
+                 (values (max m as) cnt single)
+                 (values (max m as) (add1 cnt) as))))
+         (cond
+           [(= inhabited-count 0) (values (add1 max-s) #t)]
+           [(= inhabited-count 1) (values single-slots #f)]
+           [else (values (add1 max-s) #f)])]
+        [`(,(? nominal-struct-head? head) ,args ...)
+         (for/fold ([total 0] [uninhab? #f])
+                   ([field (in-list (nominal-instantiated-fields head args))])
+           (define-values (fs fu) (loop field))
+           (values (+ total fs) (or uninhab? fu)))]
+        [_
+         (unless (word-type? t names)
+           (raise-argument-error 'type-slots "stack-passable type" t))
+         (values 1 #f)])))
+  slots)
 
 (define (unpack-channel-type type)
   (match type

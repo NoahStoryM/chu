@@ -90,6 +90,12 @@
       [`(,constructor ,elements ...) `(,constructor ,@(map resolve elements))]
       [resolved resolved]))
 
+  ;; Chase unification links and normalize a leading View once its operand resolves.
+  (define (walk-norm type)
+    (match (walk type)
+      [`(View ,inner) (view-project (resolve inner))]
+      [resolved resolved]))
+
   (define (unresolved? type)
     (match type
       [(? unknown?) #t]
@@ -109,7 +115,7 @@
                                     context (type-datum (resolve type)))
                             source))
       (hash-set! links variable type))
-    (let unify ([left (walk expected)] [right (walk actual)])
+    (let unify ([left (walk-norm expected)] [right (walk-norm actual)])
       (match* (left right)
         [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
         [((? unknown? variable) _) (bind! variable right)]
@@ -117,7 +123,7 @@
         [(`(,constructor ,left-elements ...) `(,other ,right-elements ...))
          #:when (and (eq? constructor other) (= (length left-elements) (length right-elements)))
          (for ([left (in-list left-elements)] [right (in-list right-elements)])
-           (unify (walk left) (walk right)))]
+           (unify (walk-norm left) (walk-norm right)))]
         [(_ _)
          (raise-syntax-error
           'pre-racket
@@ -140,7 +146,7 @@
     (when (and (list? expected) (list? actual) (= (length expected) (length actual)))
       (let loop-list ([es expected] [as actual])
         (for ([e (in-list es)] [a (in-list as)])
-          (let loop ([left (walk e)] [right (walk a)])
+          (let loop ([left (walk-norm e)] [right (walk-norm a)])
             (match* (left right)
               [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
               [(_ (? unknown? var))
@@ -158,6 +164,7 @@
         (let subst ([t (walk type)])
           (match t
             [(? unknown? var) (hash-ref hints var t)]
+            [`(View ,inner) (view-project (subst inner))]
             [`(,c ,elems ...) `(,c ,@(map subst elems))]
             [_ t]))))
 

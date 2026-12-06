@@ -1,0 +1,99 @@
+# PreRacket: Toward a Pure, Linear Computing System
+
+This document describes the long-term research vision of PreRacket. It is not a language specification, a release roadmap, or a claim that the proposed system already exists. See [README.md](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md) for the current prototype and language tower.
+
+## 1. Pure systems programming
+
+PreRacket explores a model of computing in which computation is expressed as transformations of explicitly managed linear resources, without requiring a garbage collector in the core language.
+
+Purity need not imply physical immutability. An exclusively owned resource can be consumed and replaced by a new logical value while its physical storage is updated in place. The existing distinction between `Box T` and `EBox T`, together with `put`, `take`, `swap`, and scoped read-only views, provides a concrete starting point for this idea. Destination-passing style makes storage reuse explicit.
+
+The long-term goal is to preserve compositional reasoning and predictable resource use while retaining the control necessary to implement low-level systems. Allocation failure, resource identity, divergence, and interaction with the outside world must have explicit semantics; linearity alone does not establish referential transparency.
+
+## 2. A typed machine abstraction
+
+Rather than exposing only registers, addresses, and unrestricted mutation, a future PreRacket computing system could expose typed resources and their legal transformations.
+
+Memory regions, page pools, execution budgets, communication endpoints, storage, and device capabilities are possible examples. Ownership, initialization state, and access authority could be represented by types, with operations that consume, return, split, combine, or transfer resources.
+
+For example, the following are schematic signatures, not current PreRacket APIs:
+
+```text
+allocate : PagePool -> PagePool ⊗ (Page ⊕ OutOfMemory)
+release  : PagePool ⊗ Page -> PagePool
+```
+
+A resource conservation discipline would account for resources across these transformations. Allocation and release would be understood relative to an explicitly defined resource supply. External creation, destruction, sharing, and revocation would require their own rules.
+
+The present prototype's implicit allocator is a useful implementation abstraction. Hosting allocators themselves, or multiple independent environments, may require explicit allocation contexts, region-indexed resources, and bounded memory.
+
+## 3. Composable virtual machines
+
+An independent computing environment could be constructed from a program, a collection of resources, and an execution budget rather than by emulating an entire conventional computer.
+
+```text
+Resources
+  ├── Resources A -> Machine A
+  │                    ├── Machine A.1
+  │                    └── Machine A.2
+  └── Resources B -> Machine B
+```
+
+A machine could itself be an owned resource. A parent could delegate a subset of its resources to a child, communicate through explicitly provided channels, and recover resources when the child is safely terminated.
+
+This suggests a recursive model of computing environments in which some distinctions between functions, processes, sandboxes, and virtual machines become differences in resource scope, lifetime, scheduling, and isolation rather than fundamentally different abstractions.
+
+The research question is whether isolation and virtualization can emerge from resource composition without unnecessary machine-emulation overhead. This requires more than linear types: resource capabilities must be unforgeable, boundaries enforced, execution bounded where necessary, and reclamation safe even after failure or forced termination.
+
+## 4. Interactive linear computing
+
+Inspired by the interactive environments of Lisp machines and Emacs, PreRacket could become not only an implementation language but also a language for interacting with a running computing system.
+
+A listener could maintain a persistent definition environment and a linear resource context. Evaluating an expression would transform that context, consuming old bindings and introducing new ones. A resource inspector could expose types, ownership, and available operations, using read-only views where appropriate.
+
+Incremental compilation, dynamic loading, and interpretation are alternative implementation strategies. A self-hosted interpreter is not a prerequisite. Preserving ownership across evaluation boundaries, supporting safe code replacement, and defining recovery from interrupted or trapped computations are open design problems.
+
+Such an environment could also support simulation and deterministic replay of computations whose external inputs and nondeterministic choices are captured. Irreversible external actions are not automatically reversible.
+
+## 5. WebAssembly as a first machine model
+
+WebAssembly is the primary near-term compilation target. Its structured instruction representation, fixed-width values, linear memory, and multi-value functions make it a practical platform for experimenting with PreRacket's semantics.
+
+A browser-hosted environment could provide virtual display, input, storage, and other services through explicitly mediated host interfaces. Standalone Wasm runtimes provide another deployment option.
+
+The existing source evaluator (Path A) and Wasm lowering (Path C) provide a starting point for testing semantic correspondence. Over time, the same resource abstractions might be implemented over other machine models, including native hardware, without making Wasm-specific representation choices part of the essential resource semantics.
+
+A Wasm sandbox is a useful additional boundary, not a substitute for source-level ownership guarantees or a secure host interface.
+
+## 6. A complementary relationship with Racket
+
+PreRacket and Racket need not compete to be complete general-purpose languages at the same abstraction level.
+
+Racket can provide the high-level environment for compiler construction, macro expansion, optimization, and experimentation. PreRacket can explore the complementary role of implementing storage management, garbage collectors, language runtimes, and other low-level components.
+
+One possible long-term experiment is to replace parts of the C runtime of Chez Scheme with PreRacket, eventually supporting a Racket environment capable of building the PreRacket toolchain itself. This would be a form of system-level bootstrapping, not necessarily a compiler written in its own source language. Achieving it would require suitable backend, ABI, runtime, and platform support.
+
+## 7. Security and human–AI interaction
+
+A system built around explicit resources could aim for no ambient authority: programs receive only the capabilities required for their tasks. A linear resource context could provide humans and AI agents with a machine-checkable description of available resources and permissible transformations.
+
+This may be particularly useful for untrusted extensions, dynamically generated programs, isolated computation, and interactive system administration. Static resource checking could reject some invalid actions before execution, while explicit interfaces could reduce the amount of implicit system state that users and agents must understand.
+
+These are hypotheses, not demonstrated security or performance advantages. Linearity cannot by itself prevent denial of service, information leakage, side channels, malicious use of granted authority, or compiler defects. A credible system would need a defined threat model, a trusted computing base, capability enforcement, resource budgets, fault isolation, and validation of its compiler and runtime.
+
+## 8. Research principles and open questions
+
+The guiding principles are:
+
+- Preserve a small, compositional semantic core and pure reasoning wherever possible.
+- Make resource ownership, allocation, transfer, and external interaction explicit.
+- Derive higher-level mechanisms from simpler primitives where practical.
+- Separate logical resource semantics from physical representation and backend choices.
+- Prefer testable, independently useful experiments over premature architectural commitments.
+- Distinguish proven guarantees from design intentions and empirical observations.
+
+Open questions include region splitting and merging, allocator bootstrapping, concurrency and shared resources, capability delegation and revocation, resource budgets, external effects, fault recovery, formal soundness, and the costs of composable isolation.
+
+The immediate priority remains developing and validating the linear language core and its Wasm implementation. A browser-based interactive environment, runtime experiments, and eventually native execution are possible extensions, not requirements for the current release.
+
+The central question is whether a pure, linear resource calculus can serve as the foundation of an interactive computing system in which resource management, isolation, and virtual machines are composable aspects of computation itself.

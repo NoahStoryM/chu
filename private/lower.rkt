@@ -241,10 +241,153 @@
         facts
         (hasheq)))
 
+  (define (unwrap-ann expr)
+    (match (expression-form expr)
+      [`(ann ,inner ,_) (unwrap-ann inner)]
+      [_ expr]))
+
   (define (unwrap-var-binder expr)
     (match (expression-form expr)
       [`(var ,binder) binder]
       [`(ann ,inner ,_) (unwrap-var-binder inner)]
+      [_ #f]))
+
+  (define (expr-mentions-binder? expr target)
+    (let walk ([e expr])
+      (match (expression-form e)
+        [`(var ,b) (eq? b target)]
+        [`(ann ,inner ,_) (walk inner)]
+        [`(view ,frozen-pairs ,body)
+         (or (ormap (λ (p) (eq? (cdr p) target)) frozen-pairs)
+             (walk body))]
+        [(or `(values ,args) `(values-at ,_ ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
+         (ormap walk args)]
+        [`(let-values ,_ ,rhs ,body)
+         (or (walk rhs) (walk body))]
+        [`(if ,t ,y ,n)
+         (or (walk t) (walk y) (walk n))]
+        [`(match/enum ,_ ,scrut ,arms)
+         (or (walk scrut)
+             (ormap (λ (a) (walk (match-arm-body a))) arms))]
+        [(or `(match/values-at ,scrut ,arms) `(match/values ,scrut ,arms))
+         (or (walk scrut)
+             (ormap (λ (a) (walk (variant-arm-body a))) arms))]
+        [_ #f])))
+
+  (define (bind-pattern-locals pat group type env)
+    (match pat
+      [(? binding?) (hash-set env pat group)]
+      [(struct-pattern _ sub-pats _)
+       (define-values (viewing? inner)
+         (match type
+           [`(View ,inner) (values #t inner)]
+           [_ (values #f type)]))
+       (define raw-sub-types (nominal-instantiated-fields (car inner) (cdr inner)))
+       (define sub-types (if viewing? (map view-project raw-sub-types) raw-sub-types))
+       (define sub-groups (slice-locals group sub-types))
+       (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
+         (bind-pattern-locals sp sg st env))]))
+
+  ;; Fused lowering for (Box (⊕ ...)) / (View (Box (⊕ ...))) with n >= 2 arms:
+  ;; evaluate box-arg once into ptr-local, load ONLY the tag at offset 0, dispatch
+  ;; via br_table, and inside each reachable arm load ONLY that arm's active payload
+  ;; slots before lowering the arm body (so put/debox on eb is safe).
+  (define (lower-fused-boxed-sum-match match-expr box-arg eb-binder sum-arms arms env facts)
+    (define box-code (lower box-arg env facts))
+    (cond
+      [(dead-expr? box-arg) box-code]
+      [(null? arms) `(,@box-code (unreachable))]
+      [else
+       (define ptr-local (new-local!))
+       (define tag-local (new-local!))
+       (define base-env (if eb-binder (hash-set env eb-binder (list ptr-local)) env))
+       (define arm-facts (retain-facts facts box-arg))
+       (define count (length sum-arms))
+       (define arm-by-tag
+         (for/hasheqv ([arm (in-list arms)])
+           (values (variant-arm-tag arm) arm)))
+       (define done-label (fresh-label! 'done))
+       (define trap-label (fresh-label! 'trap))
+       (define present-tags
+         (for/list ([tag (in-range count)] #:when (hash-has-key? arm-by-tag tag))
+           tag))
+       (define label-by-tag
+         (for/hasheqv ([tag (in-list present-tags)])
+           (values tag (fresh-label! 'arm))))
+       (define table-targets
+         (for/list ([tag (in-range count)])
+           (hash-ref label-by-tag tag trap-label)))
+       (define expr-types (hash-ref results match-expr))
+       (define dead-result? (or (dead-expr? match-expr) (eq? expr-types 'dead)))
+       (define result (if dead-result? '() (result-clause expr-types type-names)))
+       (define (lower-arm arm arm-type)
+         (match-define (variant-arm _ binders body _) arm)
+         (define field-types (unpack-channel-type arm-type))
+         (define arm-slot-count
+           (for/sum ([ft (in-list field-types)]) (type-slots ft type-names)))
+         (define arm-payload-locals (new-locals! arm-slot-count))
+         (define arm-loads
+           (append*
+            (for/list ([loc (in-list arm-payload-locals)] [i (in-naturals 1)])
+              `((local.get ,ptr-local) ,(memory-instruction 'i32.load (* 4 i)) (local.set ,loc)))))
+         (define groups (slice-locals arm-payload-locals field-types))
+         (define arm-env
+           (for/fold ([e base-env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
+             (bind-pattern-locals pat group ft e)))
+         (append arm-loads (lower body arm-env arm-facts)))
+       (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
+       (define dispatched
+         (for/fold ([body inner])
+                   ([tag (in-list present-tags)])
+           (define label (hash-ref label-by-tag tag))
+           (define arm (hash-ref arm-by-tag tag))
+           `((block ,label ,@body)
+             ,@(lower-arm arm (list-ref sum-arms tag))
+             (br ,done-label))))
+       `(,@box-code
+         (local.tee ,ptr-local)
+         (i32.load offset=0)
+         (local.set ,tag-local)
+         (block ,done-label ,@result
+           (block ,trap-label ,@dispatched)
+           (unreachable))
+         ,@(if dead-result? '((unreachable)) '()))]))
+
+  ;; Attempt to fuse (let-values ([(eb val) (take expr)]) (match/values[-at] val ...))
+  ;; or (let-values ([(val) (box-ref expr)]) (match/values[-at] val ...))
+  ;; when expr is a boxed sum with >= 2 arms and val is single-use.
+  (define (try-lower-fused-let-match bindings rhs body env facts)
+    (define rhs* (unwrap-ann rhs))
+    (define body* (unwrap-ann body))
+    (match (expression-form body*)
+      [(or `(match/values-at ,scrutinee ,raw-arms) `(match/values ,scrutinee ,raw-arms))
+       (define arms (hash-ref resolved-matches body* raw-arms))
+       (define scrutinee-var (unwrap-var-binder scrutinee))
+       (define scrutinee-types (hash-ref results scrutinee))
+       (match* (bindings (expression-form rhs*) scrutinee-types)
+         [((list eb-binder val-binder)
+           (or `(call take (,box-arg)) `(inst-call take ,_ (,box-arg)))
+           `((⊕ ,sum-arms ...)))
+          #:when (and (eq? scrutinee-var val-binder)
+                      (>= (length sum-arms) 2)
+                      (match (hash-ref results box-arg)
+                        [`((Box (⊕ ,raw-sum-arms ...))) (>= (length raw-sum-arms) 2)]
+                        [_ #f])
+                      (not (ormap (λ (arm) (expr-mentions-binder? (variant-arm-body arm) val-binder))
+                                  arms)))
+          (lower-fused-boxed-sum-match body* box-arg eb-binder sum-arms arms env facts)]
+         [((list val-binder)
+           (or `(call box-ref (,view-box-arg)) `(inst-call box-ref ,_ (,view-box-arg)))
+           `((⊕ ,sum-arms ...)))
+          #:when (and (eq? scrutinee-var val-binder)
+                      (>= (length sum-arms) 2)
+                      (match (hash-ref results view-box-arg)
+                        [`((View (Box (⊕ ,raw-sum-arms ...)))) (>= (length raw-sum-arms) 2)]
+                        [_ #f])
+                      (not (ormap (λ (arm) (expr-mentions-binder? (variant-arm-body arm) val-binder))
+                                  arms)))
+          (lower-fused-boxed-sum-match body* view-box-arg #f sum-arms arms env facts)]
+         [(_ _ _) #f])]
       [_ #f]))
 
   (define (expr-slot-count expr)
@@ -394,12 +537,16 @@
       [`(let-values ,bindings ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
        (define rhs-dead? (or (dead-expr? rhs) (eq? rhs-types 'dead)))
+       (define fused-code
+         (and (not rhs-dead?)
+              (try-lower-fused-let-match bindings rhs body env facts)))
        ;; Non-returning operands need not have a box layout.
        (define-values (take-box-arg take-offsets)
-         (if rhs-dead?
+         (if (or rhs-dead? fused-code)
              (values #f #f)
              (extract-take-rhs rhs)))
        (cond
+         [fused-code fused-code]
          [take-box-arg
           (define box-code (lower take-box-arg env facts))
           (define groups
@@ -534,6 +681,22 @@
 
   (define (lower-match-variant expr scrutinee arms env facts)
     (define scrutinee-types (hash-ref results scrutinee))
+    (define fused-box-ref
+      (and (not (dead-expr? scrutinee))
+           (match* ((expression-form (unwrap-ann scrutinee)) scrutinee-types)
+             [((or `(call box-ref (,view-box-arg)) `(inst-call box-ref ,_ (,view-box-arg)))
+               `((⊕ ,sum-arms ...)))
+              #:when (and (>= (length sum-arms) 2)
+                          (match (hash-ref results view-box-arg)
+                            [`((View (Box (⊕ ,raw-sum-arms ...)))) (>= (length raw-sum-arms) 2)]
+                            [_ #f]))
+              (lower-fused-boxed-sum-match expr view-box-arg #f sum-arms arms env facts)]
+             [(_ _) #f])))
+    (if fused-box-ref
+        fused-box-ref
+        (lower-match-variant-unfused expr scrutinee scrutinee-types arms env facts)))
+
+  (define (lower-match-variant-unfused expr scrutinee scrutinee-types arms env facts)
     (define scrutinee-var (unwrap-var-binder scrutinee))
     (define single-var-fast?
       (and scrutinee-var
@@ -578,19 +741,6 @@
             (define expr-types (hash-ref results expr))
             (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
             (define result (if dead-result? '() (result-clause expr-types type-names)))
-            (define (bind-pattern-locals pat group type env)
-              (match pat
-                [(? binding?) (hash-set env pat group)]
-                [(struct-pattern _ sub-pats _)
-                 (define-values (viewing? inner)
-                   (match type
-                     [`(View ,inner) (values #t inner)]
-                     [_ (values #f type)]))
-                 (define raw-sub-types (nominal-instantiated-fields (car inner) (cdr inner)))
-                 (define sub-types (if viewing? (map view-project raw-sub-types) raw-sub-types))
-                 (define sub-groups (slice-locals group sub-types))
-                 (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
-                   (bind-pattern-locals sp sg st env))]))
             (define (lower-arm arm arm-type)
               (match-define (variant-arm _ binders body _) arm)
               (define field-types (unpack-channel-type arm-type))
@@ -616,19 +766,6 @@
               ,@(if dead-result? '((unreachable)) '())))]
       [else
        (match-define (variant-arm _ binders body _) (car arms))
-       (define (bind-pattern-locals pat group type env)
-         (match pat
-           [(? binding?) (hash-set env pat group)]
-           [(struct-pattern _ sub-pats _)
-            (define-values (viewing? inner)
-              (match type
-                [`(View ,inner) (values #t inner)]
-                [_ (values #f type)]))
-            (define raw-sub-types (nominal-instantiated-fields (car inner) (cdr inner)))
-            (define sub-types (if viewing? (map view-project raw-sub-types) raw-sub-types))
-            (define sub-groups (slice-locals group sub-types))
-            (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
-              (bind-pattern-locals sp sg st env))]))
        (cond
          [single-var-fast?
           (define groups (list (hash-ref env scrutinee-var)))

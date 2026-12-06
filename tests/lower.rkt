@@ -1,6 +1,7 @@
 #lang racket/base
 
-(require racket/match
+(require racket/list
+         racket/match
          rackunit
          "../private/ast.rkt"
          "../private/check.rkt"
@@ -8,7 +9,8 @@
          "../main.rkt"
          "../private/wasm-ir.rkt"
          "../private/wat.rkt"
-         "support.rkt")
+         "support.rkt"
+         "tlv.rkt")
 
 (module+ test
   (test-case "lower-to-wasm returns a structured wasm-module with raw unescaped export names"
@@ -167,4 +169,159 @@
              [(cons _ t) t])))))
 
     (check-equal? (count-ops (func-body-by-id mod '$f0) 'i32.store) 0)
-    (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.store) 0)))
+    (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.store) 0))
+
+  (test-case "Asymmetric-sum fusion loads only tag + active arm slots and matches legacy enum"
+    (define (count-ops instrs op)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(,head ,_ ...) #:when (eq? head op) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...)) (+ (count-ops t op) (count-ops e op))]
+          [`(if ,_ ... (then ,t ...)) (count-ops t op)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(block ,_ ,body ...) (count-ops body op)]
+          [_ 0])))
+    ;; Extract per-arm instruction lists (in tag order) from a br_table dispatch block.
+    (define (extract-br-table-arms instrs)
+      (define done-block
+        (findf (λ (ins)
+                 (match ins
+                   [`(block ,_ (result ,_ ...) (block ,_ ,_ ...) (unreachable)) #t]
+                   [`(block ,_ (block ,_ ,_ ...) (unreachable)) #t]
+                   [_ #f]))
+               instrs))
+      (define trap-body
+        (match done-block
+          [`(block ,_ (result ,_ ...) (block ,_ ,tb ...) (unreachable)) tb]
+          [`(block ,_ (block ,_ ,tb ...) (unreachable)) tb]))
+      (let peel ([body trap-body] [acc '()])
+        (match body
+          [`((block ,_ ,inner ...) ,arm-code ... (br ,_))
+           (peel inner (cons arm-code acc))]
+          [_ acc])))
+    (define (func-body-by-id mod id)
+      (wasm-func-body
+       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod))))
+
+    (define mod
+      (compile-datums-wasm
+       '((struct empty () #:type-name Empty)
+         (struct quad ([a : i32] [b : i32] [c : i32] [d : i32]) #:type-name Quad)
+         (define-type Asym (Box (⊕ Empty Quad)))
+         (enum AsymEnum (e-empty) (e-quad i32 i32 i32 i32))
+
+         ;; $f0: fused match/box on asymmetric sum (0-slot Empty vs 4-slot Quad)
+         (: sum-asym-box (→ Asym i32))
+         (define (sum-asym-box x)
+           (match/box [eb x]
+             [(empty) (debox eb) 0]
+             [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+
+         ;; $f1: fused (match (box-ref v) ...) on asymmetric View sum
+         (: sum-asym-view-direct (→ (View Asym) i32))
+         (define (sum-asym-view-direct v)
+           (match (box-ref v)
+             [(empty) 0]
+             [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))]))
+
+         ;; $f2: fused let-bound (let ([x (box-ref v)]) (match x ...)) on asymmetric View sum
+         (: sum-asym-view-let (→ (View Asym) i32))
+         (define (sum-asym-view-let v)
+           (let ([x (box-ref v)])
+             (match x
+               [(empty) 0]
+               [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))])))
+
+         ;; $f3: legacy match/enum baseline on identical 0-slot vs 4-slot sum
+         (: sum-asym-enum (→ (Box AsymEnum) i32))
+         (define (sum-asym-enum x)
+           (match/enum [eb x]
+             [(e-empty) (debox eb) 0]
+             [(e-quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+
+         ;; $f4: sparse 0-arm (Box (⊕ 0 Empty Quad)) still fuses and routes tag 0 to unreachable
+         (: sum-asym-sparse (→ (Box (⊕ 0 Empty Quad)) i32))
+         (define (sum-asym-sparse x)
+           (match/box [eb x]
+             [(empty) (debox eb) 0]
+             [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+
+         ;; $f5: tag-only discrimination (neither arm reads payload -> 1 load total)
+         (: is-quad-box (→ Asym i32))
+         (define (is-quad-box x)
+           (match/box [eb x]
+             [(empty) (debox eb) 0]
+             [(quad _a _b _c _d) (debox eb) 1])))))
+
+    ;; Total loads: 1 tag + 0 (Empty) + 4 (Quad) = 5, matching legacy enum.
+    (define enum-loads (count-ops (func-body-by-id mod '$f3) 'i32.load))
+    (check-equal? enum-loads 5)
+    (for ([fid (in-list '($f0 $f1 $f2 $f4))])
+      (define body (func-body-by-id mod fid))
+      (check-equal? (count-ops body 'i32.load) enum-loads
+                    (format "~a should match legacy enum load count" fid))
+      (check-equal? (count-ops body 'i32.store) 0
+                    (format "~a should emit zero stores" fid))
+      ;; Verify per-arm loads: Empty arm has 0 payload loads, Quad arm has 4 payload loads.
+      (define arm-bodies (extract-br-table-arms body))
+      (check-equal? (length arm-bodies) 2)
+      (check-equal? (count-ops (first arm-bodies) 'i32.load) 0
+                    (format "~a Empty arm must emit 0 payload loads" fid))
+      (check-equal? (count-ops (second arm-bodies) 'i32.load) 4
+                    (format "~a Quad arm must emit 4 payload loads" fid)))
+    ;; Tag-only match loads only the tag word (1 load total).
+    (check-equal? (count-ops (func-body-by-id mod '$f5) 'i32.load) 1))
+
+  (test-case "TLV decoder Box (⊕ ...) matches legacy enum on load/store/allocator counts; View emits 0 stores"
+    (define (count-ops instrs op)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(,head ,_ ...) #:when (eq? head op) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...)) (+ (count-ops t op) (count-ops e op))]
+          [`(if ,_ ... (then ,t ...)) (count-ops t op)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(block ,_ ,body ...) (count-ops body op)]
+          [_ 0])))
+    (define (count-allocator-calls instrs prefix)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(call ,callee)
+           #:when (regexp-match? prefix (symbol->string callee))
+           1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...))
+           (+ (count-allocator-calls t prefix) (count-allocator-calls e prefix))]
+          [`(if ,_ ... (then ,t ...)) (count-allocator-calls t prefix)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-allocator-calls body prefix)]
+          [`(block ,_ ,body ...) (count-allocator-calls body prefix)]
+          [_ 0])))
+    (define (func-body-by-id mod id)
+      (wasm-func-body
+       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod))))
+
+    (define box-mod (compile-datums-wasm tlv-box-program))
+    (define enum-mod (compile-datums-wasm tlv-enum-program))
+
+    ;; $f0 = decode-payload, $f1 = decode-records in both modules.
+    (for ([fid (in-list '($f0 $f1))]
+          [expected-loads (in-list '(3 5))]
+          [expected-frees (in-list '(2 4))])
+      (define box-body (func-body-by-id box-mod fid))
+      (define enum-body (func-body-by-id enum-mod fid))
+      (check-equal? (count-ops box-body 'i32.load) expected-loads)
+      (check-equal? (count-ops box-body 'i32.load) (count-ops enum-body 'i32.load))
+      (check-equal? (count-ops box-body 'i32.store) 0)
+      (check-equal? (count-ops box-body 'i32.store) (count-ops enum-body 'i32.store))
+      (check-equal? (count-allocator-calls box-body #rx"^\\$free-") expected-frees)
+      (check-equal? (count-allocator-calls box-body #rx"^\\$free-")
+                    (count-allocator-calls enum-body #rx"^\\$free-"))
+      (check-equal? (count-allocator-calls box-body #rx"^\\$alloc-") 0)
+      (check-equal? (count-allocator-calls box-body #rx"^\\$alloc-")
+                    (count-allocator-calls enum-body #rx"^\\$alloc-")))
+
+    ;; $f3 = decode-payload-view, $f4 = decode-records-view: 0 stores, 0 alloc/free, exact same loads.
+    (for ([fid (in-list '($f3 $f4))]
+          [expected-loads (in-list '(3 5))])
+      (define view-body (func-body-by-id box-mod fid))
+      (check-equal? (count-ops view-body 'i32.load) expected-loads)
+      (check-equal? (count-ops view-body 'i32.store) 0)
+      (check-equal? (count-allocator-calls view-body #rx"^\\$(alloc|free)-") 0))))

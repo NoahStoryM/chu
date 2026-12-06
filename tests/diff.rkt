@@ -786,6 +786,66 @@
                 logic-bits
                 (b2i (and (or #f #t) (not (or #f #f)))))))))
 
+(define writeback-elision-diff-program
+  '((struct nil () #:type-name Nil)
+    (struct point ([x : i32] [y : i32]) #:type-name Point)
+    (struct tagged ([n : Nil] [v : i32]) #:type-name Tagged)
+
+    (: roundtrip (-> (Box i32) (Box i32)))
+    (define (roundtrip b)
+      (let-values ([(d x) (take b)]) (put d x)))
+
+    (: bump-x-struct (-> (Box Point) (Box Point)))
+    (define (bump-x-struct p)
+      (let-values ([(eb x y) (point-take p)])
+        (point-put eb (i32+ x 1) y)))
+
+    (: bump-x-match-box (-> (Box Point) (Box Point)))
+    (define (bump-x-match-box p)
+      (match/box [eb p]
+        [(point x y) (put eb (point (i32+ x 1) y))]))
+
+    (: swap-xy (-> (Box Point) (Box Point)))
+    (define (swap-xy p)
+      (let-values ([(eb x y) (point-take p)])
+        (point-put eb y x)))
+
+    (: realloc-same-bucket (-> (Box i32) (Box i32)))
+    (define (realloc-same-bucket b)
+      (let-values ([(eb x) (take b)])
+        (begin (debox eb)
+               (put (ann (ebox) (EBox i32)) x))))
+
+    (: free-then-nil (-> (EBox i32) Nil))
+    (define (free-then-nil eb) (begin (debox eb) (nil)))
+
+    (: side-effect-put (-> (Box Tagged) (EBox i32) (Box Tagged)))
+    (define (side-effect-put b other)
+      (let-values ([(eb _n v) (tagged-take b)])
+        (tagged-put eb (free-then-nil other) v)))
+
+    (: elision-probe (-> (Values i32 i32 i32 i32 i32 i32 i32 i32)))
+    (define (elision-probe)
+      (let*-values ([(b1) (roundtrip (put (ebox) 73))]
+                    [(eb1 v1) (take b1)]
+                    [() (debox eb1)]
+                    [(p1) (bump-x-struct (point-put (ebox) 10 20))]
+                    [(eb2 x1 y1) (point-take p1)]
+                    [() (debox eb2)]
+                    [(p2) (bump-x-match-box (put (ebox) (point 30 40)))]
+                    [(eb3 x2 y2) (point-take p2)]
+                    [() (debox eb3)]
+                    [(p3) (swap-xy (point-put (ebox) 1 2))]
+                    [(eb4 sx sy) (point-take p3)]
+                    [() (debox eb4)]
+                    [(b2) (realloc-same-bucket (put (ebox) 99))]
+                    [(eb5 v2) (take b2)]
+                    [() (debox eb5)]
+                    [(tb) (side-effect-put (tagged-put (ebox) (nil) 55) (ann (ebox) (EBox i32)))]
+                    [(eb6 _n tv) (tagged-take tb)]
+                    [() (debox eb6)])
+        (values v1 x1 y1 x2 y2 (i32+ (i32* sx 10) sy) v2 tv)))))
+
 (define macro-diff-source
   #<<SOURCE
 (define-syntax update-box
@@ -810,7 +870,29 @@ SOURCE
   (port-count-lines! in)
   (port->list (λ (p) (read-syntax 'macro-diff in)) in))
 
+(define (non-returning-box-operand-program arm)
+  `((: boom (→ (⊕ 0 i32) i32))
+    (define (boom s)
+      (match/values-at s
+        [(0 z) ,arm]
+        [(1 n) n]))
+    (: run-live (→ i32))
+    (define (run-live) (boom (values-at 1 99)))))
+
+(define non-returning-box-operand-fixtures
+  (list (cons "put" (non-returning-box-operand-program
+                    '(put (ann (ebox) (Empty-Boxof i32)) (absurd z))))
+        (cons "take" (non-returning-box-operand-program
+                     '(let-values ([(d x) ((inst-at take 0 i32) (absurd z))])
+                        0)))))
+
 (module+ test
+  (for ([fixture (in-list non-returning-box-operand-fixtures)])
+    (test-case (format "Lowering accepts a non-returning ~a operand" (car fixture))
+      (define checked (compile-datums-checked (cdr fixture)))
+      (check-equal? (eval-pre-racket-export checked 'run-live) (eval-ok '(99)))
+      (check-not-exn (λ () (lower-to-wasm checked)))))
+
   ;; --- Unconditional Path A checks (run even without WABT) ---
 
   (test-case "Path A evaluates all positive fixtures with exact scalar outputs and zero leaks"
@@ -883,6 +965,8 @@ SOURCE
                     ("unsigned-cmp-probe" . ,(eval-ok '(7 3 3 3)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked surface-polish-diff-program))
                   `(("surface-polish-probe" . ,(eval-ok '(42 19 61 1)))))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked writeback-elision-diff-program))
+                  `(("elision-probe" . ,(eval-ok '(73 11 20 31 40 21 99 55)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1082,7 +1166,15 @@ SOURCE
                    (compile-datums-checked bool-cond-primitives-diff-program))
              (cons "surface-polish-diff-program"
                    (compile-datums-checked surface-polish-diff-program))
+             (cons "writeback-elision-diff-program"
+                   (compile-datums-checked writeback-elision-diff-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
+
+     (for ([fixture (in-list non-returning-box-operand-fixtures)])
+       (test-case (format "Wasm runs the live branch beside a non-returning ~a operand" (car fixture))
+         (define mod (lower-to-wasm (compile-datums-checked (cdr fixture))))
+         (check-equal? (run-path-c-module wat2wasm wasm-validate wasm-interp mod)
+                       `(("run-live" . ,(eval-ok '(99)))))))
 
      (for ([fixture (in-list diff-fixtures)])
        (match-define (cons label checked) fixture)

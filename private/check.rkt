@@ -1176,21 +1176,24 @@
                         ps
                         (make-list (length payload-args) #f)))
                   (make-list (length payload-args) #f)))
-            (define-values (got-rev dead?)
-              (for/fold ([acc '()] [d handle-dead?])
+            (define-values (got-rev live-rev dead?)
+              (for/fold ([acc '()] [lacc '()] [d handle-dead?])
                         ([arg (in-list payload-args)]
                          [hint (in-list hint-payloads)]
                          [index (in-naturals 2)])
                 (define context (format "~a argument ~a" name index))
-                (define got (infer-single arg context hint (and reachable? (not d))))
-                (values (cons got acc) (or d (dead-expr? arg)))))
+                (define arg-live? (and reachable? (not d)))
+                (define got (infer-single arg context hint arg-live?))
+                (values (cons got acc) (cons arg-live? lacc) (or d (dead-expr? arg)))))
             (unless (memq 'dead got-rev)
               (define got-list (reverse got-rev))
+              (define live-list (reverse live-rev))
               (define selected-list
                 (if (and (eq? name 'put) (not handle-dead?)
                          (= (length got-list) (length hint-payloads)))
                     (for/list ([arg (in-list payload-args)]
                                [got (in-list got-list)]
+                               [arg-live? (in-list live-list)]
                                [hint (in-list hint-payloads)]
                                [index (in-naturals 2)])
                       (define hw (and hint (walk-norm hint)))
@@ -1199,7 +1202,7 @@
                                (or (refine-type? hw) (eq? hw 'i32))
                                (or (refine-type? gw) (eq? gw 'i32)))
                           (begin
-                            (check-subtype! hint got arg gamma reachable?
+                            (check-subtype! hint got arg gamma arg-live?
                                             (expression-source arg) (format "~a argument ~a" name index))
                             hint)
                           got))

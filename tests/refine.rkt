@@ -496,4 +496,19 @@
        (define (bad-box)
          (let ([d (ann (ebox) (Empty-Boxof Positive))])
            (put d (ann 1 Positive)))))
-     #rx"expected \\(Box i32\\)")))
+     #rx"expected \\(Box i32\\)")
+    ;; Unreachable payload after annotated absurd in fresh put must not fail refinement proof:
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((define-type Positive (Refine [v : i32] (> v 0)))
+          (: f (→ Nothing (Box (Values i32 Positive))))
+          (define (f z)
+            (put (ebox) (ann (absurd z) i32) 0))))))
+    ;; Ordering control: reachable bad payload before annotated absurd must still be rejected:
+    (check-rejected
+     '((define-type Positive (Refine [v : i32] (> v 0)))
+       (: f (→ Nothing (Box (Values Positive i32))))
+       (define (f z)
+         (put (ebox) 0 (ann (absurd z) i32))))
+     #rx"put argument 2: refinement failed \\(refuted\\)")))

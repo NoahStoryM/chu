@@ -93,35 +93,18 @@ Taken further, a long-lived AI agent could itself be embodied as such a typed vi
 
 These are hypotheses, not demonstrated security or performance advantages. Linearity cannot by itself prevent denial of service, information leakage, side channels, malicious or prompt-injected misuse of granted authority, or compiler defects. A credible system would need a defined threat model (distinguishing PreRacket-checked guests from arbitrary third-party Wasm), capability enforcement, resource budgets, fault isolation, and a minimal, audited trusted computing base (encompassing the type and linearity checker, backend or verifier, host capability bridge, and any low-level unsafe primitives).
 
-## 8. Research principles and open questions
+## 8. Abstraction and conceptual complexity
 
-The guiding principles are:
-
-- Preserve a small, compositional semantic core and pure reasoning wherever possible.
-- Make resource ownership, allocation, transfer, and external interaction explicit.
-- Derive higher-level mechanisms from simpler primitives where practical.
-- Separate logical resource semantics from physical representation and backend choices.
-- Prefer testable, independently useful experiments over premature architectural commitments.
-- Distinguish proven guarantees from design intentions and empirical observations.
-- **Mechanism–policy separation:** provide composable resource mechanisms without prescribing a single operating system or resource-management policy.
-- **Recursive composability:** investigate whether computing environments can construct and host other computing environments under the same resource semantics, subject to explicit isolation and resource constraints.
-- **Resource-aware semantics:** explore how computational costs and resource budgets can become explicit, composable aspects of computation, without assuming that all costs can be determined statically.
-- **Human comprehensibility at the interface:** prioritize the complexity that users must understand to operate, predict, and compose the finished system, rather than requiring them to understand every implementation detail.
-
-### User-facing simplicity and implementation complexity
-
-A system should be understandable to its users through a coherent model of its observable behavior: what operations mean, which resources and permissions they require, what they cost, and what happens on failure. The complexity of that model matters more to everyday use than the complexity of the code implementing it. Just as users of a high-level language need not read the generated assembly, users of a computing environment need not master its internal implementation to use it effectively.
-
-Inspired by *Structure and Interpretation of Computer Programs* (SICP), PreRacket treats primitives, means of combination, and means of abstraction as tools for managing complexity at every level of a computing system. System libraries and their APIs establish abstraction barriers: a caller should need to understand the contract of an abstraction, not the machinery beneath it. Each layer can offer a richer vocabulary while preserving coherent rules for composition.
+A system should be understandable to its users through a coherent model of its observable behavior: what operations mean, which resources and permissions they require, what they cost, and what happens on failure. Inspired by *Structure and Interpretation of Computer Programs* (SICP), PreRacket treats primitives, means of combination, and means of abstraction as tools for managing complexity at every level of a computing system. Just as users of a high-level language need not read generated assembly, system libraries and APIs should establish abstraction barriers so callers need only understand an abstraction's contract, not the machinery beneath it.
 
 **Minimize the conceptual complexity of the system, not necessarily the complexity of its implementation. Rich behavior should emerge from a small set of coherent, composable abstractions.**
 
 The public interfaces of the language, runtime, and system libraries provide concrete places to evaluate this goal. Useful criteria include:
 
-- **Conceptual vocabulary:** how many independent concepts, rules, and exceptional cases must a user learn?
-- **Consistency and orthogonality:** do similar operations obey similar contracts, and can mechanisms be combined without unexpected interactions?
-- **Composability and closure:** can composite resources and computing environments participate in the same operations as their simpler constituents, where appropriate?
-- **Local reasoning and abstraction barriers:** can users predict the behavior, resource requirements, authority, and failure modes of an operation without understanding unrelated components or internal representations?
+- **Conceptual vocabulary**: how many independent concepts, rules, and exceptional cases must a user learn?
+- **Consistency and orthogonality**: do similar operations obey similar contracts, and can mechanisms be combined without unexpected interactions?
+- **Composability and closure**: can composite resources and computing environments participate in the same operations as their simpler constituents, where appropriate?
+- **Local reasoning and abstraction barriers**: can users predict the behavior, resource requirements, authority, and failure modes of an operation without understanding unrelated components or internal representations?
 
 These are qualitative design criteria rather than a single numerical complexity metric. API count and implementation size are imperfect proxies: a large family of operations derived from a small, consistent set of rules may be easier to understand than a small collection of unrelated special cases. Complexity should not merely be hidden; abstractions must preserve the information users need to make informed decisions, including relevant costs, effects, and limitations.
 
@@ -130,6 +113,21 @@ A particularly important research question is whether the same resource-transfor
 As AI-assisted engineering advances, increasingly sophisticated implementations may become practical behind simple, stable abstractions. AI can assist in constructing, analyzing, and maintaining those implementations; type checkers, tests, and proof assistants can help discharge precisely stated correctness obligations. This shifts the emphasis of human understanding toward specifying intended behavior, choosing policies, understanding guarantees and limitations, and inspecting the consequences of actions.
 
 This is not a license for arbitrary implementation complexity or an assumption that AI-generated code is correct. Implementation complexity still affects the trusted computing base, verification effort, performance, and maintainability. Formal proofs establish properties relative to their specifications and assumptions, not the correctness of every user intention. The aim is to make necessary complexity tractable through abstraction and machine-checkable evidence, while keeping the system's user-facing semantics coherent and intelligible.
+
+## 9. Research principles and open questions
+
+The guiding principles are:
+
+- **Small compositional core**: preserve a small, compositional semantic core and pure reasoning wherever possible.
+- **Explicit resources and effects**: make resource ownership, allocation, transfer, and external interaction explicit.
+- **Derived mechanisms**: derive higher-level mechanisms from simpler primitives where practical.
+- **Representation independence**: separate logical resource semantics from physical representation and backend choices.
+- **Mechanism–policy separation**: provide composable resource mechanisms without prescribing a single operating system or resource-management policy.
+- **Recursive composability**: investigate whether computing environments can construct and host other computing environments under the same resource semantics, subject to explicit isolation and resource constraints.
+- **Resource-aware semantics**: explore how computational costs and resource budgets can become explicit, composable aspects of computation, without assuming that all costs can be determined statically.
+- **Human comprehensibility at the interface**: prioritize the conceptual model users must understand to operate, predict, and compose the system rather than exposing every implementation detail.
+- **Testable increments**: prefer testable, independently useful experiments over premature architectural commitments.
+- **Epistemic discipline**: distinguish proven guarantees from design intentions and empirical observations.
 
 Key open questions include:
 

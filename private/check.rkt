@@ -84,16 +84,10 @@
   (define bool-facts (make-hasheq))
   (define binder-bool-facts (make-hasheq))
 
-  (define (unwrap-refine-vars pred)
-    (match pred
-      [(refine-var _ key) key]
-      [(cons a d) (cons (unwrap-refine-vars a) (unwrap-refine-vars d))]
-      [_ pred]))
-
   (define (gamma-add-binder gamma binder type)
     (match (walk-norm type)
-      [`(Refine ,x ,pred)
-       (cons (ast-pred->solver-pred (unwrap-refine-vars pred) x (lin-var binder)) gamma)]
+      [`(Refine ,_ ,pred)
+       (cons (ast-pred->solver-pred pred #f (lin-var binder)) gamma)]
       [_ gamma]))
 
   (define (gamma-add-binders gamma binders types)
@@ -192,15 +186,15 @@
        (void)]
       [(and (refine-type? w) (or (eq? g 'i32) (refine-type? g)))
        (when reachable?
-         (match-define `(Refine ,x ,pred) w)
+         (match-define `(Refine ,_ ,pred) w)
          (define val (and expr (hash-ref expr-vals expr #f)))
          (define self-lin (or val (lin-var (gensym 'val))))
          (define gamma*
            (match g
-             [`(Refine ,y ,pred2)
-              (cons (ast-pred->solver-pred (unwrap-refine-vars pred2) y self-lin) gamma)]
+             [`(Refine ,_ ,pred2)
+              (cons (ast-pred->solver-pred pred2 #f self-lin) gamma)]
              [_ gamma]))
-         (define goal (ast-pred->solver-pred (unwrap-refine-vars pred) x self-lin))
+         (define goal (ast-pred->solver-pred pred #f self-lin))
          (case (refine-prove gamma* goal)
            [(proved) (void)]
            [(refuted)
@@ -272,6 +266,14 @@
             [`(View ,inner) (view-project (subst inner))]
             [`(,c ,elems ...) `(,c ,@(map subst elems))]
             [_ t]))))
+
+  ;; Erase top-level scalar refinements from sibling branch hints so a sibling
+  ;; arm never imposes its refinement on another arm when no enclosing expected
+  ;; type requires it (while preserving sum/box/struct layout hints).
+  (define (widen-sibling-hint types)
+    (if (list? types)
+        (map (λ (t) (if (refine-type? (walk-norm t)) 'i32 t)) types)
+        types))
 
   (define (combine-expected primary fallback)
     (cond
@@ -524,12 +526,12 @@
             (define merged
               (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
                 (define arm-body (variant-arm-body arm))
-                (define target (combine-expected branch-expected expected))
+                (define target (combine-expected expected (widen-sibling-hint branch-expected)))
                 (define actual (infer arm-body env target reachable? gamma))
                 (define actual-live
                   (if (dead-expr? arm-body)
                       'dead
-                      (coerce-expected-results! target actual arm-body gamma reachable?
+                      (coerce-expected-results! expected actual arm-body gamma reachable?
                                                 (variant-arm-source arm) (format "~a branch result" form-name))))
                 (merge-branch-types branch-expected actual-live (variant-arm-source arm)
                                     (format "~a branch result" form-name))))
@@ -615,12 +617,12 @@
                   (for/fold ([env env] [g gamma]) ([pat (in-list (variant-arm-binders arm))] [type (in-list types)])
                     (bind-pattern pat type env g)))
                 (define arm-body (variant-arm-body arm))
-                (define target (combine-expected branch-expected expected))
+                (define target (combine-expected expected (widen-sibling-hint branch-expected)))
                 (define actual (infer arm-body branch-env target reachable? branch-gamma))
                 (define actual-live
                   (if (dead-expr? arm-body)
                       'dead
-                      (coerce-expected-results! target actual arm-body branch-gamma reachable?
+                      (coerce-expected-results! expected actual arm-body branch-gamma reachable?
                                                 (variant-arm-source arm) (format "~a branch result" form-name))))
                 (merge-branch-types branch-expected actual-live (variant-arm-source arm)
                                     (format "~a branch result" form-name))))
@@ -948,12 +950,12 @@
                'dead
                (coerce-expected-results! expected yes-types yes yes-gamma branch-reachable?
                                          (expression-source yes) "if branch result")))
-         (define no-expected (combine-expected expected yes-live))
-         (define no-types (infer no env no-expected branch-reachable? no-gamma))
+         (define no-hint (combine-expected expected (widen-sibling-hint yes-live)))
+         (define no-types (infer no env no-hint branch-reachable? no-gamma))
          (define no-live
            (if (dead-expr? no)
                'dead
-               (coerce-expected-results! no-expected no-types no no-gamma branch-reachable?
+               (coerce-expected-results! expected no-types no no-gamma branch-reachable?
                                          (expression-source no) "if branch result")))
          (cond
            [(dead-expr? test)

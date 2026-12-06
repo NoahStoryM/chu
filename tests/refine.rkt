@@ -315,4 +315,106 @@
     (check-exn #rx"not host-exportable|export"
                (λ () (eval-pre-racket-export checked 'takes-ref '(65))))
     (check-exn #rx"not host-exportable|export"
-               (λ () (eval-pre-racket-export checked 'returns-ref)))))
+               (λ () (eval-pre-racket-export checked 'returns-ref))))
+
+  ;; --- 5. Sol Review Regression Tests (Operator-Named Binders, Macro Hygiene, Branch Widening) ---
+
+  (test-case "Operator-named refinement binders keep operators intact during alpha-equivalence and container equality"
+    (define two-t (normalize-stack-type #'(Refine [+ : i32] (= (+ + 1) 3))))
+    (define two-renamed (normalize-stack-type #'(Refine [x : i32] (= (+ x 1) 3))))
+    (define four-t (normalize-stack-type #'(Refine [- : i32] (= (- - 1) 3))))
+    (check-true (refine-alpha-equal? two-t two-renamed))
+    (check-false (refine-alpha-equal? two-t four-t))
+    (check-equal? (type-datum two-t) '(Refine [+ : i32] (= (+ + 1) 3)))
+    (check-equal? (type-datum four-t) '(Refine [- : i32] (= (- - 1) 3)))
+    ;; Negative test across Box container (exercises invariant type equality, not just scalar implication):
+    (check-rejected
+     '((define-type Two (Refine [+ : i32] (= (+ + 1) 3)))
+       (define-type Four (Refine [- : i32] (= (- - 1) 3)))
+       (: use-four (→ Four i32))
+       (define (use-four x) (ann x (Refine [v : i32] (= v 4))))
+       (: probe (→ i32))
+       (define (probe)
+         (let*-values ([(d) (ann (ebox) (Empty-Boxof Two))]
+                       [(b) (put d (ann 2 Two))]
+                       [(r n) (take (ann b (Box Four)))]
+                       [() (debox r)])
+           (use-four n))))
+     #rx"expected \\(Box \\(Refine"))
+
+  (test-case "Refinement binders resolve by syntax identity under macros when caller shares the printed name"
+    ;; Equal value passes:
+    (define checked
+      (compile-datums-checked
+       '((define-syntax-rule (same-as v outer)
+           (ann v (Refine [x : i32] (= x outer))))
+         (: probe (→ i32))
+         (define (probe)
+           (let ([x 7])
+             (same-as 7 x))))))
+    (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(7)))
+    ;; Unequal value is rejected as refuted (must not turn (= x outer) into tautology (= x x)):
+    (check-rejected
+     '((define-syntax-rule (same-as v outer)
+         (ann v (Refine [x : i32] (= x outer))))
+       (: probe (→ i32))
+       (define (probe)
+         (let ([x 7])
+           (same-as 1 x))))
+     #rx"refinement failed \\(refuted\\)"))
+
+  (test-case "Inferred branch types widen to i32 across if and match without imposing a sibling refinement"
+    (define checked
+      (compile-datums-checked
+       '((define-type Positive (Refine [v : i32] (> v 0)))
+         (struct left () #:type-name Left)
+         (struct right () #:type-name Right)
+         (define-type Choice (⊕ Left Right))
+
+         (: f-if (→ Boolean i32))
+         (define (f-if b)
+           (let ([x (if b (ann 1 Positive) 0)]) x))
+
+         (: f-if-swap (→ Boolean i32))
+         (define (f-if-swap b)
+           (let ([x (if b 0 (ann 1 Positive))]) x))
+
+         (: f-match-sum (→ Choice i32))
+         (define (f-match-sum c)
+           (let ([x (match c
+                      [(left) (ann 1 Positive)]
+                      [(right) 0])])
+             x))
+
+         (: f-match-fin (→ 2 i32))
+         (define (f-match-fin tag)
+           (let ([x (match/values-at tag
+                      [(0) (ann 1 Positive)]
+                      [(1) 0])])
+             x))
+
+         (: probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32)))
+         (define (probe)
+           (values (f-if #t) (f-if #f)
+                   (f-if-swap #t) (f-if-swap #f)
+                   (f-match-sum (values-at 0 (left)))
+                   (f-match-sum (values-at 1 (right)))
+                   (f-match-fin (values-at 0))
+                   (f-match-fin (values-at 1)))))))
+    (check-equal? (eval-pre-racket-export checked 'probe)
+                  (eval-ok '(1 0 0 1 1 0 1 0)))
+    ;; Enclosing expected refinement must still enforce both arms:
+    (check-rejected
+     '((define-type Positive (Refine [v : i32] (> v 0)))
+       (: bad-if (→ Boolean Positive))
+       (define (bad-if b)
+         (if b (ann 1 Positive) 0)))
+     #rx"refinement failed \\(refuted\\)")
+    (check-rejected
+     '((define-type Positive (Refine [v : i32] (> v 0)))
+       (: bad-match (→ 2 Positive))
+       (define (bad-match tag)
+         (match/values-at tag
+           [(0) (ann 1 Positive)]
+           [(1) 0])))
+     #rx"refinement failed \\(refuted\\)")))

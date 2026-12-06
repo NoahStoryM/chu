@@ -81,6 +81,8 @@ A system built around explicit resources could aim for no ambient authority: pro
 
 This may be particularly useful for untrusted extensions, dynamically generated programs, isolated computation, and interactive system administration. Static resource checking could reject some invalid actions before execution, while explicit interfaces could reduce the amount of implicit system state that users and agents must understand.
 
+Taken further, a long-lived AI agent could itself be embodied as such a typed virtual machine—an owned, portable resource graph holding its persistent memory, activity log, granted capabilities, and execution budget. Each interaction would advance that machine state along an explicit, inspectable history rather than scattering state across ad-hoc host services, while humans could observe it through read-only views and grant or revoke capabilities at clear boundaries.
+
 These are hypotheses, not demonstrated security or performance advantages. Linearity cannot by itself prevent denial of service, information leakage, side channels, malicious use of granted authority, or compiler defects. A credible system would need a defined threat model, a trusted computing base, capability enforcement, resource budgets, fault isolation, and validation of its compiler and runtime.
 
 ## 8. Research principles and open questions

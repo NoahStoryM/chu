@@ -211,24 +211,35 @@
     (hash-has-key? dead expr))
 
   ;; Expressions that cannot allocate, free, mutate memory, or call user functions.
+  ;; Cached per expression so nested bindings stay linear even when facts are live.
+  (define pure-memory-cache (make-hasheq))
   (define (expr-pure-memory? expr)
-    (match (expression-form expr)
-      [(or `(const ,_) `(bool ,_) `(var ,_)) #t]
-      [`(ann ,v ,_) (expr-pure-memory? v)]
-      [`(values ,args) (andmap expr-pure-memory? args)]
-      [`(values-at ,_ ,args) (andmap expr-pure-memory? args)]
-      [`(let-values ,_ ,rhs ,body)
-       (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
-      [`(if ,test ,yes ,no)
-       (and (expr-pure-memory? test) (expr-pure-memory? yes) (expr-pure-memory? no))]
-      [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
-       (and (andmap expr-pure-memory? args)
-            (or (eq? callee 'void)
-                (and (assq callee scalar-ops) #t)
-                (match (hash-ref operations callee #f)
-                  [(nominal-operation _ action _ _ _ _ _ _) (memq action '(pack unpack))]
-                  [_ #f])))]
-      [_ #f]))
+    (hash-ref!
+     pure-memory-cache
+     expr
+     (λ ()
+       (match (expression-form expr)
+         [(or `(const ,_) `(bool ,_) `(var ,_)) #t]
+         [`(ann ,v ,_) (expr-pure-memory? v)]
+         [`(values ,args) (andmap expr-pure-memory? args)]
+         [`(values-at ,_ ,args) (andmap expr-pure-memory? args)]
+         [`(let-values ,_ ,rhs ,body)
+          (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
+         [`(if ,test ,yes ,no)
+          (and (expr-pure-memory? test) (expr-pure-memory? yes) (expr-pure-memory? no))]
+         [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
+          (and (andmap expr-pure-memory? args)
+               (or (eq? callee 'void)
+                   (and (assq callee scalar-ops) #t)
+                   (match (hash-ref operations callee #f)
+                     [(nominal-operation _ action _ _ _ _ _ _) (memq action '(pack unpack))]
+                     [_ #f])))]
+         [_ #f]))))
+
+  (define (retain-facts facts expr)
+    (if (or (hash-empty? facts) (expr-pure-memory? expr))
+        facts
+        (hasheq)))
 
   (define (unwrap-var-binder expr)
     (match (expression-form expr)
@@ -270,7 +281,7 @@
          (if (dead-expr? arg)
              (values (append* (reverse (cons code acc))) #t)
              (loop rest (cons code acc)
-                   (if (expr-pure-memory? arg) cur-facts (hasheq))))])))
+                   (retain-facts cur-facts arg)))])))
 
   ;; Extract (values box-arg offsets) if rhs is a straight-line tagless take / <ctor>-take
   ;; with at least one memory slot; otherwise return (values #f #f).
@@ -393,7 +404,7 @@
           (define body-env
             (for/fold ([env env]) ([binder (in-list bindings)] [group (in-list groups)])
               (hash-set env binder group)))
-          (define base-facts (if (expr-pure-memory? take-box-arg) facts (hasheq)))
+          (define base-facts (retain-facts facts take-box-arg))
           (define body-facts (hash-set base-facts ptr-local (list->vector val-locals)))
           (define loads
             (append*
@@ -411,7 +422,7 @@
              (define body-env
                (for/fold ([env env]) ([binder (in-list bindings)] [group (in-list groups)])
                  (hash-set env binder group)))
-             (define base-facts (if (expr-pure-memory? rhs) facts (hasheq)))
+             (define base-facts (retain-facts facts rhs))
              (define rhs-var (unwrap-var-binder rhs))
              (define body-facts
                (if (and rhs-var (= (length bindings) 1) (= (length (car groups)) 1))
@@ -425,7 +436,7 @@
        (cond
          [(dead-expr? test) test-code]
          [else
-          (define branch-facts (if (expr-pure-memory? test) facts (hasheq)))
+          (define branch-facts (retain-facts facts test))
           (define yes-code (lower yes env branch-facts))
           (define no-code (lower no env branch-facts))
           (define expr-types (hash-ref results expr))
@@ -491,7 +502,7 @@
             (define flat-locals (append* field-groups))
             (define arm-facts
               (if (and (not tag) (not (null? offsets)))
-                  (hash-set (if (expr-pure-memory? scrutinee) facts (hasheq))
+                  (hash-set (retain-facts facts scrutinee)
                             ptr (list->vector flat-locals))
                   (hasheq)))
             ;; Snapshot active fields before the branch can recycle the empty box.
@@ -529,7 +540,7 @@
                        (or (match t [`(⊕ ,_ ...) #t] [_ #f])
                            (and (exact-nonnegative-integer? t) (>= t 2))))))))
     (define scrutinee-code (if single-var-fast? '() (lower scrutinee env facts)))
-    (define arm-facts (if (expr-pure-memory? scrutinee) facts (hasheq)))
+    (define arm-facts (retain-facts facts scrutinee))
     (cond
       [(or (dead-expr? scrutinee) (eq? scrutinee-types 'dead)) scrutinee-code]
       [(or (equal? scrutinee-types '(0)) (null? arms))

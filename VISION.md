@@ -45,6 +45,8 @@ This suggests a recursive model of computing environments in which some distinct
 
 The research question is whether isolation and virtualization can emerge from resource composition without unnecessary machine-emulation overhead. This requires more than linear types: resource capabilities must be unforgeable, boundaries enforced, execution bounded where necessary, and reclamation safe even after failure or forced termination.
 
+In the longer term, this model also points toward decoupling a user's persistent personal computing environment from any particular physical device. Rather than binding everyday workflows and state to a single phone or laptop—or emulating an entire conventional OS image in a heavyweight cloud PC—a personal virtual computer could be represented as an explicit, portable graph of typed resources hosted in the cloud, on a personal server, or migrated across hosts, while physical devices act primarily as interchangeable I/O terminals supplying display, input, and network capabilities. Realizing such portability would additionally require explicit serialization boundaries, durable storage protocols, latency-tolerant host interfaces, and strong authentication and transport security.
+
 ## 4. Interactive linear computing
 
 Inspired by the interactive environments of Lisp machines and Emacs, PreRacket could become not only an implementation language but also a language for interacting with a running computing system.

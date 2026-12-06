@@ -22,9 +22,6 @@
       [`(struct ,_ ... ,(? symbol? ctor) (,_ ...) #:type-name ,(? symbol? type-name))
        (hash-set! names ctor #t)
        (hash-set! names type-name #t)]
-      [`(enum ,_ ... ,(? symbol? name) (,(? symbol? variants) ,_ ...) ...)
-       (hash-set! names name #t)
-       (for ([v (in-list variants)]) (hash-set! names v #t))]
       [_ (void)]))
   names)
 
@@ -180,12 +177,12 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if cond ann match match/box match/enum match-let* match-let*-values values-at match/values match/values-at inst-at view
+            #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
                                begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd match match/box match-let* match-let*-values match/values cond and or define-syntax define-syntax-rule syntax-rules)))
+                               '(begin let let* let*-values absurd match match-let* match-let*-values match/values cond and or define-syntax define-syntax-rule syntax-rules)))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                          (syntax-e #'kw))
@@ -305,54 +302,6 @@
                       [_ (raise-syntax-error 'pre-racket "expected [(tag field ...) body ...+]" arm-site)])))
                 (rebuild (list* #'match/values-at scrutinee* arms*))]
                [_ (raise-syntax-error 'pre-racket "expected (match/values-at expr [(tag field ...) body ...+] ...)"
-                                      site)])]
-            [(match/enum parts ...)
-             (unless (eq? tier 'main)
-               (raise-syntax-error 'pre-racket
-                                   (format "match/enum is not available in pre-racket/~a; use #lang pre-racket" tier)
-                                   site))
-             (syntax-parse #'(parts ...)
-               [([eb scrutinee] arm ...)
-                (unless (identifier? #'eb)
-                  (raise-syntax-error 'pre-racket "expected binding identifiers"
-                                      (or (syntax-property #'eb source-key) call #'eb)))
-                (define scrutinee* (sub #'scrutinee))
-                (define match-ctx (syntax-local-make-definition-context ctx))
-                (define eb-in (internal-definition-context-add-scopes match-ctx #'eb))
-                (define eb* (car (bind-group! (list eb-in) match-ctx call)))
-                (define arms*
-                  (for/list ([arm (in-list (syntax->list #'(arm ...)))])
-                    (define arm-in (internal-definition-context-add-scopes match-ctx arm))
-                    (define arm-site (or (syntax-property arm source-key) call arm))
-                    (syntax-parse arm-in
-                      [((variant:id field ...) body ...)
-                       (define bodies (syntax->list #'(body ...)))
-                       (when (null? bodies)
-                         (raise-syntax-error 'pre-racket "match/enum branch requires at least one body expression" arm-site))
-                       (define fields-raw (syntax->list #'(field ...)))
-                       (for ([f (in-list fields-raw)])
-                         (unless (identifier? f)
-                           (raise-syntax-error 'pre-racket "expected binding identifiers"
-                                               (or (syntax-property f source-key) call f)))
-                         (when (bound-identifier=? eb-in f)
-                           (raise-syntax-error 'pre-racket (format "duplicate binding: ~a" (syntax-e f))
-                                               (or (syntax-property f source-key) call f))))
-                       (define arm-ctx (syntax-local-make-definition-context match-ctx))
-                       (define fields-in
-                         (map (λ (f) (internal-definition-context-add-scopes arm-ctx f)) fields-raw))
-                       (define bodies-in
-                         (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
-                       (define fields* (bind-group! fields-in arm-ctx call))
-                       (datum->syntax arm
-                                      (list (datum->syntax #'variant (cons #'variant fields*) arm-site)
-                                            (walk-body bodies-in arm-ctx call))
-                                      arm-site)]
-                      [(pattern body ...)
-                       (raise-syntax-error 'pre-racket "expected (variant field ...)"
-                                           (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'pre-racket "expected [(variant field ...) body ...+]" arm-site)])))
-                (rebuild (list* #'match/enum (list eb* scrutinee*) arms*))]
-               [_ (raise-syntax-error 'pre-racket "expected (match/enum [eb expr] [(variant field ...) body ...+] ...)"
                                       site)])]
             [(_ arg ...)
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]

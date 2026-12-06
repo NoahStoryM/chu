@@ -185,7 +185,7 @@
       [(and (eq? w 'i32) (refine-type? g))
        (void)]
       [(and (refine-type? w) (or (eq? g 'i32) (refine-type? g)))
-       (when reachable?
+       (when (and reachable? (not (and expr (dead-expr? expr))))
          (match-define `(Refine ,_ ,pred) w)
          (define val (and expr (hash-ref expr-vals expr #f)))
          (define self-lin (or val (lin-var (gensym 'val))))

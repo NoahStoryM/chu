@@ -511,4 +511,17 @@
        (: f (→ Nothing (Box (Values Positive i32))))
        (define (f z)
          (put (ebox) 0 (ann (absurd z) i32))))
-     #rx"put argument 2: refinement failed \\(refuted\\)")))
+     #rx"put argument 2: refinement failed \\(refuted\\)")
+    ;; Non-returning annotated absurd argument itself never produces a value for scalar proof:
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((define-type Positive (Refine [v : i32] (> v 0)))
+          (: needs-positive (→ Positive i32))
+          (define (needs-positive x) x)
+          (: dead-put (→ Nothing (Box Positive)))
+          (define (dead-put z)
+            (put (ebox) (ann (absurd z) i32)))
+          (: dead-call (→ Nothing i32))
+          (define (dead-call z)
+            (needs-positive (ann (absurd z) i32)))))))))

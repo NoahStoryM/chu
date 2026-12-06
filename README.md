@@ -187,11 +187,14 @@ as hygienic `syntax-rules` prelude macros.
   consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
   `(ann (ebox) (Empty-Boxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
-- `(view (x ...+) body ...+)` lexically freezes one or more owned outer bindings
-  `x ...` (boxes or linear stack structs containing boxes) by binding identity,
-  binds them read-only as `(View T)` inside `body`, requires `body`'s result type
-  to be recursively `View`-free, and restores only `x ...` as owned on normal exit
-  (preserving consumption of any unrelated linear bindings).
+- `(view (x ...+) body ...+)` lexically freezes one or more outer bindings
+  `x ...` (owned boxes, linear stack structs/sums, or existing `View`s) by
+  binding identity, binds them read-only as `(View T)` inside `body`, requires
+  `body`'s result type to be recursively `View`-free, and restores only linear
+  `x ...` on normal exit (preserving consumption of any unrelated linear
+  bindings). Nested re-`view` is idempotent (`(View (View T)) ≡ (View T)`) and
+  inherits the outer borrow token `ρ` in Path A, while same-list duplicates
+  `(view (x x) ...)` remain rejected.
 - `(box-ref e)` unpacks a read-only `(View (Box T))` into `(View T)` via
   read-only `i32.load`s (zero `i32.store`s), dropping the `View` handle while
   preserving `T`'s nominal struct identity and stopping projection at nested `Box`

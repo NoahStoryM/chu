@@ -358,18 +358,115 @@
        (define (bad x) (let-values ([(vb) (b-box->values x)]) (box-ref vb))))
      #rx"expected BBox, got ABox"))
 
-  (test-case "Rejects duplicate bindings in view and re-viewing an already-View variable"
+  (test-case "Rejects duplicate bindings in view"
     (check-rejected
      '((: bad (→ (Box i32) i32))
        (define (bad b)
          (let ([r (view (b b) (box-ref b))])
            (let*-values ([(eb v) (take b)]) (debox eb) (i32+ r v)))))
-     #rx"duplicate binding in view")
+     #rx"duplicate binding in view"))
+
+  (test-case "Idempotent nested re-view works on owned Box, View params, generic macros, and mixed linear+View values"
+    ;; 1. Nested (view (x) (view (x) (box-ref x))) on an owned Box, then consume x afterward.
+    (define checked-nested
+      (compile-datums-checked
+       '((: probe (→ (⊗ i32 i32)))
+         (define (probe)
+           (let* ([x (put (ann (ebox) (Empty-Boxof i32)) 29)]
+                  [r (view (x) (view (x) (box-ref x)))])
+             (let*-values ([(eb v) (take x)])
+               (debox eb)
+               (values r v)))))))
+    (check-equal? (eval-pre-racket-export checked-nested 'probe) (eval-ok '(29 29)))
+    (check-true (wasm-module? (lower-to-wasm checked-nested)))
+
+    ;; 2. Re-viewing a (View (Listof i32)) parameter inside a helper + generic macro wrapping (view (x) ...).
+    (define checked-macro
+      (compile-datums-checked
+       (append list-defs
+               '((define-syntax-rule (read-box-with-view b)
+                   (view (b) (box-ref b)))
+                 (: sum-via-review (→ (View (Listof i32)) i32))
+                 (define (sum-via-review xs)
+                   (view (xs) (sum-list xs)))
+                 (: probe (→ (⊗ i32 i32 i32 i32)))
+                 (define (probe)
+                   (let* ([xs (mk-cons 10 (mk-cons 20 (mk-nil)))]
+                          [b (put (ann (ebox) (Empty-Boxof i32)) 7)]
+                          [s-list (view (xs) (sum-via-review xs))]
+                          [f-list (free-list xs)]
+                          [r-owned (read-box-with-view b)]
+                          [r-viewed (view (b) (read-box-with-view b))])
+                     (let*-values ([(eb bv) (take b)])
+                       (debox eb)
+                       (values s-list f-list r-owned (i32+ r-viewed bv)))))))))
+    (check-equal? (eval-pre-racket-export checked-macro 'probe) (eval-ok '(30 30 7 14)))
+    (check-true (wasm-module? (lower-to-wasm checked-macro)))
+
+    ;; 3. Re-viewing a mixed stack sum (⊕ (Box i32) (View (Box i32))) and mixed (b vb) pair.
+    (define checked-mixed
+      (compile-datums-checked
+       '((: read-mixed (→ (View (⊕ (Box i32) (View (Box i32)))) i32))
+         (define (read-mixed vm)
+           (match/values-at vm
+             [(0 b) (box-ref b)]
+             [(1 vb) (box-ref vb)]))
+         (: consume-mixed (→ (⊕ (Box i32) (View (Box i32))) i32))
+         (define (consume-mixed m)
+           (match/values-at m
+             [(0 b) (let*-values ([(eb v) (take b)]) (debox eb) v)]
+             [(1 vb) (box-ref vb)]))
+         (: probe (→ (⊗ i32 i32 i32 i32 i32)))
+         (define (probe)
+           (let* ([outer (put (ann (ebox) (Empty-Boxof i32)) 100)]
+                  [owned1 (put (ann (ebox) (Empty-Boxof i32)) 11)]
+                  [owned2 (put (ann (ebox) (Empty-Boxof i32)) 22)])
+             (let-values ([(r0 c0 r1 c1 pair-sum)
+                           (view (outer)
+                             (let* ([m0 (ann (values-at 0 owned1) (⊕ (Box i32) (View (Box i32))))]
+                                    [m1 (ann (values-at 1 outer) (⊕ (Box i32) (View (Box i32))))]
+                                    [r0 (view (m0) (read-mixed m0))]
+                                    [c0 (consume-mixed m0)]
+                                    [r1 (view (m1) (read-mixed m1))]
+                                    [c1 (consume-mixed m1)]
+                                    [ps (view (owned2 outer)
+                                          (i32+ (box-ref owned2) (box-ref outer)))])
+                               (let*-values ([(eb2 v2) (take owned2)])
+                                 (debox eb2)
+                                 (values r0 c0 r1 c1 (i32+ ps v2)))))])
+               (let*-values ([(eb0 v0) (take outer)])
+                 (debox eb0)
+                 (values r0 c0 r1 c1 (i32+ pair-sum v0)))))))))
+    (check-equal? (eval-pre-racket-export checked-mixed 'probe) (eval-ok '(11 11 100 100 244)))
+    (check-true (wasm-module? (lower-to-wasm checked-mixed))))
+
+  (test-case "Idempotent re-view still rejects View escape and preserves linearity of mixed values"
+    ;; Returning a View out of an idempotent (view (v) v) is rejected.
     (check-rejected
-     '((: bad (→ (View (Box i32)) i32))
-       (define (bad v)
-         (view (v) (box-ref v))))
-     #rx"cannot re-view binding"))
+     '((: bad (→ (View (Box i32)) (View (Box i32))))
+       (define (bad v) (view (v) v)))
+     #rx"view: result type cannot contain View")
+    ;; Returning a View out of a mixed (view (m) ...) is rejected.
+    (check-rejected
+     '((: bad (→ (⊕ (Box i32) (View (Box i32))) (View (Box i32))))
+       (define (bad m)
+         (let ([leaked (view (m)
+                         (match/values-at m
+                           [(0 b) b]
+                           [(1 vb) vb]))])
+           (match/values-at m
+             [(0 b) (let*-values ([(eb _) (take b)]) (debox eb) leaked)]
+             [(1 _vb) leaked]))))
+     #rx"view: result type cannot contain View")
+    ;; Mixed sum remains linear after exiting view: dropping it is rejected.
+    (check-rejected
+     '((: bad (→ (⊕ (Box i32) (View (Box i32))) i32))
+       (define (bad m)
+         (view (m)
+           (match/values-at m
+             [(0 b) (box-ref b)]
+             [(1 vb) (box-ref vb)]))))
+     #rx"unused linear binding: m"))
 
   (test-case "Rejects accessing frozen outer binding identity inside view (macro hygiene)"
     ;; Hygienic macro trying to take x inside (view (x) ...)

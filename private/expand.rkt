@@ -111,6 +111,46 @@
        (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
        (datum->syntax form (list #'inst-at callee* k* #'type) site)]
       [_ (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
+  ;; Hygienically resolve local variable references inside (Refine [x : i32] P)
+  ;; appearing in (ann expr T), while leaving the refined binder x and operators intact.
+  (define (rewrite-refine-type type-stx ctx [call #f])
+    (define site (or (syntax-property type-stx source-key) call type-stx))
+    (define (rewrite-pred p-stx self-sym)
+      (define psite (or (syntax-property p-stx source-key) call p-stx))
+      (cond
+        [(identifier? p-stx)
+         (define sym (syntax-e p-stx))
+         (cond
+           [(or (eq? sym self-sym)
+                (memq sym '(+ - * = != < <= > >= and or not)))
+            p-stx]
+           [else
+            (define renamed (binding p-stx ctx))
+            (if (symbol? renamed)
+                (datum->syntax p-stx renamed psite)
+                p-stx)])]
+        [(syntax->list p-stx)
+         => (λ (parts)
+              (datum->syntax p-stx (map (λ (sub) (rewrite-pred sub self-sym)) parts) psite))]
+        [else p-stx]))
+    (cond
+      [(syntax->list type-stx)
+       => (λ (parts)
+            (match parts
+              [(list (? identifier? kw) bspec pred)
+               #:when (eq? (syntax-e kw) 'Refine)
+               (define self-sym
+                 (match (and (syntax->list bspec) (syntax->list bspec))
+                   [(list (? identifier? x) _ _) (syntax-e x)]
+                   [_ #f]))
+               (if self-sym
+                   (datum->syntax type-stx (list kw bspec (rewrite-pred pred self-sym)) site)
+                   type-stx)]
+              [_
+               (datum->syntax type-stx
+                              (map (λ (sub) (rewrite-refine-type sub ctx call)) parts)
+                              site)]))]
+      [else type-stx]))
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
@@ -208,7 +248,7 @@
             [(if test yes no)
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
-             (rebuild (list #'ann (sub #'value) #'type))]
+             (rebuild (list #'ann (sub #'value) (rewrite-refine-type #'type ctx call)))]
             [(view parts ...)
              (syntax-parse #'(parts ...)
                [((x ...) body ...)

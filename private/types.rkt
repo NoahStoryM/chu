@@ -9,7 +9,7 @@
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          current-pre-racket-tier reserved-forms reserved-name?
-         word-type? stack-type? zero-factor? uninhabited-type? copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
+         word-type? stack-type? zero-factor? uninhabited-type? single-inhabited-sum-arm copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
          type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
 
@@ -105,6 +105,23 @@
      (and (not (member type seen))
           (ormap (λ (f) (uninhabited-type? f (cons type seen)))
                  (nominal-instantiated-fields head args)))]
+    [_ #f]))
+
+;; If type is an unboxed sum (⊕ T0 T1 ...) (n >= 2) with exactly one inhabited arm k*
+;; (every other arm satisfies uninhabited-type?), return (cons k* Tk*). Otherwise return #f.
+(define (single-inhabited-sum-arm type)
+  (match type
+    [`(⊕ ,arms ...)
+     #:when (>= (length arms) 2)
+     (let loop ([remaining arms] [idx 0] [found #f])
+       (match remaining
+         ['() found]
+         [(cons arm rest)
+          (if (uninhabited-type? arm)
+              (loop rest (add1 idx) found)
+              (if found
+                  #f
+                  (loop rest (add1 idx) (cons idx arm))))]))]
     [_ #f]))
 
 ;; Recursive predicate detecting any borrow capability (View) anywhere in a normalized type.
@@ -275,7 +292,9 @@
     [(? exact-nonnegative-integer?) 1]
     [`(⊗ ,parts ...) (for/sum ([part (in-list parts)]) (type-slots part names))]
     [`(⊕ ,arms ...)
-     (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))]
+     (match (single-inhabited-sum-arm type)
+       [(cons _ single-arm) (type-slots single-arm names)]
+       [#f (add1 (for/fold ([m 0]) ([arm (in-list arms)]) (max m (type-slots arm names))))])]
     [`(,(? nominal-struct-head? head) ,args ...)
      (for/sum ([field (in-list (nominal-instantiated-fields head args))])
        (type-slots field names))]

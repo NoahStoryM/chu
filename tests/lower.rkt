@@ -309,4 +309,127 @@
       (define view-body (func-body-by-id box-mod fid))
       (check-equal? (count-ops view-body 'i32.load) expected-loads)
       (check-equal? (count-ops view-body 'i32.store) 0)
-      (check-equal? (count-allocator-calls view-body #rx"^\\$(alloc|free)-") 0))))
+      (check-equal? (count-allocator-calls view-body #rx"^\\$(alloc|free)-") 0)))
+
+  (test-case "Single-inhabited-arm sum niche layout elides tag, br_table, and collapses (Box (⊕ 0 1)) to ZST"
+    (define (count-ops instrs op)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(,head ,_ ...) #:when (eq? head op) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...)) (+ (count-ops t op) (count-ops e op))]
+          [`(if ,_ ... (then ,t ...)) (count-ops t op)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(block ,_ ,body ...) (count-ops body op)]
+          [_ 0])))
+    (define (count-allocator-calls instrs prefix)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(call ,callee) #:when (regexp-match? prefix (symbol->string callee)) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...))
+           (+ (count-allocator-calls t prefix) (count-allocator-calls e prefix))]
+          [`(if ,_ ... (then ,t ...)) (count-allocator-calls t prefix)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-allocator-calls body prefix)]
+          [`(block ,_ ,body ...) (count-allocator-calls body prefix)]
+          [_ 0])))
+    (define (func-by-id mod id)
+      (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod)))
+
+    ;; Part A: ZST collapse for (Box (⊕ 0 1)) -> 0 allocator buckets/calls, 0 loads, 0 stores, 0 br_table.
+    (define zst-mod
+      (compile-datums-wasm
+       '((: zst-sum-box (→ i32))
+         (define (zst-sum-box)
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 1))) (values-at 1))]
+                  [r (view (b) (match/values-at (box-ref b) [(1) 7]))])
+             (let*-values ([(eb v) (take b)])
+               (debox eb)
+               (match/values-at v [(1) r])))))))
+    (define zst-wat (wasm-module->wat zst-mod))
+    (check-false (regexp-match? #rx"[$]alloc-|[$]free-" zst-wat))
+    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'br_table) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'i32.load) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'i32.store) 0)
+
+    ;; Part B: Slot widths, 4-byte bucket for (Box (⊕ 0 i32)), 2-load offset 0/4 for (Box (⊕ 0 Point)),
+    ;; struct field layout, and nested sum layout.
+    (define mod
+      (compile-datums-wasm
+       '((struct point ([x : i32] [y : i32]) #:type-name Point)
+         (struct wrap ([s : (⊕ 0 i32)] [y : i32]) #:type-name Wrap)
+         ;; $f0: (⊕ 0 i32) -> 1 param slot, 1 result slot, 0 br_table, no tag i32.const 1
+         (: unwrap-i32 (→ (⊕ 0 i32) i32))
+         (define (unwrap-i32 s)
+           (match/values-at s [(1 x) x]))
+         ;; $f1: construct (⊕ 0 i32) -> 1 result slot, no tag i32.const 1
+         (: mk-i32 (→ i32 (⊕ 0 i32)))
+         (define (mk-i32 n) (values-at 1 n))
+         ;; $f2: (⊕ 0 Point 0) -> 2 param slots, 1 result slot, 0 br_table
+         (: unwrap-point (→ (⊕ 0 Point 0) i32))
+         (define (unwrap-point s)
+           (match/values-at s [(1 (point x y)) (i32+ x y)]))
+         ;; $f3: (⊕ 0 1) -> 0 param slots, 0 result slots, 0 br_table
+         (: id-unit-sum (→ (⊕ 0 1) (⊕ 0 1)))
+         (define (id-unit-sum s)
+           (match/values-at s [(1) (values-at 1)]))
+         ;; $f4: (Box (⊕ 0 i32)) uses $alloc-4 / $free-4 (not 8-byte)
+         (: box-i32-sum (→ i32))
+         (define (box-i32-sum)
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 i32))) (values-at 1 42))])
+             (let*-values ([(eb v) (take b)])
+               (debox eb)
+               (match v [x x]))))
+         ;; $f5: (Box (⊕ 0 Point)) via take+match -> 2 loads (offset=0, offset=4), 0 br_table
+         (: take-point-sum (→ (Box (⊕ 0 Point)) i32))
+         (define (take-point-sum b)
+           (let-values ([(eb v) (take b)])
+             (match v
+               [(point x y) (debox eb) (i32+ x y)])))
+         ;; $f6: (View (Box (⊕ 0 Point))) via box-ref -> 2 loads (offset=0, offset=4), 0 stores, 0 br_table
+         (: view-point-sum (→ (View (Box (⊕ 0 Point))) i32))
+         (define (view-point-sum v)
+           (match (box-ref v)
+             [(point x y) (i32+ x y)]))
+         ;; $f7: Wrap([s : (⊕ 0 i32)] [y : i32]) -> 2 param slots
+         (: unwrap-wrap (→ Wrap i32))
+         (define (unwrap-wrap w)
+           (match w
+             [(wrap s y) (i32+ (match s [x x]) y)]))
+         ;; $f8: Nested (⊕ (⊕ 0 i32) (Box i32)) -> 2 param slots (1 tag + 1 payload)
+         (: unwrap-nested (→ (⊕ (⊕ 0 i32) (Box i32)) i32))
+         (define (unwrap-nested s)
+           (match/values-at s
+             [(0 inner) (match inner [x x])]
+             [(1 b) (let*-values ([(eb x) (take b)]) (debox eb) x)])))))
+
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f0))) 1)
+    (check-equal? (length (wasm-func-results (func-by-id mod '$f0))) 1)
+    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$f0)) 'br_table) 0)
+
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f1))) 1)
+    (check-equal? (length (wasm-func-results (func-by-id mod '$f1))) 1)
+    (check-equal? (wasm-func-body (func-by-id mod '$f1)) '((local.get $v0)))
+
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f2))) 2)
+    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$f2)) 'br_table) 0)
+
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f3))) 0)
+    (check-equal? (length (wasm-func-results (func-by-id mod '$f3))) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$f3)) 'br_table) 0)
+
+    (define f4-body (wasm-func-body (func-by-id mod '$f4)))
+    (check-equal? (count-allocator-calls f4-body #rx"^[$]alloc-4$") 1)
+    (check-equal? (count-allocator-calls f4-body #rx"^[$]free-4$") 1)
+    (check-equal? (count-allocator-calls f4-body #rx"^[$](alloc|free)-8$") 0)
+
+    (for ([fid (in-list '($f5 $f6))])
+      (define body (wasm-func-body (func-by-id mod fid)))
+      (check-equal? (count-ops body 'i32.load) 2 (format "~a must emit 2 loads" fid))
+      (check-equal? (count-ops body 'i32.store) 0 (format "~a must emit 0 stores" fid))
+      (check-equal? (count-ops body 'br_table) 0 (format "~a must emit 0 br_table" fid))
+      (define body-str (format "~s" body))
+      (check-regexp-match #rx"i32[.]load offset=0" body-str)
+      (check-regexp-match #rx"i32[.]load offset=4" body-str)
+      (check-false (regexp-match? #rx"i32[.]load offset=8" body-str)))
+
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f7))) 2)
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f8))) 2)))

@@ -368,6 +368,12 @@
       [`(bool ,b) `((i32.const ,(if b 1 0)))]
       [`(var ,binder) (map (λ (local) `(local.get ,local)) (hash-ref env binder))]
       [`(ann ,value ,_) (lower value env facts)]
+      [`(view ,frozen-pairs ,body)
+       (define body-env
+         (for/fold ([e env]) ([pair (in-list frozen-pairs)])
+           (match-define (cons inner outer) pair)
+           (hash-set e inner (hash-ref env outer))))
+       (lower body body-env (hasheq))]
       [`(values ,args)
        (define-values (code _) (lower-operands args env facts))
        code]
@@ -576,7 +582,12 @@
               (match pat
                 [(? binding?) (hash-set env pat group)]
                 [(struct-pattern _ sub-pats _)
-                 (define sub-types (nominal-instantiated-fields (car type) (cdr type)))
+                 (define-values (viewing? inner)
+                   (match type
+                     [`(View ,inner) (values #t inner)]
+                     [_ (values #f type)]))
+                 (define raw-sub-types (nominal-instantiated-fields (car inner) (cdr inner)))
+                 (define sub-types (if viewing? (map view-project raw-sub-types) raw-sub-types))
                  (define sub-groups (slice-locals group sub-types))
                  (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
                    (bind-pattern-locals sp sg st env))]))
@@ -609,7 +620,12 @@
          (match pat
            [(? binding?) (hash-set env pat group)]
            [(struct-pattern _ sub-pats _)
-            (define sub-types (nominal-instantiated-fields (car type) (cdr type)))
+            (define-values (viewing? inner)
+              (match type
+                [`(View ,inner) (values #t inner)]
+                [_ (values #f type)]))
+            (define raw-sub-types (nominal-instantiated-fields (car inner) (cdr inner)))
+            (define sub-types (if viewing? (map view-project raw-sub-types) raw-sub-types))
             (define sub-groups (slice-locals group sub-types))
             (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
               (bind-pattern-locals sp sg st env))]))
@@ -712,6 +728,20 @@
     (match-define `((Box ,payload) ,_ ...) (hash-ref results expr))
     payload)
 
+  (define (view-box-payload expr)
+    (match-define `((View (Box ,payload)) ,_ ...) (hash-ref results expr))
+    payload)
+
+  (define (box-ref-slots offsets)
+    (match offsets
+      ['() '((drop))]
+      [(list offset) `(,(memory-instruction 'i32.load offset))]
+      [_
+       (define ptr (new-local!))
+       `((local.set ,ptr)
+         ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
+                       offsets))]))
+
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
       [(nominal-operation _ action storage offset tag _field-index _variant-name field-slots)
@@ -741,6 +771,7 @@
           (define size (ebox-size (car args)))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
          [(take peek) (take-slots (slot-offsets (box-payload (car args))))]
+         [(box-ref) (box-ref-slots (slot-offsets (view-box-payload (car args))))]
          [(put) (put-slots (slot-offsets (box-payload expr)))]
          [(swap) (swap-slots (slot-offsets (box-payload (car args))))]
          [else
